@@ -7545,7 +7545,7 @@ func TestSelectedASCCollectsTVSeasonSummaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const source = "/media/series.mkv"
+	source := filepath.Join(t.TempDir(), "series.mkv")
 	for _, test := range []struct {
 		name       string
 		category   api.CanonicalCategory

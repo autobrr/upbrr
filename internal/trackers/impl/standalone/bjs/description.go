@@ -12,7 +12,6 @@ import (
 	"github.com/autobrr/upbrr/internal/description"
 	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
 	"github.com/autobrr/upbrr/internal/trackers"
-	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -44,18 +43,6 @@ func renderDescriptionSample(
 		Meta:    sample.Subject,
 		Runtime: trackers.PreparationRuntime{Description: defaults},
 	}, sample.Assets, report), nil
-}
-
-func readDescriptionReport(req trackers.PreparationInput) string {
-	switch strings.ToUpper(strings.TrimSpace(req.Meta.DiscType)) {
-	case "DVD", "HDDVD":
-		return strings.TrimSpace(commonhttp.ReadOptionalFile(req.Meta.MediaInfoTextPath))
-	case "BDMV":
-		report, _ := trackers.ReadBDInfoForDescription(req.Runtime.DBPath, req.Meta)
-		return report
-	default:
-		return ""
-	}
 }
 
 func composeDescription(req trackers.PreparationInput, assets trackers.DescriptionAssets, report string) string {
