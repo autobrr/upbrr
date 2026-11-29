@@ -29,11 +29,14 @@ func Profile() standalone.Profile {
 		PrepareUpload:             prepareUpload,
 		ProjectionQuestionnaire:   projectionQuestionnaire,
 		ValidationPolicy:          validationPolicy(),
-		MetadataPolicy: &trackers.TrackerMetadataPolicy{Requirements: []trackers.MetadataRequirement{{
-			Scope:       trackers.MetadataScopeAny,
-			AnyOf:       []trackers.MetadataField{trackers.MetadataFieldGenres},
-			Disposition: api.RuleDispositionStrict,
-		}}},
+		MetadataPolicy: &trackers.TrackerMetadataPolicy{
+			CollectTMDBPTBRSeasons: true,
+			Requirements: []trackers.MetadataRequirement{{
+				Scope:       trackers.MetadataScopeAny,
+				AnyOf:       []trackers.MetadataField{trackers.MetadataFieldGenres},
+				Disposition: api.RuleDispositionStrict,
+			}},
+		},
 		ReleaseNamePolicy: trackers.NewReleaseNamePolicy("standalone/asc/v4", func(input trackers.ReleaseNameInput) (trackers.ResolvedReleaseNames, error) {
 			uploadName := resolveUploadTitle(input.Subject)
 			if input.RequestedName != nil {

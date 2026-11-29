@@ -204,6 +204,8 @@ func metadataRequirementFieldPresentForCollection(
 			return false
 		}
 		return localizedPTBRComplete(metadata.TMDB.Localized["pt-BR"], strings.EqualFold(string(identity.Category), "TV") && meta.SeasonInt > 0)
+	case api.MetadataRequirementFieldTMDBPTBRSeasons:
+		return tmdbCurrent && len(metadata.TMDB.PTBRSeasons) > 0
 	}
 	return false
 }

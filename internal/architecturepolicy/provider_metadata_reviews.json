@@ -352,8 +352,8 @@
     "sha256": "c31c114245d785d79ff5c2f0b1e48b2d51355ada74ac0dc51a183b6676834a0c"
   },
   "internal/trackers/impl/standalone/asc/profile.go:Profile": {
-    "reason": "Adds compiled local description layout and sample capabilities. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
-    "sha256": "b66631fc67e54fe203bf9296262a2afef8e928f93c3cff6230f963837afaff12"
+    "reason": "Requests supplemental localized TV season summaries during preparation. Existing readiness requirements, naming callbacks and metadata selection retain their precedence.",
+    "sha256": "f4366a8f2497f847508d4a6f38979a0f734b2754ab104b3d2f8b90199ff503e6"
   },
   "internal/trackers/impl/standalone/asc/questionnaire.go:buildQuestionnaire": {
     "reason": "Retains answered controls and displays the same resolved values as upload. Nonempty questionnaire overview/genre answers precede localized and base provider defaults; manual genres still bypass localized genres, and blank answers preserve existing fallbacks.",
