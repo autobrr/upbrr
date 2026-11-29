@@ -60,7 +60,7 @@ func (s *Server) registerDescriptionDefaultsRoutes(mux *http.ServeMux) {
 			}
 			if _, items := rendererFor(schema.Name, descriptionPreviewSite(site)); len(items) > 0 {
 				for i := range items {
-					items[i].CanHide = description.OptionalSection(items[i].ID)
+					items[i].CanHide = !items[i].Required && description.OptionalSection(items[i].ID)
 				}
 				results = append(results, descriptionDefaultsTracker{Name: schema.Name, Items: items})
 			}
@@ -172,6 +172,12 @@ func buildDescriptionSample(kind string, imageCount int) (trackers.DescriptionSa
 		sample.Subject.SeasonInt = 1
 		sample.Subject.EpisodeInt = 3
 		sample.Subject.ProviderMetadata.TMDB.Category = "TV"
+		sample.Subject.ProviderMetadata.TMDB.PTBRSeasons = []api.TMDBSeasonSummary{{
+			SeasonNumber: 1,
+			Overview:     "The first season follows the lighthouse investigation.",
+			AirDate:      "2026-03-14",
+			EpisodeCount: new(8),
+		}}
 		sample.Subject.Release.Category = "TV"
 		sample.Subject.Identity.Category = api.CanonicalCategoryTV
 		sample.Subject.EpisodeOverview = "A lighthouse keeper investigates strange lights beyond the harbour."

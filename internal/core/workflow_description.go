@@ -20,7 +20,7 @@ import (
 )
 
 // workflowDescriptionRendererVersion invalidates generated output when composition or preview rendering changes.
-const workflowDescriptionRendererVersion = "description-renderer-v16-tracker-defaults"
+const workflowDescriptionRendererVersion = "description-renderer-v17-tracker-defaults"
 
 type workflowDescriptionSubjectResolver interface {
 	ResolveUploadSubject(context.Context, api.UploadSubjectInput) (api.UploadSubject, error)

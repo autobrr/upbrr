@@ -33,7 +33,7 @@ func composeDescription(
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
 	baseDescription, discReports := description.SplitLeadingDiscReports(assets.Description)
 	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(baseDescription)
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+	audioAnalysis = description.RelabelGeneratedAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
 	assets.Description = baseDescription
 	var parts []description.Section
 	appendPart := func(id, text string) { parts = description.AppendSection(parts, id, text) }

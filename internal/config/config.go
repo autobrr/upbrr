@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -251,7 +252,44 @@ type DescriptionSettingsConfig struct {
 
 	SectionOrder DescriptionSectionOrder `yaml:"section_order,omitempty" json:",omitzero"`
 
-	TrackerSectionOrders map[string]DescriptionSectionOrder `yaml:"tracker_section_orders,omitempty" json:",omitempty"`
+	TrackerSectionOrders TrackerDescriptionSectionOrders `yaml:"tracker_section_orders,omitempty" json:",omitempty"`
+}
+
+// TrackerDescriptionSectionOrders stores layout overrides under canonical tracker names.
+type TrackerDescriptionSectionOrders map[string]DescriptionSectionOrder
+
+// UnmarshalJSON normalizes tracker keys before the settings reach the runtime or editor.
+func (o *TrackerDescriptionSectionOrders) UnmarshalJSON(data []byte) error {
+	var raw map[string]DescriptionSectionOrder
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("config: decode tracker description orders: %w", err)
+	}
+	*o = canonicalDescriptionSectionOrders(raw)
+	return nil
+}
+
+// UnmarshalYAML accepts the same tracker names as the JSON settings.
+func (o *TrackerDescriptionSectionOrders) UnmarshalYAML(node *yaml.Node) error {
+	var raw map[string]DescriptionSectionOrder
+	if err := node.Decode(&raw); err != nil {
+		return fmt.Errorf("config: decode tracker description orders: %w", err)
+	}
+	*o = canonicalDescriptionSectionOrders(raw)
+	return nil
+}
+
+func canonicalDescriptionSectionOrders(raw map[string]DescriptionSectionOrder) TrackerDescriptionSectionOrders {
+	if raw == nil {
+		return nil
+	}
+	orders := make(TrackerDescriptionSectionOrders, len(raw))
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		name := strings.ToUpper(strings.TrimSpace(key))
+		if _, exists := orders[name]; !exists || key == name {
+			orders[name] = raw[key]
+		}
+	}
+	return orders
 }
 
 // ForTracker selects the effective order while preserving the shared default

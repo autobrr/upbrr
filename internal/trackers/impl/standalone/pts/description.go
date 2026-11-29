@@ -53,7 +53,11 @@ func renderDescriptionSample(
 	defaults config.DescriptionSettingsConfig,
 	_ config.TrackerConfig,
 ) (string, error) {
-	return composeDescription(sample.Assets, defaults, sample.Report), nil
+	report := sample.Report
+	if sample.Subject.DiscType == "DVD" {
+		report = sample.DVDIFOReport
+	}
+	return composeDescription(sample.Assets, defaults, report), nil
 }
 
 func composeDescription(assets trackers.DescriptionAssets, defaults config.DescriptionSettingsConfig, report string) string {

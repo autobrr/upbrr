@@ -27,13 +27,16 @@ var notesCleanupPatterns = []*regexp.Regexp{
 }
 
 const galleryImagesPattern = `\s*\[align=center\](?:\[url=https?://[^\]\r\n]+\]\[img\]https?://[^\[\]\r\n]+\[/img\]\[/url\])+\[/align\]`
+const galleryHeadingPattern = `\[size=4\]\[color=red\][^\[\]\r\n]+\[/color\]\[/size\]`
+const generatedGalleryMarker = "[b][i][u][/u][/i][/b]"
 
-var generatedGalleryPattern = regexp.MustCompile(`(?i)\[size=4\]\[color=red\][^\[\]\r\n]+\[/color\]\[/size\]` + galleryImagesPattern)
+var markedGalleryPattern = regexp.MustCompile(`(?im)^` + regexp.QuoteMeta(generatedGalleryMarker) + galleryHeadingPattern + galleryImagesPattern)
+var legacyCustomGalleryPattern = regexp.MustCompile(`(?im)^` + galleryHeadingPattern + galleryImagesPattern)
+var generatedTitlePattern = regexp.MustCompile(`(?im)^\[color=green\]\[size=6\][^\r\n]*\[/size\]\[/color\]$`)
 var legacyDefaultGalleryPattern = regexp.MustCompile(`(?is)\[color=red\]\[size=4\]Screenshots\[/size\]\[/color\]\s*\[align=center\].*?\[/align\]`)
 
 func cleanNotes(value string, labels map[string]string) string {
 	value = strings.TrimSpace(bbcode.NormalizeNewlines(value))
-	generated := strings.HasPrefix(value, "[color=green][size=6]")
 	notesLabel := description.Heading(labels, "ar.notes", "Notes")
 	value = description.MapOutsideLiteralBlocks(value, func(fragment string) string {
 		for _, pattern := range notesCleanupPatterns {
@@ -42,8 +45,16 @@ func cleanNotes(value string, labels map[string]string) string {
 		if !strings.EqualFold(notesLabel, "Screenshots") {
 			fragment = legacyDefaultGalleryPattern.ReplaceAllString(fragment, "")
 		}
-		if generated {
-			fragment = generatedGalleryPattern.ReplaceAllString(fragment, "")
+		if cleaned := markedGalleryPattern.ReplaceAllString(fragment, ""); cleaned != fragment {
+			return cleaned
+		}
+		// Older output supplied no marker. Only replace an unambiguous gallery
+		// inside an AR description identified by its generated title line.
+		if title := generatedTitlePattern.FindStringIndex(fragment); title != nil {
+			tail := fragment[title[1]:]
+			if matches := legacyCustomGalleryPattern.FindAllStringIndex(tail, 2); len(matches) == 1 {
+				return fragment[:title[1]+matches[0][0]] + tail[matches[0][1]:]
+			}
 		}
 		return fragment
 	})
@@ -113,8 +124,7 @@ func composeDescription(defaults config.DescriptionSettingsConfig, meta api.Uplo
 	}
 	if screenshots := buildScreenshotSection(assets.Screenshots); screenshots != "" {
 		label := description.Heading(defaults.Labels, "ar.screenshots", "Screenshots")
-		// Keep the color and size while distinguishing generated galleries from Notes.
-		appendPart("screenshots", "[size=4][color=red]"+label+"[/color][/size]\n"+screenshots)
+		appendPart("screenshots", generatedGalleryMarker+"[size=4][color=red]"+label+"[/color][/size]\n"+screenshots)
 	}
 
 	return description.MapOutsideLiteralBlocks(strings.TrimSpace(description.FormatSections(parts, defaults)), func(fragment string) string {

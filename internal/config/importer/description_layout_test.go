@@ -24,9 +24,13 @@ func TestImportDescriptionSectionOrder(t *testing.T) {
 		t.Run(format.filename, func(t *testing.T) {
 			for _, want := range []config.DescriptionSectionOrder{{"screenshots", "kept"}, {}} {
 				cfg := config.Config{Description: config.DescriptionSettingsConfig{
-					SectionOrder:         want,
-					TrackerSectionOrders: map[string]config.DescriptionSectionOrder{"AITHER": {}},
-					AudioPlotsLabel:      "Audio tracks",
+					SectionOrder: want,
+					TrackerSectionOrders: config.TrackerDescriptionSectionOrders{
+						"aither": {},
+						"BLU":    {"kept", "screenshots"},
+						"blu":    {"screenshots", "kept"},
+					},
+					AudioPlotsLabel: "Audio tracks",
 				}}
 				raw, err := format.marshal(cfg)
 				if err != nil {
@@ -44,6 +48,10 @@ func TestImportDescriptionSectionOrder(t *testing.T) {
 				}
 				if order := got.Description.ForTracker("AITHER").SectionOrder; order == nil || len(order) != 0 {
 					t.Fatalf("imported tracker reset did not override the shared order: %#v", order)
+				}
+				if order := got.Description.TrackerSectionOrders["BLU"]; len(got.Description.TrackerSectionOrders) != 2 ||
+					!slices.Equal(order, []string{"kept", "screenshots"}) {
+					t.Fatalf("import did not retain the canonical entries: %#v", got.Description.TrackerSectionOrders)
 				}
 			}
 		})

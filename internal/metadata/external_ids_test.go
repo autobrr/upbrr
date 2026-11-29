@@ -7854,6 +7854,16 @@ func TestResolveExternalIDsPreservesExistingLocalizedPTBRWhenEpisodeFetchFails(t
 				"genres": []any{
 					map[string]any{"name": "Drama"},
 				},
+				"seasons": []any{
+					map[string]any{
+						"season_number": float64(1),
+						"name":          "Primeira temporada",
+						"overview":      "Resumo da temporada",
+						"air_date":      "2026-03-14",
+						"poster_path":   "/example.png",
+						"episode_count": float64(8),
+					},
+				},
 			},
 		},
 	}
@@ -7906,6 +7916,17 @@ func TestResolveExternalIDsPreservesExistingLocalizedPTBRWhenEpisodeFetchFails(t
 	}
 	if got.Overview != existing.Overview || got.EpisodeOverview != existing.EpisodeOverview {
 		t.Fatalf("expected failed scoped fetch to preserve existing localized text, got %#v", got)
+	}
+	wantSeasons := []api.TMDBSeasonSummary{{
+		SeasonNumber: 1,
+		Name:         "Primeira temporada",
+		Overview:     "Resumo da temporada",
+		AirDate:      "2026-03-14",
+		Poster:       "https://image.tmdb.org/t/p/original/example.png",
+		EpisodeCount: new(8),
+	}}
+	if got := result.ProviderMetadata.TMDB.PTBRSeasons; !reflect.DeepEqual(got, wantSeasons) {
+		t.Fatalf("season summaries = %#v, want %#v", got, wantSeasons)
 	}
 }
 

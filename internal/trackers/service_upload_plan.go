@@ -738,10 +738,17 @@ func appendManualLanguagesToDescriptionAssets(assets *DescriptionAssets, languag
 	if cloned.Override || cloned.Final {
 		return &cloned
 	}
-	if cloned.Description == "" {
-		cloned.Description = block
-	} else {
-		cloned.Description += "\n\n" + block
+	// The composers identify generated plots and comparisons at the end.
+	body, comparison := description.SeparateGeneratedComparison(cloned.Description, config.DescriptionSettingsConfig{}, true)
+	body, analysis := description.SplitTrailingSourceAudioSpoiler(body)
+	if comparison == "" && analysis == "" {
+		body = cloned.Description
+	}
+	cloned.Description = strings.TrimSpace(strings.Join([]string{body, block}, "\n\n"))
+	for _, tail := range []string{analysis, comparison} {
+		if tail != "" {
+			cloned.Description += "\n\n" + tail
+		}
 	}
 	return &cloned
 }

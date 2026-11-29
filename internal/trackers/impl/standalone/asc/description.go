@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -40,16 +41,6 @@ type richCreditItem struct {
 	Name        string `json:"name"`
 	Character   string `json:"character"`
 	ProfilePath string `json:"profile_path"`
-}
-
-type richSeasonItem struct {
-	AirDate      string `json:"air_date"`
-	EpisodeCount *int   `json:"episode_count"`
-	ID           int    `json:"id"`
-	Name         string `json:"name"`
-	Overview     string `json:"overview"`
-	PosterPath   string `json:"poster_path"`
-	SeasonNumber int    `json:"season_number"`
 }
 
 type richEpisodeDetails struct {
@@ -137,55 +128,6 @@ func fetchRichCredits(ctx context.Context, client *tmdb.Client, tmdbID int, cate
 	return cast, nil
 }
 
-func fetchRichSeasons(ctx context.Context, client *tmdb.Client, tmdbID int, cachePath string) ([]richSeasonItem, error) {
-	data, err := client.GetLocalizedData(ctx, tmdb.LocalizedDataInput{
-		TMDBID:    tmdbID,
-		Category:  "tv",
-		DataType:  "main",
-		Language:  "pt-BR",
-		CachePath: cachePath,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("fetch rich seasons: %w", err)
-	}
-	seasonsRaw, ok := data["seasons"].([]any)
-	if !ok {
-		return nil, errors.New("no seasons found")
-	}
-	var seasons []richSeasonItem
-	for _, item := range seasonsRaw {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		var season richSeasonItem
-		if airVal, ok := m["air_date"].(string); ok {
-			season.AirDate = airVal
-		}
-		if countVal, ok := m["episode_count"].(float64); ok {
-			c := int(countVal)
-			season.EpisodeCount = &c
-		}
-		if idVal, ok := m["id"].(float64); ok {
-			season.ID = int(idVal)
-		}
-		if nameVal, ok := m["name"].(string); ok {
-			season.Name = nameVal
-		}
-		if overVal, ok := m["overview"].(string); ok {
-			season.Overview = overVal
-		}
-		if posterVal, ok := m["poster_path"].(string); ok {
-			season.PosterPath = posterVal
-		}
-		if numVal, ok := m["season_number"].(float64); ok {
-			season.SeasonNumber = int(numVal)
-		}
-		seasons = append(seasons, season)
-	}
-	return seasons, nil
-}
-
 func fetchRichEpisode(ctx context.Context, client *tmdb.Client, tmdbID, season, episode int, cachePath string) (richEpisodeDetails, error) {
 	data, err := client.GetLocalizedData(ctx, tmdb.LocalizedDataInput{
 		TMDBID:    tmdbID,
@@ -228,7 +170,6 @@ func buildDescription(ctx context.Context, meta api.UploadSubject, cfg config.Co
 	// TMDB Sub-queries
 	var richMedia *richMediaResponse
 	var richCast []richCreditItem
-	var richSeasons []richSeasonItem
 	var richEpisode *richEpisodeDetails
 
 	if apiKey != "" && tmdbID > 0 {
@@ -241,15 +182,10 @@ func buildDescription(ctx context.Context, meta api.UploadSubject, cfg config.Co
 		if castList, err := fetchRichCredits(ctx, tmdbClient, tmdbID, categoryOf(meta), tmdbCachePath(dbPath, tmdbID, "credits")); err == nil {
 			richCast = castList
 		}
-		if categoryOf(meta) == "TV" {
-			if seasons, err := fetchRichSeasons(ctx, tmdbClient, tmdbID, tmdbCachePath(dbPath, tmdbID, "pt_seasons")); err == nil {
-				richSeasons = seasons
-			}
-			if meta.SeasonInt > 0 && meta.EpisodeInt > 0 {
-				suffix := fmt.Sprintf("ep_%d_%d", meta.SeasonInt, meta.EpisodeInt)
-				if ep, err := fetchRichEpisode(ctx, tmdbClient, tmdbID, meta.SeasonInt, meta.EpisodeInt, tmdbCachePath(dbPath, tmdbID, suffix)); err == nil {
-					richEpisode = &ep
-				}
+		if categoryOf(meta) == "TV" && meta.SeasonInt > 0 && meta.EpisodeInt > 0 {
+			suffix := fmt.Sprintf("ep_%d_%d", meta.SeasonInt, meta.EpisodeInt)
+			if ep, err := fetchRichEpisode(ctx, tmdbClient, tmdbID, meta.SeasonInt, meta.EpisodeInt, tmdbCachePath(dbPath, tmdbID, suffix)); err == nil {
+				richEpisode = &ep
 			}
 		}
 	}
@@ -258,7 +194,6 @@ func buildDescription(ctx context.Context, meta api.UploadSubject, cfg config.Co
 		layout:  layout,
 		media:   richMedia,
 		cast:    richCast,
-		seasons: richSeasons,
 		episode: richEpisode,
 		report:  buildMediaInfo(meta, cfg.MainSettings.DBPath),
 	})
@@ -268,13 +203,17 @@ type descriptionInputs struct {
 	layout  layoutData
 	media   *richMediaResponse
 	cast    []richCreditItem
-	seasons []richSeasonItem
 	episode *richEpisodeDetails
 	report  string
 }
 
 func composeDescription(meta api.UploadSubject, defaults config.DescriptionSettingsConfig, text string, inputs descriptionInputs) string {
-	layout, richMedia, richCast, richSeasons, richEpisode := inputs.layout, inputs.media, inputs.cast, inputs.seasons, inputs.episode
+	if overview := defaults.ItemOptions["plot"]; overview.Hidden {
+		defaults.ItemOptions = maps.Clone(defaults.ItemOptions)
+		overview.Hidden = false
+		defaults.ItemOptions["plot"] = overview
+	}
+	layout, richMedia, richCast, richEpisode := inputs.layout, inputs.media, inputs.cast, inputs.episode
 	heading := func(key, text string) string { return description.Heading(defaults.Labels, "asc."+key, text) }
 	parts := []description.Section{{Text: "[center]"}}
 	appendPart := func(id, text string) {
@@ -342,16 +281,16 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 	appendSection("cast", "BARRINHA_ELENCO", buildCastSection(meta, richCast))
 
 	// 7. Seasons Section (TV Packs / TV Seasons list)
-	if categoryOf(meta) == "TV" && len(richSeasons) > 0 {
-		seasonsContent := make([]string, 0, len(richSeasons))
-		for _, s := range richSeasons {
+	if tmdb := meta.ProviderMetadata.TMDB; categoryOf(meta) == "TV" && tmdb != nil && len(tmdb.PTBRSeasons) > 0 {
+		seasonsContent := make([]string, 0, len(tmdb.PTBRSeasons))
+		for _, s := range tmdb.PTBRSeasons {
 			seasonName := strings.TrimSpace(s.Name)
 			if seasonName == "" {
 				seasonName = fmt.Sprintf("Temporada %d", s.SeasonNumber)
 			}
 			posterTemp := ""
-			if strings.TrimSpace(s.PosterPath) != "" {
-				posterTemp = formatImage("https://image.tmdb.org/t/p/w185" + strings.TrimSpace(s.PosterPath))
+			if poster := strings.TrimSpace(s.Poster); poster != "" {
+				posterTemp = formatImage(strings.ReplaceAll(poster, "/t/p/original/", "/t/p/w185/"))
 			}
 			overviewTemp := ""
 			if strings.TrimSpace(s.Overview) != "" {
@@ -794,6 +733,7 @@ func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLay
 		{
 			ID:         "plot",
 			Label:      "Overview",
+			Required:   true,
 			CanCompact: true,
 		},
 		{
@@ -821,6 +761,16 @@ func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLay
 			ID:         "cast",
 			Label:      "Cast",
 			CanCompact: true,
+		},
+		{
+			ID:         "seasons",
+			Label:      "Seasons",
+			CanCompact: true,
+			Labels: []trackers.DescriptionLabel{
+				label("synopsis", "Season synopsis heading", "Sinopse"),
+				label("seasonDate", "Season air date label", "Data"),
+				label("episodeCount", "Season episode count label", "Episódios"),
+			},
 		},
 		{
 			ID:         "ratings",

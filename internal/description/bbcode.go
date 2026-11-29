@@ -584,7 +584,7 @@ func MarkGeneratedSpoiler(block string) string {
 
 const generatedSpoilerMarker = "[b][i][u][/u][/i][/b]"
 
-// RelabelGeneratedAnalysis keeps relabeled Unit3D analysis replaceable on recomposition.
+// RelabelGeneratedAnalysis keeps renamed analysis replaceable when the tracker retains spoiler markup.
 func RelabelGeneratedAnalysis(blocks, audio, hdr string) string {
 	return formatAnalysisHeadings(blocks, audio, hdr, func(_, label string) string {
 		return MarkGeneratedSpoiler("[spoiler=" + label + "]")

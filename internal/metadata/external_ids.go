@@ -2073,6 +2073,9 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			if metadata.TMDB == nil {
 				metadata.TMDB = &api.TMDBMetadata{TMDBID: downstreamIDs.TMDBID, Category: string(ids.Category)}
 			}
+			if seasons := parseTMDBSeasonSummaries(mainData); isTV && len(seasons) > 0 {
+				metadata.TMDB.PTBRSeasons = seasons
+			}
 			if metadata.TMDB.Localized == nil {
 				metadata.TMDB.Localized = make(map[string]api.TMDBLocalizedData)
 			}

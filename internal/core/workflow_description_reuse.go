@@ -307,7 +307,13 @@ func workflowReusableDescriptionFingerprint(
 			payload.ExactMedia.DVDMenus[index].Image.Format = original.Format
 		}
 	}
-	legacyFingerprints := make([]api.WorkflowFingerprint, 0, 2*len(previousSettings))
+	legacyFingerprints := make([]api.WorkflowFingerprint, 0, 2*len(previousSettings)+1)
+	legacyTMDB := payload.Subject.ProviderMetadata.TMDB
+	if legacyTMDB != nil && len(legacyTMDB.PTBRSeasons) > 0 {
+		retained := *legacyTMDB
+		retained.PTBRSeasons = nil
+		legacyTMDB = &retained
+	}
 	appendPreviousFingerprints := func() error {
 		previous := payload
 		previous.Version = "description-reuse-v4"
@@ -315,6 +321,14 @@ func workflowReusableDescriptionFingerprint(
 		previous.Subject.TVPack = false
 		previous.Subject.HDRFacts = api.HDRFacts{}
 		previous.Subject.ReleaseFeatures = nil
+		appendFingerprint := func() error {
+			fingerprint, err := api.CanonicalWorkflowFingerprint(previous)
+			if err != nil {
+				return fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+			}
+			legacyFingerprints = append(legacyFingerprints, fingerprint)
+			return nil
+		}
 		for _, settings := range previousSettings {
 			settings.SectionOrder = nil
 			settings.TrackerSectionOrders = nil
@@ -325,11 +339,23 @@ func workflowReusableDescriptionFingerprint(
 			settings.Labels = nil
 			settings.ItemOptions = nil
 			previous.Config.Description = settings
-			fingerprint, err := api.CanonicalWorkflowFingerprint(previous)
-			if err != nil {
-				return fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+			tmdb := legacyTMDB
+			previous.Subject.ProviderMetadata.TMDB = tmdb
+			if err := appendFingerprint(); err != nil {
+				return err
 			}
-			legacyFingerprints = append(legacyFingerprints, fingerprint)
+			if tmdb != nil && tmdb.LogoLookupAttempted && !tmdb.LogoLookupPending {
+				languages, _ := config.ParseLogoLanguages(settings.LogoLanguage)
+				if preference := strings.Join(languages, ","); preference != tmdb.LogoLanguagePreference {
+					// Compare against the known prior preference with the artwork still bound.
+					retained := *tmdb
+					retained.LogoLanguagePreference = preference
+					previous.Subject.ProviderMetadata.TMDB = &retained
+					if err := appendFingerprint(); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		return nil
 	}
@@ -346,8 +372,24 @@ func workflowReusableDescriptionFingerprint(
 	for index := range payload.ExactMedia.DVDMenus {
 		payload.ExactMedia.DVDMenus[index].Image.Format = ""
 	}
+	previous := payload
+	previous.Subject.ProviderMetadata.TMDB = legacyTMDB
+	previousFingerprint, err := api.CanonicalWorkflowFingerprint(previous)
+	if err != nil {
+		return "", nil, false, fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+	}
+	legacyFingerprints = append(legacyFingerprints, previousFingerprint)
 	if err := appendPreviousFingerprints(); err != nil {
 		return "", nil, false, err
+	}
+	payload.Version = "description-reuse-v6"
+	if tmdb := payload.Subject.ProviderMetadata.TMDB; tmdb != nil {
+		// Lookup provenance can change while the selected artwork stays the same.
+		retained := *tmdb
+		retained.LogoLanguagePreference = ""
+		retained.LogoLookupAttempted = false
+		retained.LogoLookupPending = false
+		payload.Subject.ProviderMetadata.TMDB = &retained
 	}
 	fingerprint, err := api.CanonicalWorkflowFingerprint(payload)
 	if err != nil {

@@ -905,15 +905,15 @@ func TestDescriptionSectionOrderPersistsAndClears(t *testing.T) {
 	}
 	for _, want := range []struct {
 		order      DescriptionSectionOrder
-		perTracker map[string]DescriptionSectionOrder
+		perTracker TrackerDescriptionSectionOrders
 		label      string
 	}{
 		{
 			order:      DescriptionSectionOrder{"screenshots", "kept"},
-			perTracker: map[string]DescriptionSectionOrder{"AITHER": {"kept", "screenshots"}, "BLU": {}},
+			perTracker: TrackerDescriptionSectionOrders{"AITHER": {"kept", "screenshots"}, "BLU": {}},
 			label:      "Audio tracks",
 		},
-		{order: DescriptionSectionOrder{"screenshots", "kept"}, perTracker: map[string]DescriptionSectionOrder{"BLU": {}}},
+		{order: DescriptionSectionOrder{"screenshots", "kept"}, perTracker: TrackerDescriptionSectionOrders{"BLU": {}}},
 		{order: DescriptionSectionOrder{}},
 	} {
 		cfg.Description.SectionOrder = want.order

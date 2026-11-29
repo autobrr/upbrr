@@ -32,6 +32,7 @@ type DescriptionLayoutItem struct {
 	Label          string             `json:"label"`
 	Fields         []string           `json:"fields,omitempty"`
 	Labels         []DescriptionLabel `json:"labels,omitempty"`
+	Required       bool               `json:"-"`
 	CanHide        bool               `json:"canHide,omitempty"`
 	CanCompact     bool               `json:"canCompact,omitempty"`
 	VisibilityNote string             `json:"visibilityNote,omitempty"`

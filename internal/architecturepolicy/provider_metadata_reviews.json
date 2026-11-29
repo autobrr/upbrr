@@ -184,8 +184,8 @@
     "sha256": "06e63b3d08652701220b9349a8d5c16e5e6a623aff1615b14fc79666054d8e5c"
   },
   "internal/trackers/impl/standalone/ar/description.go:composeDescription": {
-    "reason": "Uses a distinct heading structure for generated screenshot galleries during recomposition. The same prepared subject, provider links, and manual metadata precedence feed the unchanged metadata selectors.",
-    "sha256": "944afef7f0cb683467cd791e620fcc9b1a312d4149643c4e4b6c6a915b17ed07"
+    "reason": "Marks generated screenshot galleries for recomposition. The same prepared subject and provider evidence feed the existing manual-aware selectors.",
+    "sha256": "2ac1f348aa7f7b232bf0dcec86f3e81c27d2269d16fe5cc2222d91bc2387d4cb"
   },
   "internal/trackers/impl/standalone/ar/description.go:renderDescriptionSample": {
     "reason": "Description preview uses synthetic prepared fields and the same composer, without obtaining provider records, applying a new precedence policy, or using runtime credentials.",
@@ -264,8 +264,8 @@
     "sha256": "6ed55541d2c3733d026f7929794576859886e92e3240edf76148ffa757fda99e"
   },
   "internal/trackers/impl/standalone/asc/description.go:buildDescription": {
-    "reason": "Separates inputs from markup without modifying ASC provider source/category selection, cache or manual authority. Localized title, runtime, genre and other provider values are retained; only section order and display labels change.",
-    "sha256": "16368cbb0fa2a97a1da8fa64fd7c374e175cd32cb856c9ead1db71fa9542f2d3"
+    "reason": "Uses the prepared subject as the source of season summaries. Existing title, runtime, genre and scoped synopsis selectors keep their precedence.",
+    "sha256": "5430685b136f3a669440a6eac22ac227abfce1f40b1e37cbdb1d0ae0f63569d0"
   },
   "internal/trackers/impl/standalone/asc/description.go:buildProductionCompanies": {
     "reason": "Separates inputs from markup without modifying ASC provider source/category selection, cache or manual authority. Localized title, runtime, genre and other provider values are retained; only section order and display labels change.",
@@ -280,15 +280,15 @@
     "sha256": "4ec6539acc560237a17e26366064d1ab4c1ce23da60e590faa775c1e3b87f238"
   },
   "internal/trackers/impl/standalone/asc/description.go:composeDescription": {
-    "reason": "Renders the resolved episode title and synopsis from the prepared subject when separate enrichment is absent. Explicit title corrections and clears retain authority. Existing scoped synopsis, genre, rating and upload-title resolution is preserved.",
-    "sha256": "54d3240f7b5e0a639d3ef384b65cd81cd17987d6235c9984bc1b75e1b6fce2b5"
+    "reason": "Keeps the required synopsis visible after questionnaire and provider resolution. Prepared season summaries are supplemental TV evidence alongside the resolved episode details.",
+    "sha256": "cfc76b2690ea721cafb009eabf975bbf05e769ea8dfb11b82b37e33c0450978d"
   },
   "internal/trackers/impl/standalone/asc/description.go:prepareDescription": {
     "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers.",
     "sha256": "ef548baac570e012dc68169000ee63509250c93e718190107a62591d2ad1917d"
   },
   "internal/trackers/impl/standalone/asc/description.go:renderDescriptionSample": {
-    "reason": "The preview passes synthetic prepared fields through the production composer. Episode presentation uses the resolved sample fields and the preview uses no synthetic enrichment calls or runtime credentials.",
+    "reason": "The preview passes synthetic prepared fields, including TV seasons, directly to the production composer.",
     "sha256": "694314dafd3165ca96076bc0ef96d1327220319088a1912416c77f386306959a"
   },
   "internal/trackers/impl/standalone/asc/dupe.go:buildASCSearchURL": {
@@ -440,8 +440,8 @@
     "sha256": "0fefce2c2c5b56d90d82a41e623785cebb2d34eed6e8b47797b58ef232c7e102"
   },
   "internal/trackers/impl/standalone/bjs/description.go:renderDescriptionSample": {
-    "reason": "Description preview uses synthetic prepared fields and the same composer, without obtaining provider records, applying a new precedence policy, or using runtime credentials.",
-    "sha256": "e853d43bd767bea3e7fe0d04e637e9b5b4488210cf9b170765b2999a9d2ac0af"
+    "reason": "The preview passes synthetic prepared fields and the main DVD IFO report to the existing composer without obtaining provider records.",
+    "sha256": "b89789ff36d0e16eb70fe9a4a0661cbb1fcee8ca9c4d701496a7a3a08690b13e"
   },
   "internal/trackers/impl/standalone/bjs/description.go:resolveDirectors": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
@@ -1348,8 +1348,8 @@
     "sha256": "d0540ebcb9fdbaf8c3ca221c2731a7205165f80fdbde030de0de2c300c7c1886"
   },
   "internal/trackers/impl/standalone/tvc/description.go:composeDescription": {
-    "reason": "Both callers use the same prepared episode and provider links. The episode overview retains priority over the TMDB summary, and the supplied screenshot count affects only gallery presentation.",
-    "sha256": "89f06f0c2916ac58b4b9c28c54be4f86cdcb5bae560ea866e562194a5827e9b1"
+    "reason": "Marks generated analysis for later replacement. Both callers use the same prepared episode and provider links, and the episode overview retains priority over the TMDB summary.",
+    "sha256": "b83272bc2c4545d3ebeb7f0a6f6773b596e2607809924b6dbbdef5a78efba631"
   },
   "internal/trackers/impl/standalone/tvc/description.go:genresText": {
     "reason": "manual-aware preference or explicit-manual branch; provider evidence remains an input",

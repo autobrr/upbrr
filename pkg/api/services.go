@@ -2519,6 +2519,7 @@ type TMDBMetadata struct {
 	IMDbMismatch        bool
 	MismatchedIMDbID    int
 	Localized           map[string]TMDBLocalizedData
+	PTBRSeasons         []TMDBSeasonSummary `json:",omitempty"`
 
 	// SpokenLanguages is the normalized automatic title-level dialogue-language set.
 	// It does not identify release tracks or override explicit corrections.
@@ -2545,6 +2546,16 @@ type TMDBLocalizedData struct {
 	Genres          string
 	ContentRating   string
 	Poster          string
+}
+
+// TMDBSeasonSummary is the localized season information used in tracker descriptions.
+type TMDBSeasonSummary struct {
+	Name         string
+	Overview     string
+	AirDate      string
+	Poster       string
+	SeasonNumber int
+	EpisodeCount *int
 }
 
 // ExtractTrackerLocalizedPTBR returns pt-BR provider data from a tracker-owned

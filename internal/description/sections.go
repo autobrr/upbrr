@@ -30,7 +30,8 @@ func AppendSection(parts []Section, id, text string) []Section {
 // tracker fixed blocks are never removed by the layout editor.
 func OptionalSection(id string) bool {
 	switch id {
-	case "custom_header", "logo", "poster", "episode_overview", "bluray", "audio_analysis", "plot", "genres", "trailer", "cast", "production", "ratings":
+	case "custom_header", "logo", "poster", "episode_overview", "bluray", "audio_analysis",
+		"plot", "genres", "trailer", "cast", "production", "seasons", "ratings":
 		return true
 	default:
 		return false

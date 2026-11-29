@@ -59,18 +59,30 @@ func TestRecomposingARGalleryReplacesRenamedScreenshots(t *testing.T) {
 		Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example/old.png", ImgURL: "https://images.example/old-thumb.png"}},
 	})
 	settings.Labels["ar.screenshots"] = "New frame label"
-	updated := buildDescription(settings, meta, "", trackers.DescriptionAssets{
-		Description: old,
-		Override:    true,
-		Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example/new.png", ImgURL: "https://images.example/new-thumb.png"}},
-	})
-	for _, expected := range []string{"New frame label", "new-thumb.png", "poster.png"} {
-		if !strings.Contains(updated, expected) {
-			t.Errorf("missing %q in recomposed description: %s", expected, updated)
-		}
-	}
-	if strings.Contains(updated, "Old frame label") || strings.Contains(updated, "old-thumb.png") {
-		t.Fatalf("recomposed description includes the stale gallery: %s", updated)
+	const manual = "[size=4][color=red]Cover art[/color][/size]\n" +
+		"[align=center][url=https://images.example/cover][img]https://images.example/cover.png[/img][/url][/align]"
+	for _, prior := range []struct {
+		name string
+		text string
+	}{
+		{name: "marked gallery without title", text: old[strings.Index(old, "\n")+1:]},
+		{name: "legacy gallery with prepended notes", text: strings.ReplaceAll(old, generatedGalleryMarker, "")},
+	} {
+		t.Run(prior.name, func(t *testing.T) {
+			updated := buildDescription(settings, meta, "", trackers.DescriptionAssets{
+				Description: "Manual correction\n" + manual + "\n\n" + prior.text,
+				Override:    true,
+				Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example/new.png", ImgURL: "https://images.example/new-thumb.png"}},
+			})
+			for _, expected := range []string{"Manual correction", manual, "New frame label", "new-thumb.png", "poster.png"} {
+				if !strings.Contains(updated, expected) {
+					t.Errorf("missing %q in recomposed description: %s", expected, updated)
+				}
+			}
+			if strings.Contains(updated, "Old frame label") || strings.Contains(updated, "old-thumb.png") {
+				t.Fatalf("recomposed description includes the stale gallery: %s", updated)
+			}
+		})
 	}
 }
 

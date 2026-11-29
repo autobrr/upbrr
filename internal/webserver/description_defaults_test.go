@@ -17,6 +17,7 @@ import (
 	"github.com/autobrr/upbrr/internal/description"
 	"github.com/autobrr/upbrr/internal/trackers"
 	trackerimpl "github.com/autobrr/upbrr/internal/trackers/impl"
+	"github.com/autobrr/upbrr/pkg/api"
 )
 
 func TestDescriptionPreviewLimitLeavesSettingsSaveAvailable(t *testing.T) {
@@ -166,6 +167,9 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 				t.Fatal("description mode requires declared items")
 			}
 			for _, item := range layout {
+				if tracker == "ASC" && item.ID == "plot" && !item.Required {
+					t.Error("ASC overview must be required")
+				}
 				if tracker == "OE" && (item.ID == "logo" || slices.Contains(item.Fields, "ThumbnailSize")) ||
 					tracker == "ACM" && slices.Contains(item.Fields, "ScreensPerRow") ||
 					tracker == "ANT" && slices.Contains(item.Fields, "BlurayImageSize") ||
@@ -214,7 +218,17 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 				if kind == "episode" {
 					switch tracker {
 					case "ASC":
+						season := slices.IndexFunc(layout, func(item trackers.DescriptionLayoutItem) bool { return item.ID == "seasons" })
+						if season < 1 || season+1 >= len(layout) || layout[season-1].ID != "cast" || layout[season+1].ID != "ratings" {
+							t.Fatal("ASC seasons must be offered between cast and ratings")
+						}
 						defaults.Labels = map[string]string{"asc.episode": "Custom episode heading"}
+						for _, label := range layout[season].Labels {
+							defaults.Labels[label.Key] = "Custom season " + label.Default
+						}
+						if len(defaults.Labels) != 4 {
+							t.Fatal("ASC seasons must expose the synopsis, date, and episode count labels")
+						}
 					case "IS":
 						defaults.Labels = map[string]string{"is.episodeTitle": "Custom episode title", "is.episodeOverview": "Custom episode overview"}
 					}
@@ -234,6 +248,10 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 				}
 				if tracker == "BHD" && kind == "bluray" && strings.Contains(raw, "[spoiler=BDINFO]") {
 					t.Error("BHD preview must not inline the primary Blu-ray report")
+				}
+				if (tracker == "BJS" || tracker == "PTS") && kind == "dvd" &&
+					(!strings.Contains(raw, "Format : DVD Video") || strings.Contains(raw, "Format : AC-3")) {
+					t.Errorf("%s DVD preview must render the primary IFO report", tracker)
 				}
 				if tracker == "ASC" && kind == "episode" && !strings.Contains(raw, "Signals at Sea") {
 					t.Error("ASC TV preview must use the prepared episode metadata")
@@ -273,6 +291,42 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 						t.Error("PTP Blu-ray preview must render playlist evidence")
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestStandaloneDescriptionRegenerationRemovesRenamedAnalysis(t *testing.T) {
+	t.Parallel()
+	registry := trackerimpl.MustNewRegistry()
+	sample, _, _ := buildDescriptionSample("movie", 3)
+	defaults := config.DescriptionSettingsConfig{
+		AudioPlotsLabel: "Previous audio evidence",
+		HDRPlotsLabel:   "Previous HDR evidence",
+	}
+	for _, name := range []string{"BHD", "GPW", "IS", "TVC"} {
+		t.Run(name, func(t *testing.T) {
+			def, _ := registry.Lookup(name)
+			renderer, ok := def.(trackers.DescriptionSampleRenderer)
+			if !ok {
+				t.Fatal("tracker does not provide a description sample")
+			}
+			previous, err := renderer.RenderDescriptionSample(t.Context(), sample, defaults, config.TrackerConfig{})
+			if err != nil || !strings.Contains(previous, "audio.png") || !strings.Contains(previous, "hdr.png") {
+				t.Fatalf("original analysis is missing: %v", err)
+			}
+			subject := api.UploadSubject{
+				SourcePath:          filepath.Join(t.TempDir(), "Synthetic.Release.mkv"),
+				DescriptionOverride: previous,
+				ExactMedia:          &api.ExactMediaAssets{},
+			}
+			assets, err := trackers.ResolveDescriptionAssets(t.Context(), name, subject, nil, api.NopLogger{}, registry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(assets.Description, "Sample release notes") ||
+				strings.Contains(assets.Description, "audio.png") || strings.Contains(assets.Description, "hdr.png") {
+				t.Fatal("regeneration retained deselected analysis or lost the release notes")
 			}
 		})
 	}

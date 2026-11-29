@@ -36,10 +36,14 @@ func renderDescriptionSample(
 	defaults config.DescriptionSettingsConfig,
 	_ config.TrackerConfig,
 ) (string, error) {
+	report := sample.Report
+	if sample.Subject.DiscType == "DVD" {
+		report = sample.DVDIFOReport
+	}
 	return composeDescription(trackers.PreparationInput{
 		Meta:    sample.Subject,
 		Runtime: trackers.PreparationRuntime{Description: defaults},
-	}, sample.Assets, sample.Report), nil
+	}, sample.Assets, report), nil
 }
 
 func readDescriptionReport(req trackers.PreparationInput) string {

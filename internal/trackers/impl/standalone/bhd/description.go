@@ -27,7 +27,7 @@ func buildDescription(defaults config.DescriptionSettingsConfig, meta api.Upload
 func composeDescription(defaults config.DescriptionSettingsConfig, meta api.UploadSubject, assets trackers.DescriptionAssets, discSection string) string {
 	base, discReports := description.SplitLeadingDiscReports(strings.TrimSpace(assets.Description))
 	base, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(base)
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+	audioAnalysis = description.RelabelGeneratedAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
 
 	cleaned := CleanDescription(base, BBCodeOptions{
 		Framestor: hasGroup(meta.Tag, "framestor"),
