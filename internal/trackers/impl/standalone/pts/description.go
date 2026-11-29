@@ -25,7 +25,7 @@ func buildDescription(meta api.UploadSubject, assets trackers.DescriptionAssets,
 	return composeDescription(assets, defaults, commonhttp.ReadOptionalFile(strings.TrimSpace(meta.MediaInfoTextPath)))
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "mediainfo",

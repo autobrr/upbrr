@@ -23,7 +23,11 @@ func TestImportDescriptionSectionOrder(t *testing.T) {
 	} {
 		t.Run(format.filename, func(t *testing.T) {
 			for _, want := range []config.DescriptionSectionOrder{{"screenshots", "kept"}, {}} {
-				cfg := config.Config{Description: config.DescriptionSettingsConfig{SectionOrder: want, AudioPlotsLabel: "Audio tracks"}}
+				cfg := config.Config{Description: config.DescriptionSettingsConfig{
+					SectionOrder:         want,
+					TrackerSectionOrders: map[string]config.DescriptionSectionOrder{"AITHER": {}},
+					AudioPlotsLabel:      "Audio tracks",
+				}}
 				raw, err := format.marshal(cfg)
 				if err != nil {
 					t.Fatal(err)
@@ -37,6 +41,9 @@ func TestImportDescriptionSectionOrder(t *testing.T) {
 				}
 				if order := got.Description.SectionOrder; order == nil || !slices.Equal(order, want) {
 					t.Fatalf("imported order = %#v, want %#v", order, want)
+				}
+				if order := got.Description.ForTracker("AITHER").SectionOrder; order == nil || len(order) != 0 {
+					t.Fatalf("imported tracker reset did not override the shared order: %#v", order)
 				}
 			}
 		})

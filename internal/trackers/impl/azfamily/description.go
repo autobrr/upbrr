@@ -67,7 +67,7 @@ func buildDescriptionFromAssets(_ context.Context, req trackers.PreparationInput
 }
 
 // DescriptionLayout reflects the two text groups the AZ HTML composer emits.
-func (*Definition) DescriptionLayout() []trackers.DescriptionLayoutItem {
+func (*Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{ID: "kept", Label: "Imported or custom text"},
 		{

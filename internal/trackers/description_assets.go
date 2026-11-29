@@ -340,6 +340,9 @@ func resolveDescriptionAssets(
 		description = sanitizeTrackerDescription(tracker, description, registry)
 	}
 	if !final {
+		if meta.ExactMedia != nil {
+			description = descriptiontext.RemoveMarkedGeneratedSpoilers(description)
+		}
 		audioBlock, err := exactAudioDescriptionBlock(tracker, meta.ExactMedia)
 		if err != nil {
 			return DescriptionAssets{}, err

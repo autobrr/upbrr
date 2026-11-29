@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -903,13 +904,20 @@ func TestDescriptionSectionOrderPersistsAndClears(t *testing.T) {
 		t.Fatalf("read legacy order: %v, %v", cfg, err)
 	}
 	for _, want := range []struct {
-		order DescriptionSectionOrder
-		label string
+		order      DescriptionSectionOrder
+		perTracker map[string]DescriptionSectionOrder
+		label      string
 	}{
-		{order: DescriptionSectionOrder{"screenshots", "kept"}, label: "Audio tracks"},
+		{
+			order:      DescriptionSectionOrder{"screenshots", "kept"},
+			perTracker: map[string]DescriptionSectionOrder{"AITHER": {"kept", "screenshots"}, "BLU": {}},
+			label:      "Audio tracks",
+		},
+		{order: DescriptionSectionOrder{"screenshots", "kept"}, perTracker: map[string]DescriptionSectionOrder{"BLU": {}}},
 		{order: DescriptionSectionOrder{}},
 	} {
 		cfg.Description.SectionOrder = want.order
+		cfg.Description.TrackerSectionOrders = want.perTracker
 		cfg.Description.AudioPlotsLabel = want.label
 		cfg.Description.Labels = nil
 		cfg.Description.ItemOptions = nil
@@ -926,6 +934,9 @@ func TestDescriptionSectionOrderPersistsAndClears(t *testing.T) {
 		}
 		if got := cfg.Description.SectionOrder; got == nil || !slices.Equal(got, want.order) {
 			t.Fatalf("order after save and reload = %#v, want %#v", got, want.order)
+		}
+		if !reflect.DeepEqual(cfg.Description.TrackerSectionOrders, want.perTracker) {
+			t.Fatalf("tracker orders after save and reload = %#v, want %#v", cfg.Description.TrackerSectionOrders, want.perTracker)
 		}
 		if got := cfg.Description.AudioPlotsLabel; got != want.label {
 			t.Fatalf("label after save and reload = %q, want %q", got, want.label)

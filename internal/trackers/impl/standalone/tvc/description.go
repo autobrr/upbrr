@@ -17,6 +17,16 @@ import (
 )
 
 func buildDescription(meta api.UploadSubject, cfg config.TrackerConfig, defaults config.DescriptionSettingsConfig, assets trackers.DescriptionAssets) string {
+	return composeDescription(meta, cfg, defaults, assets, maxInt(cfg.ImageCount, 2))
+}
+
+func composeDescription(
+	meta api.UploadSubject,
+	cfg config.TrackerConfig,
+	defaults config.DescriptionSettingsConfig,
+	assets trackers.DescriptionAssets,
+	imageCount int,
+) string {
 	if assets.Final {
 		return strings.TrimSpace(assets.Description)
 	}
@@ -50,7 +60,7 @@ func buildDescription(meta api.UploadSubject, cfg config.TrackerConfig, defaults
 	if discReports != "" {
 		appendPart("screenshots", discReports)
 	}
-	if shots := screenshotBlock(assets.Screenshots, maxInt(cfg.ImageCount, 2), defaults.ScreenshotLabel); shots != "" {
+	if shots := screenshotBlock(assets.Screenshots, imageCount, defaults.ScreenshotLabel); shots != "" {
 		appendPart("screenshots", "[center]"+shots+"[/center]")
 	}
 	return finalizeDescription(strings.TrimSpace(description.FormatSections(parts, defaults)))
@@ -71,7 +81,7 @@ func externalLinks(meta api.UploadSubject) string {
 }
 
 func screenshotBlock(images []api.ScreenshotImage, count int, label string) string {
-	if len(images) < count {
+	if count <= 0 || len(images) < count {
 		return ""
 	}
 	label = description.MarkupLabel(label)
@@ -102,7 +112,7 @@ func keywordsText(meta api.UploadSubject) string {
 	return strings.TrimSpace(meta.ProviderMetadata.TMDB.Keywords)
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "logo",
@@ -156,5 +166,6 @@ func renderDescriptionSample(
 	defaults config.DescriptionSettingsConfig,
 	site config.TrackerConfig,
 ) (string, error) {
-	return buildDescription(sample.Subject, site, defaults, sample.Assets), nil
+	count := min(maxInt(site.ImageCount, 2), len(sample.Assets.Screenshots))
+	return composeDescription(sample.Subject, site, defaults, sample.Assets, count), nil
 }

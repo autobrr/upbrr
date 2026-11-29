@@ -11,11 +11,37 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/description"
 	"github.com/autobrr/upbrr/internal/trackers"
 	trackerimpl "github.com/autobrr/upbrr/internal/trackers/impl"
 )
+
+func TestDescriptionPreviewLimitLeavesSettingsSaveAvailable(t *testing.T) {
+	t.Parallel()
+	s := newAuthTestServer(t, filepath.Join(t.TempDir(), "description.db"))
+	s.generalLimiter = newFixedWindowLimiter(1, time.Minute)
+	mux := http.NewServeMux()
+	s.registerAppRoutes(mux)
+	active, err := s.sessions.Create("admin", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const previewPath = "/api/app/PreviewDescriptionDefaults"
+	for range 300 {
+		if out := serveLegacyRecoveryRequest(t.Context(), t, mux, active, previewPath, "{"); out.Code != http.StatusBadRequest {
+			t.Fatalf("preview unexpectedly shared general budget: HTTP %d", out.Code)
+		}
+	}
+	if out := serveLegacyRecoveryRequest(t.Context(), t, mux, active, previewPath, "{"); out.Code != http.StatusTooManyRequests {
+		t.Fatalf("preview did not enforce its own budget: HTTP %d", out.Code)
+	}
+	if out := serveLegacyRecoveryRequest(t.Context(), t, mux, active, "/api/app/SaveConfig", "{"); out.Code != http.StatusBadRequest {
+		t.Fatalf("settings save could not reach request validation: HTTP %d", out.Code)
+	}
+}
 
 func TestDescriptionDefaultsUsesConfiguredRenderersAndDraftWithoutLiveResources(t *testing.T) {
 	t.Parallel()
@@ -59,7 +85,8 @@ func TestDescriptionDefaultsUsesConfiguredRenderersAndDraftWithoutLiveResources(
 		data, err := json.Marshal(descriptionDefaultsRequest{
 			Tracker: tracker,
 			Draft: config.DescriptionSettingsConfig{
-				SectionOrder:            config.DescriptionSectionOrder{"screenshots", "kept", "template", "mediainfo"},
+				TrackerSectionOrders:    map[string]config.DescriptionSectionOrder{"AITHER": {"screenshots", "kept", "template"}},
+				ScreensPerRow:           "0002",
 				AudioPlotsLabel:         "Audio tracks",
 				CustomDescriptionHeader: "[b]Draft introduction[/b][img]https://outside.invalid/test.png[/img]",
 				Labels:                  map[string]string{"comparison.heading": "Original and encode"},
@@ -91,12 +118,15 @@ func TestDescriptionDefaultsUsesConfiguredRenderersAndDraftWithoutLiveResources(
 			!strings.Contains(rendered, "Original and encode") {
 			t.Fatalf("%s did not include the draft heading and offline asset", name)
 		}
-		if img, notes := strings.Index(rendered, "<img"), strings.Index(rendered, "Sample release notes"); img < 0 || notes < img {
-			t.Fatalf("%s did not show reordered screenshots before notes", name)
-		}
 		if strings.Contains(rendered, "href=") || strings.Contains(rendered, "https://outside.invalid") ||
 			strings.Contains(rendered, "src=\"https:") {
 			t.Fatalf("%s preview retained a live URL", name)
+		}
+	}
+	for name, rendered := range map[string]string{"AITHER": unit, "PTP": ptp} {
+		img, notes := strings.Index(rendered, "<img"), strings.Index(rendered, "Sample release notes")
+		if img < 0 || notes < 0 || (img < notes) != (name == "AITHER") {
+			t.Fatalf("%s preview rendered the wrong order", name)
 		}
 	}
 	if !strings.Contains(unit, "Draft introduction") || strings.Contains(ptp, "Draft introduction") ||
@@ -128,34 +158,116 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 		t.Run(tracker, func(t *testing.T) {
 			def, _ := registry.Lookup(tracker)
 			renderer, ok := def.(trackers.DescriptionSampleRenderer)
-			if !ok || len(renderer.DescriptionLayout()) == 0 {
+			if !ok {
 				t.Fatal("description mode requires a sample renderer and declared items")
 			}
+			layout := renderer.DescriptionLayout(config.TrackerConfig{})
+			if len(layout) == 0 {
+				t.Fatal("description mode requires declared items")
+			}
+			for _, item := range layout {
+				if tracker == "OE" && (item.ID == "logo" || slices.Contains(item.Fields, "ThumbnailSize")) ||
+					tracker == "ACM" && slices.Contains(item.Fields, "ScreensPerRow") ||
+					tracker == "ANT" && slices.Contains(item.Fields, "BlurayImageSize") ||
+					tracker == "SPD" && slices.Contains(item.Fields, "LogoSize") {
+					t.Errorf("layout advertises a field overridden by the tracker: %+v", item)
+				}
+			}
+			if tracker == "TL" {
+				rehost := renderer.DescriptionLayout(config.TrackerConfig{ImgRehost: true})
+				for _, item := range rehost {
+					if item.ID == "disc_menu" || slices.Contains(item.Fields, "ScreenshotHeader") {
+						t.Errorf("TL native rehosting advertised an unavailable control: %+v", item)
+					}
+				}
+			}
 			for _, kind := range []string{"movie", "episode", "dvd", "bluray"} {
-				sample, _, ok := buildDescriptionSample(kind)
+				site := config.TrackerConfig{}
+				if tracker == "TVC" {
+					site.ImageCount = 4
+				}
+				sample, images, ok := buildDescriptionSample(kind, site.ImageCount)
 				if !ok {
 					t.Fatalf("sample %q not configured", kind)
 				}
 				defaults := config.DescriptionSettingsConfig{}
-				if tracker == "HDS" && kind == "movie" {
-					defaults.AudioPlotsLabel = "Custom audio heading"
+				if kind == "movie" {
+					switch tracker {
+					case "DC", "HDS", "TL":
+						defaults.AudioPlotsLabel = "Custom audio heading"
+						defaults.HDRPlotsLabel = "Custom HDR heading"
+					case "AR":
+						defaults.Labels = map[string]string{"ar.links": "Sample provider links", "ar.trailer": "Sample trailer"}
+					case "ASC":
+						defaults.Labels = map[string]string{
+							"asc.production": "Sample studios",
+							"asc.runtime":    "Custom runtime",
+							"asc.origin":     "Custom country",
+							"asc.released":   "Custom date",
+						}
+					case "SPD":
+						defaults.AddLogo = true
+					case "TVC":
+						defaults.ScreenshotLabel = "Sample frames"
+					}
 				}
-				raw, err := renderer.RenderDescriptionSample(t.Context(), sample, defaults, config.TrackerConfig{})
+				if kind == "episode" {
+					switch tracker {
+					case "ASC":
+						defaults.Labels = map[string]string{"asc.episode": "Custom episode heading"}
+					case "IS":
+						defaults.Labels = map[string]string{"is.episodeTitle": "Custom episode title", "is.episodeOverview": "Custom episode overview"}
+					}
+				}
+				if tracker == "BJS" && kind == "dvd" {
+					defaults.Labels = map[string]string{"bjs.dvdReport": "Custom DVD report"}
+				}
+				if tracker == "BJS" && kind == "bluray" {
+					defaults.Labels = map[string]string{"bjs.blurayReport": "Custom Blu-ray report"}
+				}
+				if tracker == "HDB" && kind == "dvd" {
+					defaults.VOBReportLabel = "Custom VOB report"
+				}
+				raw, err := renderer.RenderDescriptionSample(t.Context(), sample, defaults, site)
 				if err != nil || strings.TrimSpace(raw) == "" {
 					t.Errorf("sample %q has no description: %v", kind, err)
 				}
 				if tracker == "BHD" && kind == "bluray" && strings.Contains(raw, "[spoiler=BDINFO]") {
 					t.Error("BHD preview must not inline the primary Blu-ray report")
 				}
-				if tracker == "ASC" && kind == "episode" && (!strings.Contains(raw, "Signals at Sea") || !strings.Contains(raw, "Temporada 1")) {
-					t.Error("ASC TV preview must use the canonical category to render episode and season sections")
+				if tracker == "ASC" && kind == "episode" && !strings.Contains(raw, "Signals at Sea") {
+					t.Error("ASC TV preview must use the prepared episode metadata")
 				}
-				if defaults.AudioPlotsLabel != "" && !strings.Contains(raw, "[b]Custom audio heading[/b]") {
-					t.Error("HDS must render the analysis heading without a spoiler tag")
+				if tracker == "ASC" && kind == "movie" && (!strings.Contains(raw, "Mara Vale") || !strings.Contains(raw, "7.5/10")) {
+					t.Error("ASC movie preview must include prepared cast and rating metadata")
+				}
+				if defaults.VOBReportLabel != "" && !strings.Contains(description.RenderSample(raw, images), "Custom VOB report") {
+					t.Error("HDB DVD preview must use the configured VOB heading")
+				}
+				if tracker == "HDB" && kind == "episode" && !strings.Contains(raw, "This release is sourced from Sample Stream") {
+					t.Error("HDB episode preview must show the web source notice")
+				}
+				if defaults.ScreenshotLabel != "" && (!strings.Contains(raw, defaults.ScreenshotLabel) || !strings.Contains(raw, "frame-4.png")) {
+					t.Error("TVC movie preview must show the configured gallery heading and screenshot count")
+				}
+				if tracker == "TL" && kind == "movie" && !strings.Contains(description.RenderSample(raw, images), "max-width: min(100%, 350px)") {
+					t.Error("TL preview lost its screenshot sizing")
+				}
+				if defaults.AudioPlotsLabel != "" &&
+					(!strings.Contains(raw, "[b]Custom audio heading[/b]") || !strings.Contains(raw, "[b]Custom HDR heading[/b]")) {
+					t.Error("tracker formatting removed a configured analysis heading")
+				}
+				for _, text := range defaults.Labels {
+					if !strings.Contains(raw, text) {
+						t.Errorf("sample did not render the edited heading %q", text)
+					}
+				}
+				if defaults.AddLogo && !strings.Contains(raw, "[img]https://description-sample.invalid/logo.png[/img]") {
+					t.Error("SPD preview did not render the sample logo URL")
 				}
 				if tracker == "PTP" {
-					if kind == "dvd" && (!strings.Contains(raw, "MPEG Video") || strings.Contains(raw, "Matroska")) {
-						t.Error("PTP DVD preview must render VOB evidence")
+					if kind == "dvd" && (!strings.Contains(raw, "MPEG Video") || !strings.Contains(raw, "DVD Video") || strings.Count(raw, "[mediainfo]") != 2) {
+						t.Error("PTP DVD preview must render both IFO and VOB evidence")
 					}
 					if kind == "bluray" && !strings.Contains(raw, "00001.MPLS") {
 						t.Error("PTP Blu-ray preview must render playlist evidence")

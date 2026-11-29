@@ -96,13 +96,14 @@ func composeDescription(req trackers.PreparationInput, assets trackers.Descripti
 
 	// File information
 	discType := strings.ToUpper(strings.TrimSpace(meta.DiscType))
+	labels := req.Runtime.Description.Labels
 	if discType == "DVD" || discType == "HDDVD" {
 		if report != "" {
-			appendPart("mediainfo", "[hide=DVD MediaInfo][pre]"+report+"[/pre][/hide]")
+			appendPart("mediainfo", "[hide="+description.Heading(labels, "bjs.dvdReport", "DVD MediaInfo")+"][pre]"+report+"[/pre][/hide]")
 		}
 	}
 	if discType == "BDMV" {
-		appendPart("mediainfo", "[hide=BDInfo][pre]"+report+"[/pre][/hide]")
+		appendPart("mediainfo", "[hide="+description.Heading(labels, "bjs.blurayReport", "BDInfo")+"][pre]"+report+"[/pre][/hide]")
 	}
 
 	// User description
@@ -175,7 +176,7 @@ func resolveScreens(_ api.UploadSubject) []string {
 	return nil
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "custom_header",
@@ -197,6 +198,18 @@ func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
 			ID:         "mediainfo",
 			Label:      "DVD MediaInfo or BDInfo",
 			CanCompact: true,
+			Labels: []trackers.DescriptionLabel{
+				{
+					Key:     "bjs.dvdReport",
+					Label:   "DVD report heading",
+					Default: "DVD MediaInfo",
+				},
+				{
+					Key:     "bjs.blurayReport",
+					Label:   "Blu-ray report heading",
+					Default: "BDInfo",
+				},
+			},
 		},
 		{
 			ID:         "kept",

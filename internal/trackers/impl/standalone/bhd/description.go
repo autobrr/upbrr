@@ -251,7 +251,7 @@ func hasGroup(tag string, name string) bool {
 	return trimmed == strings.ToLower(strings.TrimSpace(name))
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "mediainfo",

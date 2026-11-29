@@ -12,9 +12,9 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func hybridAssetsRequired(subject api.TrackerValidationSubject) bool {
-	return slices.Contains(subject.ReleaseFeatures, api.ReleaseFeatureHybrid) &&
-		(slices.Contains(subject.HDRFacts.Formats, api.HDRFormatDolbyVision) || slices.Contains(subject.HDRFacts.Formats, api.HDRFormatHDR10Plus))
+func hybridAssetsRequired(features []api.ReleaseFeature, hdr api.HDRFacts) bool {
+	return slices.Contains(features, api.ReleaseFeatureHybrid) &&
+		(slices.Contains(hdr.Formats, api.HDRFormatDolbyVision) || slices.Contains(hdr.Formats, api.HDRFormatHDR10Plus))
 }
 
 func assetReviewFailures(subject api.TrackerValidationSubject) []api.RuleFailure {
@@ -81,7 +81,7 @@ func assetReviewFailures(subject api.TrackerValidationSubject) []api.RuleFailure
 			failures = append(failures, failure)
 		}
 	}
-	if hybridAssetsRequired(subject) && !generatedHybridEvidenceIncluded(subject, subject.DescriptionOverride) {
+	if hybridAssetsRequired(subject.ReleaseFeatures, subject.HDRFacts) && !generatedHybridEvidenceIncluded(subject, subject.DescriptionOverride) {
 		disposition := api.RuleDispositionAdvisory
 		status := api.MetadataEvidenceStatusPartial
 		reason := "Include source-linked hybrid grade comparisons and HDR10+ plots in the description; the available evidence does not establish their inclusion or comparative quality."

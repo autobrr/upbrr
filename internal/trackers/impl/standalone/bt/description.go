@@ -190,7 +190,7 @@ func resolveOverview(meta api.UploadSubject, ptBR api.TMDBLocalizedData) string 
 	return ""
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "custom_header",

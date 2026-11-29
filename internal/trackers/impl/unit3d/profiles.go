@@ -41,6 +41,12 @@ type SiteProfile struct {
 	BuildNameVersion string
 	// BuildDescription optionally renders site-specific tracker markup.
 	BuildDescription func(ctx context.Context, meta api.UploadSubject, appConfig config.Config, trackerConfig config.TrackerConfig, logger api.Logger, keptDescription string, menuImages []api.ScreenshotImage, screenshots []api.ScreenshotImage) (string, error)
+	// UnavailableDescriptionControls excludes section IDs or field names overridden by site rules.
+	UnavailableDescriptionControls []string
+	// KeepDescriptionAnalysis reports whether the release requires the analysis section.
+	KeepDescriptionAnalysis func(api.UploadSubject) bool
+	// AnalysisVisibilityNote explains site rules that can require generated analysis.
+	AnalysisVisibilityNote string
 	// ResolveKeywords optionally maps prepared metadata to Unit3D keywords.
 	ResolveKeywords func(meta api.UploadSubject) string
 	// ResolveTypeID optionally maps prepared metadata to a site type identifier.

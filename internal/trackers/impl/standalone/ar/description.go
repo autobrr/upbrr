@@ -6,6 +6,7 @@ package ar
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/bbcode"
@@ -18,6 +19,36 @@ import (
 )
 
 var centerTagReplacer = strings.NewReplacer("[center]", "[align=center]", "[/center]", "[/align]")
+
+var notesCleanupPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?is)\[center\]\[spoiler=Scene NFO:\].*?\[/center\]`),
+	regexp.MustCompile(`(?is)\[center\]\[spoiler=FraMeSToR NFO:\].*?\[/center\]`),
+	regexp.MustCompile(`(?is)\[(?:right|align=right)\]\s*\[url=https://github\.com/(?:Audionut|autobrr)/upbrr\].*?\[/url\]\s*\[/(?:right|align)\]`),
+}
+
+const galleryImagesPattern = `\s*\[align=center\](?:\[url=https?://[^\]\r\n]+\]\[img\]https?://[^\[\]\r\n]+\[/img\]\[/url\])+\[/align\]`
+
+var generatedGalleryPattern = regexp.MustCompile(`(?i)\[size=4\]\[color=red\][^\[\]\r\n]+\[/color\]\[/size\]` + galleryImagesPattern)
+var legacyDefaultGalleryPattern = regexp.MustCompile(`(?is)\[color=red\]\[size=4\]Screenshots\[/size\]\[/color\]\s*\[align=center\].*?\[/align\]`)
+
+func cleanNotes(value string, labels map[string]string) string {
+	value = strings.TrimSpace(bbcode.NormalizeNewlines(value))
+	generated := strings.HasPrefix(value, "[color=green][size=6]")
+	notesLabel := description.Heading(labels, "ar.notes", "Notes")
+	value = description.MapOutsideLiteralBlocks(value, func(fragment string) string {
+		for _, pattern := range notesCleanupPatterns {
+			fragment = pattern.ReplaceAllString(fragment, "")
+		}
+		if !strings.EqualFold(notesLabel, "Screenshots") {
+			fragment = legacyDefaultGalleryPattern.ReplaceAllString(fragment, "")
+		}
+		if generated {
+			fragment = generatedGalleryPattern.ReplaceAllString(fragment, "")
+		}
+		return fragment
+	})
+	return strings.TrimSpace(value)
+}
 
 func buildDescription(defaults config.DescriptionSettingsConfig, meta api.UploadSubject, dbPath string, assets trackers.DescriptionAssets) string {
 	if assets.Final {
@@ -71,7 +102,7 @@ func composeDescription(defaults config.DescriptionSettingsConfig, meta api.Uplo
 	if youtube := resolveYouTube(meta); youtube != "" {
 		appendPart("trailer", heading("trailer", "Youtube")+youtube)
 	}
-	if notes := cleanNotes(baseDescription); notes != "" {
+	if notes := cleanNotes(baseDescription, defaults.Labels); notes != "" {
 		appendPart("kept", heading("notes", "Notes")+notes)
 	}
 	if audioAnalysis != "" {
@@ -81,7 +112,9 @@ func composeDescription(defaults config.DescriptionSettingsConfig, meta api.Uplo
 		appendPart("screenshots", discReports)
 	}
 	if screenshots := buildScreenshotSection(assets.Screenshots); screenshots != "" {
-		appendPart("screenshots", heading("screenshots", "Screenshots")+screenshots)
+		label := description.Heading(defaults.Labels, "ar.screenshots", "Screenshots")
+		// Keep the color and size while distinguishing generated galleries from Notes.
+		appendPart("screenshots", "[size=4][color=red]"+label+"[/color][/size]\n"+screenshots)
 	}
 
 	return description.MapOutsideLiteralBlocks(strings.TrimSpace(description.FormatSections(parts, defaults)), func(fragment string) string {
@@ -137,7 +170,7 @@ func resolveOverview(meta api.UploadSubject) string {
 	}
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	makeItem := func(id, label, key, defaultHeading string) trackers.DescriptionLayoutItem {
 		return trackers.DescriptionLayoutItem{
 			ID:    id,

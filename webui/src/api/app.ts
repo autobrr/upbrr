@@ -389,6 +389,7 @@ export type DescriptionLayoutItem = Readonly<{
   fields?: string[];
   canHide?: boolean;
   canCompact?: boolean;
+  visibilityNote?: string;
   labels?: { key: string; label: string; default: string }[];
 }>;
 export type DescriptionDefaultsTracker = Readonly<{ name: string; items: DescriptionLayoutItem[] }>;

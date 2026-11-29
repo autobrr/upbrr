@@ -20,7 +20,7 @@ import (
 )
 
 // workflowDescriptionRendererVersion invalidates generated output when composition or preview rendering changes.
-const workflowDescriptionRendererVersion = "description-renderer-v13-disc-report-sections"
+const workflowDescriptionRendererVersion = "description-renderer-v16-tracker-defaults"
 
 type workflowDescriptionSubjectResolver interface {
 	ResolveUploadSubject(context.Context, api.UploadSubjectInput) (api.UploadSubject, error)
@@ -31,11 +31,12 @@ type workflowDescriptionTrackerService interface {
 }
 
 type workflowDescriptionBuilder struct {
-	config   config.Config
-	resolver workflowDescriptionSubjectResolver
-	trackers workflowDescriptionTrackerService
-	reuse    api.DescriptionReuseRepository
-	media    *mediaModule
+	config         config.Config
+	legacyDefaults *config.DescriptionSettingsConfig
+	resolver       workflowDescriptionSubjectResolver
+	trackers       workflowDescriptionTrackerService
+	reuse          api.DescriptionReuseRepository
+	media          *mediaModule
 }
 
 func (b workflowDescriptionBuilder) Fingerprints(
@@ -60,36 +61,23 @@ func (b workflowDescriptionBuilder) Fingerprints(
 }
 
 // rendererVersion separates generated output from retained input and manual edits.
-func (b workflowDescriptionBuilder) rendererVersion(projections api.TrackerReleaseProjectionSet) string {
-	version := workflowDescriptionRendererVersion
-	if order := b.config.Description.SectionOrder; len(order) > 0 {
-		version += fmt.Sprintf("-layout:%q", []string(order))
+func (b workflowDescriptionBuilder) rendererVersion(projections api.TrackerReleaseProjectionSet) (string, error) {
+	settings, err := api.CanonicalWorkflowFingerprint(b.config.Description)
+	if err != nil {
+		return "", fmt.Errorf("workflow description settings fingerprint: %w", err)
 	}
-	if audio, hdr, vob := b.config.Description.AudioPlotsLabel, b.config.Description.HDRPlotsLabel, b.config.Description.VOBReportLabel; audio != "" ||
-		hdr != "" ||
-		vob != "" {
-		version += fmt.Sprintf("-labels:%q:%q:%q", audio, hdr, vob)
-	}
-	if label := b.config.Description.ScreenshotLabel; label != "" {
-		version += fmt.Sprintf("-shots-heading:%q", label)
-	}
-	if labels := b.config.Description.Labels; len(labels) > 0 {
-		version += fmt.Sprintf("-item-labels:%q", labels)
-	}
-	if options := b.config.Description.ItemOptions; len(options) > 0 {
-		version += fmt.Sprintf("-item-options:%v", options)
-	}
+	version := workflowDescriptionRendererVersion + "-" + string(settings)
 	ptp, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, "PTP")
 	if ptp.ScreenshotBlankLineEnabled() {
-		return version
+		return version, nil
 	}
 	targets := workflowDescriptionTargets(projections.Projections)
 	if slices.ContainsFunc(targets, func(target api.TrackerReleaseProjection) bool {
 		return strings.EqualFold(string(target.TrackerID), "PTP")
 	}) {
-		return version + "-compact-ptp-screenshots"
+		return version + "-compact-ptp-screenshots", nil
 	}
-	return version
+	return version, nil
 }
 
 func (b workflowDescriptionBuilder) workflowDescriptionFingerprints(
@@ -100,11 +88,15 @@ func (b workflowDescriptionBuilder) workflowDescriptionFingerprints(
 	subject api.UploadSubject,
 	exactMedia *api.ExactMediaAssets,
 ) (api.WorkflowFingerprint, api.WorkflowFingerprint, error) {
+	renderer, err := b.rendererVersion(projections)
+	if err != nil {
+		return "", "", err
+	}
 	templateFingerprint, err := api.CanonicalWorkflowFingerprint(struct {
 		Template        string
 		Version         string
 		RendererVersion string
-	}{subject.DescriptionTemplate, strings.TrimSpace(instructions.TemplateVersion), b.rendererVersion(projections)})
+	}{subject.DescriptionTemplate, strings.TrimSpace(instructions.TemplateVersion), renderer})
 	if err != nil {
 		return "", "", fmt.Errorf("workflow description template fingerprint: %w", err)
 	}

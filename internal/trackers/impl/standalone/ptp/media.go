@@ -44,7 +44,7 @@ func buildMediaSection(meta api.UploadSubject, dbPath string) (string, error) {
 			return "", nil
 		}
 		if len(meta.Disc.Items) < 2 {
-			return "[mediainfo]" + strings.TrimSpace(text) + "[/mediainfo]", nil
+			return formatMediaInfoSections(text, ""), nil
 		}
 		sections := make([]string, 0, len(meta.Disc.Items))
 		for _, disc := range meta.Disc.Items {
@@ -56,16 +56,21 @@ func buildMediaSection(meta api.UploadSubject, dbPath string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		text = strings.TrimSpace(text)
-		var sections []string
-		if text != "" {
-			sections = append(sections, "[mediainfo]"+text+"[/mediainfo]")
+		if discType == "DVD" {
+			return formatMediaInfoSections(text, trackers.ReadDVDVOBMediaInfo(meta)), nil
 		}
-		if vobText := trackers.ReadDVDVOBMediaInfo(meta); discType == "DVD" && strings.TrimSpace(vobText) != "" {
-			sections = append(sections, "[mediainfo]"+vobText+"[/mediainfo]")
-		}
-		return strings.Join(sections, "\n\n"), nil
+		return formatMediaInfoSections(text, ""), nil
 	}
+}
+
+func formatMediaInfoSections(mainReport, vobReport string) string {
+	var sections []string
+	for _, report := range []string{mainReport, vobReport} {
+		if report = strings.TrimSpace(report); report != "" {
+			sections = append(sections, "[mediainfo]"+report+"[/mediainfo]")
+		}
+	}
+	return strings.Join(sections, "\n\n")
 }
 
 // ptpDiscMediaBlocks binds each report to its prepared disc rather than

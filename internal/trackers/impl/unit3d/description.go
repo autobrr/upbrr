@@ -6,6 +6,8 @@ package unit3d
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/autobrr/upbrr/internal/config"
 	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
@@ -26,6 +28,12 @@ func buildUnit3DDescription(
 	profiles ...SiteProfile,
 ) (string, error) {
 	profile := firstSiteProfile(profiles)
+	if options := appConfig.Description.ItemOptions["audio_analysis"]; options.Hidden &&
+		profile.KeepDescriptionAnalysis != nil && profile.KeepDescriptionAnalysis(meta) {
+		appConfig.Description.ItemOptions = maps.Clone(appConfig.Description.ItemOptions)
+		options.Hidden = false
+		appConfig.Description.ItemOptions["audio_analysis"] = options
+	}
 	if profile.BuildDescription != nil {
 		return profile.BuildDescription(ctx, meta, appConfig, trackerConfig, logger, keptDescription, menuImages, screenshots)
 	}
@@ -53,8 +61,20 @@ func ensureUnit3DDVDVOBDescription(description string, meta api.UploadSubject, l
 }
 
 // DescriptionLayout lists the movable groups owned by the Unit3D composer.
-func (*Definition) DescriptionLayout() []trackers.DescriptionLayoutItem {
-	return trackers.SharedDescriptionLayout()
+func (d *Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
+	excluded := d.profile.Site.UnavailableDescriptionControls
+	items := slices.DeleteFunc(trackers.SharedDescriptionLayout(), func(item trackers.DescriptionLayoutItem) bool {
+		return slices.Contains(excluded, item.ID)
+	})
+	for i := range items {
+		if items[i].ID == "audio_analysis" {
+			items[i].VisibilityNote = d.profile.Site.AnalysisVisibilityNote
+		}
+		items[i].Fields = slices.DeleteFunc(items[i].Fields, func(field string) bool {
+			return slices.Contains(excluded, field)
+		})
+	}
+	return items
 }
 
 // RenderDescriptionSample uses the site's production composer and formatting

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/description"
@@ -31,13 +32,13 @@ type descriptionDefaultsRequest struct {
 func (s *Server) registerDescriptionDefaultsRoutes(mux *http.ServeMux) {
 	registry, registryErr := trackerimpl.NewRegistry()
 	schemas, schemaErr := config.OrderedTrackerSchemas()
-	rendererFor := func(name string) (trackers.DescriptionSampleRenderer, []trackers.DescriptionLayoutItem) {
+	rendererFor := func(name string, site config.TrackerConfig) (trackers.DescriptionSampleRenderer, []trackers.DescriptionLayoutItem) {
 		definition, _ := registry.Lookup(name)
 		renderer, ok := definition.(trackers.DescriptionSampleRenderer)
 		if !ok {
 			return nil, nil
 		}
-		return renderer, renderer.DescriptionLayout()
+		return renderer, renderer.DescriptionLayout(site)
 	}
 	checkRegistry := func(w http.ResponseWriter) bool {
 		if registryErr != nil || schemaErr != nil {
@@ -57,7 +58,7 @@ func (s *Server) registerDescriptionDefaultsRoutes(mux *http.ServeMux) {
 			if !config.TrackerConfigured(site, schema) {
 				continue
 			}
-			if _, items := rendererFor(schema.Name); len(items) > 0 {
+			if _, items := rendererFor(schema.Name, descriptionPreviewSite(site)); len(items) > 0 {
 				for i := range items {
 					items[i].CanHide = description.OptionalSection(items[i].ID)
 				}
@@ -66,50 +67,62 @@ func (s *Server) registerDescriptionDefaultsRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, results)
 	}))
-	mux.HandleFunc("POST /api/app/PreviewDescriptionDefaults", s.requireSession(func(w http.ResponseWriter, r *http.Request, _ session) {
-		if !checkRegistry(w) {
-			return
-		}
-		var req descriptionDefaultsRequest
-		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
-		if err := decodeJSON(r, &req); err != nil || len(req.Draft.SectionOrder) > 100 || len(req.Draft.ScreensPerRow) > 3 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid description settings."})
-			return
-		}
-		name := strings.ToUpper(strings.TrimSpace(req.Tracker))
-		cfg := s.backend.currentConfig()
-		site, _ := config.TrackerConfigByName(cfg.Trackers.Trackers, name)
-		configured := slices.ContainsFunc(schemas, func(schema config.TrackerSchema) bool {
-			return schema.Name == name && config.TrackerConfigured(site, schema)
-		})
-		renderer, items := rendererFor(name)
-		if !configured || len(items) == 0 {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "No description preview is available for this configured tracker."})
-			return
-		}
-		sample, images, ok := buildDescriptionSample(req.Sample)
-		if !ok {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown sample release type."})
-			return
-		}
-		// Pass only presentation preferences, never the stored tracker secrets.
-		previewSite := config.TrackerConfig{
-			AddWebSourceToDesc:  site.AddWebSourceToDesc,
-			ScreenshotBlankLine: site.ScreenshotBlankLine,
-			APIUpload:           site.APIUpload,
-			ImgRehost:           site.ImgRehost,
-			ImageCount:          site.ImageCount,
-		}
-		raw, err := renderer.RenderDescriptionSample(r.Context(), sample, req.Draft, previewSite)
-		if err != nil {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "This tracker could not render the sample description."})
-			return
-		}
-		writeJSON(w, http.StatusOK, description.RenderSample(raw, images))
-	}))
+	previewLimiter := newFixedWindowLimiter(300, time.Minute)
+	mux.HandleFunc(
+		"POST /api/app/PreviewDescriptionDefaults",
+		s.requireSessionWithLimiter(previewLimiter, func(w http.ResponseWriter, r *http.Request, _ session) {
+			if !checkRegistry(w) {
+				return
+			}
+			var req descriptionDefaultsRequest
+			r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+			if err := decodeJSON(r, &req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid description settings."})
+				return
+			}
+			name := strings.ToUpper(strings.TrimSpace(req.Tracker))
+			defaults := req.Draft.ForTracker(name)
+			if len(defaults.SectionOrder) > 100 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid description settings."})
+				return
+			}
+			cfg := s.backend.currentConfig()
+			site, _ := config.TrackerConfigByName(cfg.Trackers.Trackers, name)
+			configured := slices.ContainsFunc(schemas, func(schema config.TrackerSchema) bool {
+				return schema.Name == name && config.TrackerConfigured(site, schema)
+			})
+			previewSite := descriptionPreviewSite(site)
+			renderer, items := rendererFor(name, previewSite)
+			if !configured || len(items) == 0 {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "No description preview is available for this configured tracker."})
+				return
+			}
+			sample, images, ok := buildDescriptionSample(req.Sample, previewSite.ImageCount)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown sample release type."})
+				return
+			}
+			raw, err := renderer.RenderDescriptionSample(r.Context(), sample, defaults, previewSite)
+			if err != nil {
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "This tracker could not render the sample description."})
+				return
+			}
+			writeJSON(w, http.StatusOK, description.RenderSample(raw, images))
+		}),
+	)
 }
 
-func buildDescriptionSample(kind string) (trackers.DescriptionSample, map[string]string, bool) {
+func descriptionPreviewSite(site config.TrackerConfig) config.TrackerConfig {
+	return config.TrackerConfig{
+		AddWebSourceToDesc:  site.AddWebSourceToDesc,
+		ScreenshotBlankLine: site.ScreenshotBlankLine,
+		APIUpload:           site.APIUpload,
+		ImgRehost:           site.ImgRehost,
+		ImageCount:          site.ImageCount,
+	}
+}
+
+func buildDescriptionSample(kind string, imageCount int) (trackers.DescriptionSample, map[string]string, bool) {
 	const report = "General\nFormat : Matroska\nDuration : 1 h 36 min\n\nVideo\nFormat : AVC\nWidth : 1 920 pixels\n\nAudio\nFormat : AAC\nLanguage : English"
 	images := make(map[string]string)
 	image := func(id, title, color string) string {
@@ -128,12 +141,20 @@ func buildDescriptionSample(kind string) (trackers.DescriptionSample, map[string
 			DescriptionTemplate: "[b]The Lantern Coast (2026)[/b]",
 			ReleaseName:         "The.Lantern.Coast.2026.1080p.WEB-DL-GRP",
 			Release:             api.ReleaseInfo{Title: "The Lantern Coast", Year: 2026},
-			Identity:            api.ExternalIdentity{Category: api.CanonicalCategoryMovie},
+			Identity:            api.ExternalIdentity{Category: api.CanonicalCategoryMovie, TMDBID: 10101},
 			ProviderMetadata: api.SourceScopedMetadata{TMDB: &api.TMDBMetadata{
-				Logo:     logo,
-				Poster:   image("poster", "The Lantern Coast · Poster", "#365362"),
-				Overview: "A lighthouse keeper investigates strange lights beyond the harbour.",
-				Genres:   "Drama",
+				Logo:                logo,
+				Poster:              image("poster", "The Lantern Coast · Poster", "#365362"),
+				Overview:            "A lighthouse keeper investigates strange lights beyond the harbour.",
+				Genres:              "Drama",
+				Runtime:             96,
+				ReleaseDate:         "2026-03-14",
+				Cast:                []string{"Mara Vale", "Jonah Reed"},
+				ProductionCountries: []api.TMDBCountry{{Name: "Australia"}},
+				YouTube:             "https://description-sample.invalid/trailer",
+				ProductionCompanies: []api.TMDBCompany{
+					{Name: "Lantern Coast Pictures"},
+				},
 			}},
 			Type:            "WEBDL",
 			ServiceLongName: "Sample Stream",
@@ -143,6 +164,7 @@ func buildDescriptionSample(kind string) (trackers.DescriptionSample, map[string
 		},
 		Report: report,
 	}
+	sample.Subject.ProviderMetadata.IMDB = &api.IMDBMetadata{Rating: 7.5, IMDbURL: "https://description-sample.invalid/rating"}
 	switch kind {
 	case "", "movie":
 	case "episode":
@@ -161,6 +183,7 @@ func buildDescriptionSample(kind string) (trackers.DescriptionSample, map[string
 			sample.Subject.DiscType = "DVD"
 			sample.Subject.DVDVOBMediaInfoText = "Video\nFormat : MPEG Video\n\nAudio\nFormat : AC-3"
 			sample.Report = sample.Subject.DVDVOBMediaInfoText
+			sample.DVDIFOReport = "General\nFormat : DVD Video\nDuration : 1 h 36 min\n\nVideo\nFormat : MPEG Video\nWidth : 720 pixels"
 			menu := image("menu", "Disc menu", "#4f4665")
 			sample.Assets.MenuImages = []api.ScreenshotImage{{
 				ImgURL: menu,
@@ -181,9 +204,10 @@ func buildDescriptionSample(kind string) (trackers.DescriptionSample, map[string
 		return trackers.DescriptionSample{}, nil, false
 	}
 	colors := []string{"#3e5177", "#365d57", "#754d5d"}
-	for index, color := range colors {
+	// A bounded gallery shows the configured count for ordinary samples.
+	for index := range min(max(imageCount, len(colors)), 30) {
 		id := fmt.Sprintf("frame-%d", index+1)
-		address := image(id, fmt.Sprintf("Sample screenshot %d", index+1), color)
+		address := image(id, fmt.Sprintf("Sample screenshot %d", index+1), colors[index%len(colors)])
 		sample.Assets.Screenshots = append(sample.Assets.Screenshots, api.ScreenshotImage{
 			ImgURL:      address,
 			RawURL:      address,

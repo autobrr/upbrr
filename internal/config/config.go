@@ -250,6 +250,18 @@ type DescriptionSettingsConfig struct {
 	ItemOptions map[string]DescriptionItemOptions `yaml:"item_options,omitempty" json:",omitempty"`
 
 	SectionOrder DescriptionSectionOrder `yaml:"section_order,omitempty" json:",omitzero"`
+
+	TrackerSectionOrders map[string]DescriptionSectionOrder `yaml:"tracker_section_orders,omitempty" json:",omitempty"`
+}
+
+// ForTracker selects the effective order while preserving the shared default
+// for trackers without an explicit override.
+func (d DescriptionSettingsConfig) ForTracker(tracker string) DescriptionSettingsConfig {
+	if order, ok := d.TrackerSectionOrders[strings.ToUpper(strings.TrimSpace(tracker))]; ok {
+		d.SectionOrder = order
+	}
+	d.TrackerSectionOrders = nil
+	return d
 }
 
 // DescriptionItemOptions changes spacing or suppresses an optional section.

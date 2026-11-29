@@ -4,6 +4,7 @@
 package unit3d
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -24,6 +25,19 @@ func TestNormalizeDescriptionPreservesLiteralAndComparisonWhitespace(t *testing.
 		if got := normalizeDescription(input); got != want {
 			t.Errorf("normalized description = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestComposeDescriptionKeepsSignatureWhenMatchingIntroductionIsHidden(t *testing.T) {
+	const shared = "[i]Shared note[/i]"
+	cfg := config.Config{Description: config.DescriptionSettingsConfig{
+		CustomDescriptionHeader: shared,
+		CustomSignature:         shared,
+		ItemOptions:             map[string]config.DescriptionItemOptions{"custom_header": {Hidden: true}},
+	}}
+	got, err := ComposeDescription(t.Context(), api.DescriptionSubject{}, cfg, api.NopLogger{}, "Release notes", nil, nil)
+	if err != nil || got != "Release notes\n\n"+shared {
+		t.Fatalf("hidden introduction with matching signature = %q, err=%v", got, err)
 	}
 }
 
@@ -77,6 +91,18 @@ func TestBuildScreenshotTagUsesHostedThumbnailAndFullSizeLink(t *testing.T) {
 				t.Fatalf("screenshot tag = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestBuildScreenshotSectionAcceptsLargeRowSize(t *testing.T) {
+	t.Parallel()
+	images := []api.ScreenshotImage{
+		{ImgURL: "https://images.example.invalid/one.png"},
+		{ImgURL: "https://images.example.invalid/two.png"},
+	}
+	want := "[center]\n[img=350]https://images.example.invalid/one.png[/img] [img=350]https://images.example.invalid/two.png[/img]\n[/center]"
+	if got := buildScreenshotSection(images, 350, math.MaxInt); got != want {
+		t.Fatalf("oversized row rendered as %q, want %q", got, want)
 	}
 }
 

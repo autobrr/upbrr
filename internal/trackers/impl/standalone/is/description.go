@@ -48,8 +48,9 @@ func composeDescription(req trackers.PreparationInput, assets trackers.Descripti
 		parts = description.AppendSection(parts, id, text)
 	}
 	if strings.TrimSpace(meta.EpisodeOverview) != "" {
-		appendPart("episode_overview", "Title: "+strings.TrimSpace(meta.EpisodeTitle))
-		appendPart("episode_overview", "Overview: "+strings.TrimSpace(meta.EpisodeOverview))
+		labels := req.Runtime.Description.Labels
+		appendPart("episode_overview", description.Heading(labels, "is.episodeTitle", "Title")+": "+strings.TrimSpace(meta.EpisodeTitle))
+		appendPart("episode_overview", description.Heading(labels, "is.episodeOverview", "Overview")+": "+strings.TrimSpace(meta.EpisodeOverview))
 	}
 	if media != "" {
 		appendPart("mediainfo", media)
@@ -121,12 +122,24 @@ func resolveOverview(meta api.UploadSubject) string {
 	}
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "episode_overview",
 			Label:      "Episode overview",
 			CanCompact: true,
+			Labels: []trackers.DescriptionLabel{
+				{
+					Key:     "is.episodeTitle",
+					Label:   "Episode title label",
+					Default: "Title",
+				},
+				{
+					Key:     "is.episodeOverview",
+					Label:   "Episode overview label",
+					Default: "Overview",
+				},
+			},
 		},
 		{
 			ID:         "mediainfo",

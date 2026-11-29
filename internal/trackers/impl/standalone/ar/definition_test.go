@@ -50,6 +50,30 @@ func TestBuildDescriptionRemovesKnownSignatures(t *testing.T) {
 	}
 }
 
+func TestRecomposingARGalleryReplacesRenamedScreenshots(t *testing.T) {
+	t.Parallel()
+	meta := api.UploadSubject{ReleaseName: "Example.Release.2026"}
+	settings := config.DescriptionSettingsConfig{Labels: map[string]string{"ar.screenshots": "Old frame label"}}
+	old := buildDescription(settings, meta, "", trackers.DescriptionAssets{
+		Description: "[align=center][url=https://images.example/poster][img]https://images.example/poster.png[/img][/url][/align]",
+		Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example/old.png", ImgURL: "https://images.example/old-thumb.png"}},
+	})
+	settings.Labels["ar.screenshots"] = "New frame label"
+	updated := buildDescription(settings, meta, "", trackers.DescriptionAssets{
+		Description: old,
+		Override:    true,
+		Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example/new.png", ImgURL: "https://images.example/new-thumb.png"}},
+	})
+	for _, expected := range []string{"New frame label", "new-thumb.png", "poster.png"} {
+		if !strings.Contains(updated, expected) {
+			t.Errorf("missing %q in recomposed description: %s", expected, updated)
+		}
+	}
+	if strings.Contains(updated, "Old frame label") || strings.Contains(updated, "old-thumb.png") {
+		t.Fatalf("recomposed description includes the stale gallery: %s", updated)
+	}
+}
+
 func TestBuildDescriptionConvertsCenterTags(t *testing.T) {
 	t.Parallel()
 

@@ -17,6 +17,10 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+func keepDescriptionAnalysis(meta api.UploadSubject) bool {
+	return hybridAssetsRequired(meta.ReleaseFeatures, meta.HDRFacts)
+}
+
 func exceptionDescriptionAppendix(note string) string {
 	note = strings.TrimSpace(note)
 	if note == "" {

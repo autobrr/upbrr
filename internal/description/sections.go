@@ -37,6 +37,11 @@ func OptionalSection(id string) bool {
 	}
 }
 
+// SectionHidden reports whether the configured visibility control can omit a group.
+func SectionHidden(id string, options map[string]config.DescriptionItemOptions) bool {
+	return options[id].Hidden && OptionalSection(id)
+}
+
 // FormatSections moves supported groups, filters optional sections, and applies
 // compact spacing without editing the content inside a retained section.
 func FormatSections(parts []Section, defaults config.DescriptionSettingsConfig) string {
@@ -63,7 +68,7 @@ func FormatSectionsSeparated(parts []Section, defaults config.DescriptionSetting
 
 func orderPresentSections(parts []Section, order []string, options map[string]config.DescriptionItemOptions) []Section {
 	visible := func(part Section) bool {
-		return part.Text != "" && (!options[part.ID].Hidden || !OptionalSection(part.ID))
+		return part.Text != "" && !SectionHidden(part.ID, options)
 	}
 	var selected []bool
 	var ordered []Section
@@ -95,10 +100,10 @@ func orderPresentSections(parts []Section, order []string, options map[string]co
 }
 
 // SeparateGeneratedComparison recognizes the application's complete trailing
-// comparison block only when that group participates in the configured layout.
-// Imported inline comparisons and default layouts remain untouched.
-func SeparateGeneratedComparison(text string, defaults config.DescriptionSettingsConfig) (body, comparison string) {
-	if !slices.Contains(defaults.SectionOrder, "comparison") && !defaults.ItemOptions["comparison"].Compact &&
+// comparison block. Separate it when configured or when the caller must pass
+// the complete wrapper through its text cleanup untouched.
+func SeparateGeneratedComparison(text string, defaults config.DescriptionSettingsConfig, always bool) (body, comparison string) {
+	if !always && !slices.Contains(defaults.SectionOrder, "comparison") && !defaults.ItemOptions["comparison"].Compact &&
 		strings.TrimSpace(defaults.Labels["comparison.heading"]) == "" {
 		return text, ""
 	}

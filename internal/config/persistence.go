@@ -860,7 +860,9 @@ func sortedUniqueStrings(values []string) []string {
 
 func isOptionalDescriptionLayoutKey(path []string, key string) bool {
 	return slices.Equal(path, []string{"Description"}) &&
-		slices.Contains([]string{"SectionOrder", "AudioPlotsLabel", "HDRPlotsLabel", "VOBReportLabel", "ScreenshotLabel", "Labels", "ItemOptions"}, key)
+		slices.Contains([]string{
+			"SectionOrder", "TrackerSectionOrders", "AudioPlotsLabel", "HDRPlotsLabel", "VOBReportLabel", "ScreenshotLabel", "Labels", "ItemOptions",
+		}, key)
 }
 
 // mergeStoredUnknownConfigValues copies stored object keys that are absent from
@@ -900,8 +902,8 @@ func mergeStoredUnknownConfigValues(current, stored any, path []string) error {
 			currentMap[key] = storedValue
 			continue
 		}
-		if (key == "Labels" || key == "ItemOptions") && slices.Equal(path, []string{"Description"}) {
-			continue // Clearing an individual heading uses an explicit map replacement.
+		if (key == "Labels" || key == "ItemOptions" || key == "TrackerSectionOrders") && slices.Equal(path, []string{"Description"}) {
+			continue // These maps are replaced as a whole when a preference is cleared.
 		}
 		if err := mergeStoredUnknownConfigValues(currentValue, storedValue, append(slices.Clone(path), currentKey)); err != nil {
 			return err

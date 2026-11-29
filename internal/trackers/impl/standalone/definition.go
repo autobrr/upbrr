@@ -141,11 +141,11 @@ func (d *Definition) Prepare(ctx context.Context, input trackers.PreparationInpu
 
 // DescriptionLayout returns the opted-in tracker layout, or nil when no
 // independent sample renderer has been wired and audited.
-func (d *Definition) DescriptionLayout() []trackers.DescriptionLayoutItem {
+func (d *Definition) DescriptionLayout(site config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	if d.profile.DescriptionDefaultsLayout == nil || d.profile.DescriptionSample == nil {
 		return nil
 	}
-	return d.profile.DescriptionDefaultsLayout()
+	return d.profile.DescriptionDefaultsLayout(site)
 }
 
 // RenderDescriptionSample invokes only the optional pure description callback.

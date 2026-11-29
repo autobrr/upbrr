@@ -700,7 +700,7 @@ func (s *Service) preparationInput(
 		TrackerConfig:      trackerCfg,
 		Runtime: PreparationRuntime{
 			DBPath:      s.cfg.MainSettings.DBPath,
-			Description: s.cfg.Description,
+			Description: s.cfg.Description.ForTracker(tracker),
 			ToneMap:     s.cfg.ScreenshotHandling.ToneMap,
 			Internal:    groupPolicy.Internal,
 			BTNAPIToken: config.ResolveBTNAPIToken(s.cfg),

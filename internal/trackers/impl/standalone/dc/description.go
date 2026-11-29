@@ -47,7 +47,7 @@ func composeDescription(req trackers.PreparationInput, assets trackers.Descripti
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
 	baseDescription, discReports := description.SplitLeadingDiscReports(assets.Description)
 	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(baseDescription)
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
+	audioAnalysis = description.LabelAnalysisWithoutSpoilers(audioAnalysis, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
 	assets.Description = baseDescription
 	meta := req.Meta
 	var parts []description.Section
@@ -143,7 +143,7 @@ func prepareDescription(_ context.Context, req trackers.PreparationInput) (track
 	return trackers.DescriptionResult{Group: "dc", Description: description}, nil
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "custom_header",

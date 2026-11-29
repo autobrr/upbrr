@@ -170,7 +170,7 @@ func resolveDirectorName(meta api.UploadSubject) string {
 	return ""
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "custom_header",

@@ -1911,6 +1911,10 @@ type DescriptionSubject struct {
 	DescriptionTemplate                  string
 	DescriptionGroups                    []DescriptionBuilderGroup
 	EpisodeOverview                      string
+	EpisodeTitle                         string           `json:",omitempty"`
+	TVPack                               bool             `json:",omitempty"`
+	HDRFacts                             HDRFacts         `json:",omitzero"`
+	ReleaseFeatures                      []ReleaseFeature `json:",omitempty"`
 	Options                              UploadOptions
 	Release                              ReleaseInfo
 	SelectedBDMVPlaylists                []PlaylistInfo
@@ -1961,6 +1965,10 @@ func NewDescriptionSubject(subject UploadSubject) DescriptionSubject {
 		DescriptionTemplate:         subject.DescriptionTemplate,
 		DescriptionGroups:           CloneDescriptionBuilderGroups(subject.DescriptionGroups),
 		EpisodeOverview:             subject.EpisodeOverview,
+		EpisodeTitle:                subject.EpisodeTitle,
+		TVPack:                      subject.TVPack,
+		HDRFacts:                    subject.HDRFacts,
+		ReleaseFeatures:             subject.ReleaseFeatures,
 		Options:                     subject.Options,
 		Release:                     subject.Release,
 		SelectedBDMVPlaylists:       append([]PlaylistInfo(nil), subject.SelectedBDMVPlaylists...),

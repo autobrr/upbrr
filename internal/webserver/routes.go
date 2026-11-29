@@ -854,8 +854,12 @@ func (s *Server) stopSessionLogStreamsIfOwnedAndIdle(sessionID string, generatio
 // session before dispatch. Unsafe HTTP methods must also pass same-origin and
 // CSRF checks for that session.
 func (s *Server) requireSession(next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
+	return s.requireSessionWithLimiter(s.generalLimiter, next)
+}
+
+func (s *Server) requireSessionWithLimiter(limiter *fixedWindowLimiter, next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.allowGeneralRequest(r) {
+		if !limiter.Allow(s.clientIP(r)) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
 			return
 		}

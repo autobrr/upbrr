@@ -6,6 +6,7 @@ package tl
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -49,7 +50,7 @@ func composeDescription(req trackers.PreparationInput, assets trackers.Descripti
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
 	baseDescription, discReports := description.SplitLeadingDiscReports(assets.Description)
 	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(baseDescription)
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
+	audioAnalysis = description.LabelAnalysisWithoutSpoilers(audioAnalysis, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
 	assets.Description = baseDescription
 	meta := req.Meta
 	parts := make([]description.Section, 0, 12)
@@ -144,6 +145,20 @@ func tvmazeURL(meta api.UploadSubject) string {
 
 func nativeRehosting(cfg config.TrackerConfig) bool {
 	return !cfg.APIUpload && cfg.ImgRehost
+}
+
+func descriptionDefaultsLayout(site config.TrackerConfig) []trackers.DescriptionLayoutItem {
+	items := trackers.StandaloneGalleryLayout(site)
+	if !nativeRehosting(site) {
+		return items
+	}
+	items = slices.DeleteFunc(items, func(item trackers.DescriptionLayoutItem) bool { return item.ID == "disc_menu" })
+	for i := range items {
+		if items[i].ID == "screenshots" {
+			items[i].Fields = slices.DeleteFunc(items[i].Fields, func(field string) bool { return field == "ScreenshotHeader" })
+		}
+	}
+	return items
 }
 
 func screenshots(groups ...[]api.ScreenshotImage) []string {

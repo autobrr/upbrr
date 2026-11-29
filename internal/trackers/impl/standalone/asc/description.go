@@ -313,7 +313,13 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 	appendSection("plot", "BARRINHA_SINOPSE", resolveOverview(meta, standalone.QuestionnaireAnswers(meta, "ASC")))
 
 	// 3. Episode Specific Section
-	if categoryOf(meta) == "TV" && richEpisode != nil {
+	if categoryOf(meta) == "TV" && !meta.TVPack && meta.EpisodeInt > 0 {
+		if richEpisode == nil {
+			richEpisode = &richEpisodeDetails{
+				Name:     strings.TrimSpace(meta.EpisodeTitle),
+				Overview: strings.TrimSpace(meta.EpisodeOverview),
+			}
+		}
 		if richEpisode.Name != "" && richEpisode.Overview != "" {
 			appendPart("episode_overview", fmt.Sprintf("[size=4][b]%s:[/b] %s[/size]", heading("episode", "Episódio"), richEpisode.Name))
 			if strings.TrimSpace(richEpisode.StillPath) != "" {
@@ -770,7 +776,7 @@ func prepareDescription(ctx context.Context, req trackers.PreparationInput) (tra
 	}, nil
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	label := func(key, name, standard string) trackers.DescriptionLabel {
 		return trackers.DescriptionLabel{
 			Key:     "asc." + key,
@@ -803,7 +809,6 @@ func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
 			Labels: []trackers.DescriptionLabel{
 				label("runtime", "Runtime label", "Duração"), label("origin", "Country label", "País de Origem"),
 				label("genres", "Genres label", "Gêneros"), label("released", "Release date label", "Data de Lançamento"),
-				label("site", "Website label", "Site"), label("homepage", "Website link text", "Clique aqui"),
 			},
 		},
 		{
@@ -816,15 +821,6 @@ func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
 			ID:         "cast",
 			Label:      "Cast",
 			CanCompact: true,
-		},
-		{
-			ID:         "seasons",
-			Label:      "Seasons",
-			CanCompact: true,
-			Labels: []trackers.DescriptionLabel{
-				label("synopsis", "Synopsis heading", "Sinopse"), label("seasonDate", "Season date label", "Data"),
-				label("episodeCount", "Episode count label", "Episódios"),
-			},
 		},
 		{
 			ID:         "ratings",
@@ -861,17 +857,6 @@ func renderDescriptionSample(
 	inputs := descriptionInputs{
 		layout: layoutData{Images: map[string]string{"BARRINHA_APRESENTA": sample.Subject.ProviderMetadata.TMDB.Logo}},
 		report: sample.Report,
-		media:  &richMediaResponse{VoteAverage: 7.5, Homepage: "https://description-sample.invalid"},
-	}
-	if sample.Subject.EpisodeTitle != "" {
-		inputs.episode = &richEpisodeDetails{Name: sample.Subject.EpisodeTitle, Overview: sample.Subject.EpisodeOverview}
-		count := 8
-		inputs.seasons = []richSeasonItem{{
-			SeasonNumber: 1,
-			Overview:     "First season",
-			AirDate:      "2026-03-14",
-			EpisodeCount: &count,
-		}}
 	}
 	return composeDescription(sample.Subject, defaults, sample.Assets.Description, inputs), nil
 }

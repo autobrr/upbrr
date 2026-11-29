@@ -103,14 +103,17 @@ func ComposeDescription(
 	}
 	keptDescription, discReports := description.SplitLeadingDiscReports(keptDescription)
 	keptDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(keptDescription)
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, appConfig.Description.AudioPlotsLabel, appConfig.Description.HDRPlotsLabel)
-	keptDescription, comparisonBlock := description.SeparateGeneratedComparison(keptDescription, appConfig.Description)
+	audioAnalysis = description.RelabelGeneratedAnalysis(audioAnalysis, appConfig.Description.AudioPlotsLabel, appConfig.Description.HDRPlotsLabel)
+	keptDescription, comparisonBlock := description.SeparateGeneratedComparison(keptDescription, appConfig.Description, false)
+	if comparisonBlock != "" && description.MarkupLabel(appConfig.Description.Labels["comparison.heading"]) != "" {
+		comparisonBlock = description.MarkGeneratedSpoiler(comparisonBlock)
+	}
 
 	parts := make([]description.Section, 0, 10)
 	seenParts := make(map[string]struct{}, 4)
 	appendUniquePart := func(value string, logLabel string) {
 		normalized := strings.TrimSpace(value)
-		if normalized == "" {
+		if normalized == "" || description.SectionHidden(logLabel, appConfig.Description.ItemOptions) {
 			return
 		}
 		key := strings.ToLower(normalized)
@@ -281,7 +284,7 @@ func buildScreenshotSection(images []api.ScreenshotImage, thumbnailSize int, scr
 		screensPerRow = 2
 	}
 	rows := make([]string, 0)
-	rowParts := make([]string, 0, screensPerRow)
+	rowParts := make([]string, 0, min(screensPerRow, len(images)))
 	for _, image := range images {
 		imgTag := buildScreenshotTag(image, thumbnailSize)
 		if imgTag == "" {

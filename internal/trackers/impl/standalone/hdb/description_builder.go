@@ -4,6 +4,7 @@
 package hdb
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -48,7 +49,7 @@ func BuildDescription(
 	default:
 	}
 
-	discSection, err := buildDiscSection(meta, appConfig.MainSettings.DBPath)
+	discSection, err := buildDiscSection(meta, appConfig.MainSettings.DBPath, appConfig.Description.VOBReportLabel)
 	if err != nil {
 		return "", err
 	}
@@ -66,7 +67,7 @@ func composeDescription(
 	keptDescription, discReports := description.SplitLeadingDiscReports(keptDescription)
 	keptDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(keptDescription)
 	audioAnalysis = description.RelabelAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
-	keptDescription, comparisonBlock := description.SeparateGeneratedComparison(keptDescription, defaults)
+	keptDescription, comparisonBlock := description.SeparateGeneratedComparison(keptDescription, defaults, false)
 	var parts []description.Section
 	appendPart := func(id, text string) { parts = description.AppendSection(parts, id, text) }
 
@@ -111,9 +112,9 @@ func composeDescription(
 	return normalize(description.FormatSections(parts, defaults))
 }
 
-func buildDiscSection(meta api.UploadSubject, dbPath string) (string, error) {
+func buildDiscSection(meta api.UploadSubject, dbPath, vobLabel string) (string, error) {
 	if media := trackers.ReadDVDVOBMediaInfo(meta); media != "" {
-		return "[quote=VOB MediaInfo]" + media + "[/quote]", nil
+		return quoteVOBReport(media, vobLabel), nil
 	}
 
 	if !strings.EqualFold(strings.TrimSpace(meta.DiscType), "BDMV") {
@@ -129,6 +130,10 @@ func buildDiscSection(meta api.UploadSubject, dbPath string) (string, error) {
 		return "", nil
 	}
 	return "[quote]" + trimmed + "[/quote]", nil
+}
+
+func quoteVOBReport(report, label string) string {
+	return "[quote=" + cmp.Or(description.MarkupLabel(label), "VOB MediaInfo") + "]" + report + "[/quote]"
 }
 
 func transformBaseDescription(value string, stripScreens bool) string {
@@ -297,7 +302,7 @@ func normalize(value string) string {
 	return strings.TrimSpace(re.ReplaceAllString(trimmed, "\n\n"))
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "web_source",
@@ -308,6 +313,7 @@ func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
 			ID:         "mediainfo",
 			Label:      "VOB MediaInfo or BDInfo",
 			CanCompact: true,
+			Fields:     []string{"VOBReportLabel"},
 		},
 		{
 			ID:         "kept",
@@ -345,9 +351,13 @@ func renderDescriptionSample(
 	var report string
 	switch sample.Subject.DiscType {
 	case "DVD":
-		report = "[quote=VOB MediaInfo]" + sample.Subject.DVDVOBMediaInfoText + "[/quote]"
+		report = quoteVOBReport(sample.Subject.DVDVOBMediaInfoText, defaults.VOBReportLabel)
 	case "BDMV":
 		report = "[quote]" + sample.Report + "[/quote]"
+	}
+	if sample.Subject.EpisodeInt > 0 {
+		// The episode sample previews the notice used when no release notes exist.
+		sample.Assets.Description = ""
 	}
 	return composeDescription(sample.Subject, defaults, sample.Assets.Description, sample.Assets.MenuImages, sample.Assets.Screenshots, report), nil
 }

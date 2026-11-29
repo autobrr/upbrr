@@ -134,6 +134,7 @@ test("description defaults preview reflects draft order and survives an embedded
     await tracker.selectOption("PTP");
     await expect(sample).toContainText("Matroska");
     await expect(sample.getByText("Audio tracks", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reset order", exact: true })).toBeDisabled();
     const saved = page.waitForResponse((response) =>
       response.url().endsWith("/api/app/SaveConfig"),
     );
@@ -141,10 +142,13 @@ test("description defaults preview reflects draft order and survives an embedded
     const result = await saved;
     expect(result.ok()).toBe(true);
     const payload = JSON.parse(result.request().postDataJSON().Payload) as {
-      Description: { AudioPlotsLabel?: string; SectionOrder?: string[] };
+      Description: { AudioPlotsLabel?: string; TrackerSectionOrders?: Record<string, string[]> };
     };
     expect(payload.Description).toMatchObject({ AudioPlotsLabel: "Audio tracks" });
-    expect(payload.Description.SectionOrder?.slice(0, 2)).toEqual(["kept", "template"]);
+    expect(payload.Description.TrackerSectionOrders?.AITHER?.slice(0, 2)).toEqual([
+      "kept",
+      "template",
+    ]);
 
     await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     await expect(page.getByRole("region", { name: "Description settings controls" })).toContainText(

@@ -61,25 +61,23 @@ func SplitLeadingDiscReports(value string) (body, reports string) {
 
 var analysisSpoilerTagPattern = regexp.MustCompile(`(?i)\[(?:spoiler(?:\s*=\s*[^\]]*)?|/spoiler)\]`)
 
-// SplitTrailingSourceAudioSpoiler separates complete top-level audio and HDR markup so
-// description builders can place it before their screenshot sections. The
-// generated comparison wrapper may follow or precede the analysis spoilers.
-func SplitTrailingSourceAudioSpoiler(value string) (string, string) {
-	value, literals := extractLiteralBlocks(strings.TrimSpace(value))
+func maskDescriptionLiterals(value string) (string, func(string) string) {
+	value, literals := extractLiteralBlocks(value)
 	value, htmlLiterals := extractHTMLLiteralBlocks(value)
-	restore := func(part string) string {
+	return value, func(part string) string {
 		part = replaceHTMLTagPlaceholders(part, htmlLiterals)
 		for _, block := range literals {
 			part = strings.ReplaceAll(part, block.token, block.raw)
 		}
 		return part
 	}
-	trimmed := strings.TrimSpace(value)
-	ranges := comparison.BlockRanges(trimmed)
-	starts := make(map[int]int)
+}
+
+func topLevelSpoilers(value string) [][2]int {
+	var spans [][2]int
 	depth, opening := 0, 0
-	for _, tag := range analysisSpoilerTagPattern.FindAllStringIndex(trimmed, -1) {
-		if trimmed[tag[0]+1] != '/' {
+	for _, tag := range analysisSpoilerTagPattern.FindAllStringIndex(value, -1) {
+		if value[tag[0]+1] != '/' {
 			if depth == 0 {
 				opening = tag[0]
 			}
@@ -87,9 +85,23 @@ func SplitTrailingSourceAudioSpoiler(value string) (string, string) {
 		} else if depth > 0 {
 			depth--
 			if depth == 0 {
-				starts[tag[1]] = opening
+				spans = append(spans, [2]int{opening, tag[1]})
 			}
 		}
+	}
+	return spans
+}
+
+// SplitTrailingSourceAudioSpoiler separates complete top-level audio and HDR markup so
+// description builders can place it before their screenshot sections. The
+// generated comparison wrapper may follow or precede the analysis spoilers.
+func SplitTrailingSourceAudioSpoiler(value string) (string, string) {
+	masked, restore := maskDescriptionLiterals(value)
+	trimmed := strings.TrimSpace(masked)
+	ranges := comparison.BlockRanges(trimmed)
+	starts := make(map[int]int)
+	for _, span := range topLevelSpoilers(trimmed) {
+		starts[span[1]] = span[0]
 	}
 	var plots []string
 	var comparisonBlock string
@@ -525,8 +537,8 @@ func compileQuote(node *bbcode.BBCodeNode) (*bbcode.HTMLTag, bool) {
 	if opening := node.GetOpeningTag(); opening != nil {
 		if name, ok := opening.Args["name"]; ok && name != "" {
 			label = name + " said:"
-		} else if opening.Value != "" {
-			label = opening.Value + " said:"
+		} else if name := descriptionTagLabel(opening); name != "" {
+			label = name + " said:"
 		}
 	}
 	cite := bbcode.NewHTMLTag("")
@@ -559,20 +571,56 @@ var analysisHeadings = regexp.MustCompile(`\[spoiler=(source_audio|Audio Plots|s
 // RelabelAnalysis updates the display headings of isolated analysis spoilers.
 // The report text and image values inside the spoilers are unchanged.
 func RelabelAnalysis(blocks, audio, hdr string) string {
-	return formatAnalysisHeadings(blocks, audio, hdr, func(label string) string {
+	return formatAnalysisHeadings(blocks, audio, hdr, func(_, label string) string {
 		return "[spoiler=" + label + "]"
 	})
 }
 
-// LabelAnalysisWithoutSpoilers emits configured headings as visible BBCode
-// for a tracker that strips unsupported spoiler tags.
-func LabelAnalysisWithoutSpoilers(blocks, audio, hdr string) string {
-	return formatAnalysisHeadings(blocks, audio, hdr, func(label string) string {
-		return "[b]" + label + "[/b]\n"
+// MarkGeneratedSpoiler preserves section ownership when a configured heading
+// replaces the built-in name. Empty inline formatting leaves its display unchanged.
+func MarkGeneratedSpoiler(block string) string {
+	return generatedSpoilerMarker + block
+}
+
+const generatedSpoilerMarker = "[b][i][u][/u][/i][/b]"
+
+// RelabelGeneratedAnalysis keeps relabeled Unit3D analysis replaceable on recomposition.
+func RelabelGeneratedAnalysis(blocks, audio, hdr string) string {
+	return formatAnalysisHeadings(blocks, audio, hdr, func(_, label string) string {
+		return MarkGeneratedSpoiler("[spoiler=" + label + "]")
 	})
 }
 
-func formatAnalysisHeadings(blocks, audio, hdr string, format func(string) string) string {
+// RemoveMarkedGeneratedSpoilers removes only complete application-owned media
+// blocks, preserving imported spoilers and literal examples.
+func RemoveMarkedGeneratedSpoilers(value string) string {
+	if !strings.Contains(value, generatedSpoilerMarker) {
+		return value
+	}
+	masked, restore := maskDescriptionLiterals(value)
+	var out strings.Builder
+	last := 0
+	for _, span := range topLevelSpoilers(masked) {
+		mark := span[0] - len(generatedSpoilerMarker)
+		if mark < last || mark > 0 && masked[mark-1] != '\n' || masked[mark:span[0]] != generatedSpoilerMarker {
+			continue
+		}
+		out.WriteString(masked[last:mark])
+		last = span[1]
+	}
+	out.WriteString(masked[last:])
+	return restore(out.String())
+}
+
+// LabelAnalysisWithoutSpoilers emits configured headings as visible BBCode
+// for a tracker that strips unsupported spoiler tags or their names.
+func LabelAnalysisWithoutSpoilers(blocks, audio, hdr string) string {
+	return formatAnalysisHeadings(blocks, audio, hdr, func(tag, label string) string {
+		return "[b]" + label + "[/b]\n" + tag
+	})
+}
+
+func formatAnalysisHeadings(blocks, audio, hdr string, format func(string, string) string) string {
 	audio, hdr = MarkupLabel(audio), MarkupLabel(hdr)
 	if audio == "" && hdr == "" {
 		return blocks
@@ -586,7 +634,7 @@ func formatAnalysisHeadings(blocks, audio, hdr string, format func(string) strin
 			if label == "" {
 				return tag
 			}
-			return format(label)
+			return format(tag, label)
 		})
 	})
 }

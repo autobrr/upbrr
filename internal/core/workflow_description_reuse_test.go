@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func TestWorkflowDescriptionReuseRejectsChangedDependencies(t *testing.T) {
 		{
 			name: "config",
 			mutate: func(fixture *workflowDescriptionReuseFixture) {
-				fixture.builder.config.Description.CustomSignature = "Changed signature"
+				fixture.builder.config.ScreenshotHandling.ToneMap = !fixture.builder.config.ScreenshotHandling.ToneMap
 			},
 		},
 		{
@@ -601,6 +602,7 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 		"description-renderer-v10-comparison-previews",
 		"description-renderer-v11-comparison-previews",
 		"section layout change",
+		"legacy compatibility",
 	} {
 		for _, mode := range []string{"generated", "mixed", "final"} {
 			t.Run(renderer+"/"+mode, func(t *testing.T) {
@@ -643,9 +645,25 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 					t.Fatal(err)
 				}
 				// Older output must rebuild without discarding final edits.
-				if layoutChange {
-					f.builder.config.Description.SectionOrder = config.DescriptionSectionOrder{"custom_header", "template"}
-				} else {
+				switch renderer {
+				case "section layout change":
+					f.builder.config.Description.CustomDescriptionHeader = "Revised introduction"
+					f.builder.config.Description.TrackerSectionOrders = map[string]config.DescriptionSectionOrder{
+						"BLU": {"custom_header", "template"},
+					}
+				case "legacy compatibility":
+					f.builder.config.Description.CustomSignature = "Previous signature"
+					_, _, legacy, available, err := f.builder.reusableDescriptionInputs(
+						t.Context(), f.oldRelease, f.projections, f.oldMedia, f.oldPrivate, f.instructions,
+					)
+					if err != nil || !available || len(legacy) == 0 {
+						t.Fatalf("legacy compatibility unavailable: %v", err)
+					}
+					f.repository.value.CompatibilityFingerprint = legacy[len(legacy)-1]
+					f.repository.value.RendererVersion = "description-renderer-v13-disc-report-sections"
+					f.builder.legacyDefaults = new(f.builder.config.Description)
+					f.builder.config.Description.CustomSignature = "New signature"
+				default:
 					f.repository.value.RendererVersion = renderer
 				}
 				f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
@@ -666,8 +684,11 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 						if !final && (!strings.Contains(output.Source, "Template v1") || strings.Contains(output.Source, "saved beta source") || strings.Contains(output.Source, "saved alpha source")) {
 							t.Fatalf("generated text not refreshed: %+v", output)
 						}
-						if layoutChange && !final && !strings.HasPrefix(output.Source, "Configured header") {
+						if layoutChange && !final && tracker == "BLU" && !strings.HasPrefix(output.Source, "Revised introduction") {
 							t.Fatalf("generated text did not adopt the new layout: %+v", output)
+						}
+						if layoutChange && !final && tracker == "AITHER" && !strings.HasPrefix(output.Source, "Template v1") {
+							t.Fatalf("generated sibling text changed order: %+v", output)
 						}
 					}
 				}
@@ -886,14 +907,15 @@ func TestWorkflowDescriptionReuseMigratesExactLegacyFormatFingerprint(t *testing
 			if err := fixture.recordReusableDescriptions(t, fixture.oldRelease, fixture.oldMedia, fixture.oldPrivate, fixture.snapshot); err != nil {
 				t.Fatal(err)
 			}
-			_, currentFingerprint, legacyFingerprint, available, err := fixture.builder.reusableDescriptionInputs(
+			_, currentFingerprint, legacyFingerprints, available, err := fixture.builder.reusableDescriptionInputs(
 				t.Context(), fixture.oldRelease, fixture.projections, fixture.oldMedia, fixture.oldPrivate, fixture.instructions,
 			)
-			if err != nil || !available || currentFingerprint == legacyFingerprint || fixture.repository.value.CompatibilityFingerprint != currentFingerprint {
+			if err != nil || !available || len(legacyFingerprints) != 2 || slices.Contains(legacyFingerprints, currentFingerprint) ||
+				fixture.repository.value.CompatibilityFingerprint != currentFingerprint {
 				t.Fatalf("new record did not use format-independent compatibility: available=%v err=%v", available, err)
 			}
 			// Simulate a persisted pre-normalization record, retaining every other dependency.
-			fixture.repository.value.CompatibilityFingerprint = legacyFingerprint
+			fixture.repository.value.CompatibilityFingerprint = legacyFingerprints[0]
 			fixture.resolver.subject = reusableDescriptionSubjectForFixture(fixture.currentRelease, 2)
 			switch change {
 			case "truncated", "mixed", "conflicting labels":

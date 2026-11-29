@@ -4,9 +4,13 @@
 package lst
 
 import (
-	"github.com/autobrr/upbrr/pkg/api"
 	"strings"
 	"testing"
+
+	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/trackers"
+	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
+	"github.com/autobrr/upbrr/pkg/api"
 )
 
 func TestHybridEvidenceUsesIncludedExactArtifactKinds(t *testing.T) {
@@ -29,6 +33,21 @@ func TestHybridEvidenceUsesIncludedExactArtifactKinds(t *testing.T) {
 		},
 	}
 	complete := "[spoiler=HDR plots][img]https://images.example/grade.png[/img][img]https://images.example/hdr.png[/img][/spoiler]"
+	settings := config.DescriptionSettingsConfig{
+		ItemOptions: map[string]config.DescriptionItemOptions{"audio_analysis": {Hidden: true}},
+	}
+	definition := unit3d.NewWithProfile(Profile())
+	for _, hybrid := range []bool{true, false} {
+		meta := api.UploadSubject{HDRFacts: s.HDRFacts}
+		if hybrid {
+			meta.ReleaseFeatures = s.ReleaseFeatures
+		}
+		sample := trackers.DescriptionSample{Subject: meta, Assets: trackers.DescriptionAssets{Description: "Notes\n\n" + complete}}
+		generated, err := definition.RenderDescriptionSample(t.Context(), sample, settings, config.TrackerConfig{})
+		if err != nil || generatedHybridEvidenceIncluded(s, generated) != hybrid {
+			t.Fatalf("generated hybrid=%t with hide setting: %q, err=%v", hybrid, generated, err)
+		}
+	}
 	for _, tc := range []struct {
 		name, description string
 		ready             bool
@@ -79,11 +98,11 @@ func TestUnknownHybridDVHDRIsGuidanceOnly(t *testing.T) {
 	}
 	s.ReleaseFeatures = []api.ReleaseFeature{api.ReleaseFeatureHybrid}
 	s.HDRFacts.Formats = []api.HDRFormat{api.HDRFormatHDR10}
-	if hybridAssetsRequired(s) {
+	if hybridAssetsRequired(s.ReleaseFeatures, s.HDRFacts) {
 		t.Fatal("plain HDR10 gained hybrid evidence rule")
 	}
 	s.HDRFacts = api.HDRFacts{}
-	if hybridAssetsRequired(s) {
+	if hybridAssetsRequired(s.ReleaseFeatures, s.HDRFacts) {
 		t.Fatal("unknown HDR facts assumed applicable rule")
 	}
 }

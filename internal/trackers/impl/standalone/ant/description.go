@@ -157,10 +157,16 @@ func resolveScreenshotPayload(images []api.ScreenshotImage, allow bool) string {
 
 // DescriptionLayout exposes the shared items ANT emits in its description.
 // Screenshots and the TMDB logo are handled separately from this markup.
-func (*Definition) DescriptionLayout() []trackers.DescriptionLayoutItem {
-	return slices.DeleteFunc(trackers.SharedDescriptionLayout(), func(item trackers.DescriptionLayoutItem) bool {
+func (*Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
+	items := slices.DeleteFunc(trackers.SharedDescriptionLayout(), func(item trackers.DescriptionLayoutItem) bool {
 		return item.ID == "logo" || item.ID == "screenshots" || item.ID == "tonemap_header"
 	})
+	for i := range items {
+		if items[i].ID == "bluray" {
+			items[i].Fields = slices.DeleteFunc(items[i].Fields, func(field string) bool { return field == "BlurayImageSize" })
+		}
+	}
+	return items
 }
 
 // RenderDescriptionSample applies ANT's normal text finalization to synthetic assets.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { descriptionDefaultsClient, type DescriptionLayoutItem } from "../../api/app";
 import RenderedDescription from "../../components/RenderedDescription";
 import { pageStyle } from "../../components/ui/pageStyle";
@@ -28,6 +28,11 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
     settings;
   const value = settingsConfigData?.Description;
   const draft = value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  const [settledDraft, setSettledDraft] = useState(draft);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledDraft(draft), 250);
+    return () => window.clearTimeout(timer);
+  }, [draft]);
   const [selection, setSelection] = useState("");
   const [sample, setSample] = useState("movie");
   const [dragged, setDragged] = useState("");
@@ -40,13 +45,19 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
   const preview = useQuery({
     queryKey: ["description-defaults-preview", tracked, sample, draft, settings.configData],
     gcTime: 0,
-    enabled: Boolean(tracked && draft),
+    enabled: Boolean(tracked && draft && draft === settledDraft),
     queryFn: ({ signal }) =>
       descriptionDefaultsClient.preview(tracked, sample, draft ?? {}, signal),
   });
 
-  const saved = Array.isArray(draft?.SectionOrder)
-    ? draft.SectionOrder.filter((entry): entry is string => typeof entry === "string")
+  const ordersValue = draft?.TrackerSectionOrders;
+  const orders =
+    ordersValue && typeof ordersValue === "object" && !Array.isArray(ordersValue)
+      ? ordersValue
+      : {};
+  const savedOrder = orders[tracked] === undefined ? draft?.SectionOrder : orders[tracked];
+  const saved = Array.isArray(savedOrder)
+    ? savedOrder.filter((entry): entry is string => typeof entry === "string")
     : [];
   const headingValue = draft?.Labels;
   const headings =
@@ -71,6 +82,15 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
   };
   const items = orderItems(tracker?.items ?? [], saved);
   const movable = items.filter((item) => item.id);
+  const setOrder = (order: string[]) => {
+    const next = { ...orders };
+    if (order.length || (Array.isArray(draft?.SectionOrder) && draft.SectionOrder.length)) {
+      next[tracked] = order;
+    } else {
+      delete next[tracked];
+    }
+    settings.updateConfigValue(["Description", "TrackerSectionOrders"], next);
+  };
   const move = (from: string, to: string) => {
     const order = movable.map((item) => item.id);
     const source = order.indexOf(from);
@@ -78,8 +98,7 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
     if (source < 0 || target < 0 || source === target) return;
     order.splice(source, 1);
     order.splice(target, 0, from);
-    const retained = saved.filter((id) => !order.includes(id));
-    settings.updateConfigValue(["Description", "SectionOrder"], [...retained, ...order]);
+    setOrder(order);
   };
 
   return (
@@ -163,23 +182,17 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
                 type="button"
                 className="ghost"
                 disabled={!saved.some((id) => movable.some((item) => item.id === id))}
-                onClick={() => {
-                  const ids = new Set(movable.map((item) => item.id));
-                  settings.updateConfigValue(
-                    ["Description", "SectionOrder"],
-                    saved.filter((id) => !ids.has(id)),
-                  );
-                }}
+                onClick={() => setOrder([])}
               >
                 Reset order
               </button>
             </div>
             <p className="helper">
-              Drag an item by its name, or use the move buttons. Tracker-required groups stay
-              together.
+              Drag an item by its name or use the move buttons to change the order for this tracker.
+              Tracker-required groups stay together.
             </p>
             <ol className="flex flex-col gap-2">
-              {items.map(({ id, label, fields, labels, canHide, canCompact }) => {
+              {items.map(({ id, label, fields, labels, canHide, canCompact, visibilityNote }) => {
                 const index = movable.findIndex((item) => item.id === id);
                 return (
                   <li
@@ -258,6 +271,7 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
                         ) : null}
                       </div>
                     ) : null}
+                    {visibilityNote ? <p className="helper mt-2">{visibilityNote}</p> : null}
                     {labels?.map((heading) => (
                       <label key={heading.key} className="mt-2 block">
                         {heading.label}

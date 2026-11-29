@@ -13,9 +13,10 @@ import (
 // DescriptionSample is synthetic, in-memory content for the defaults panel.
 // It carries no source paths, credentials, network clients or repositories.
 type DescriptionSample struct {
-	Subject api.UploadSubject
-	Assets  DescriptionAssets
-	Report  string
+	Subject      api.UploadSubject
+	Assets       DescriptionAssets
+	Report       string
+	DVDIFOReport string
 }
 
 // DescriptionLabel describes a single editable tracker-owned heading.
@@ -27,12 +28,13 @@ type DescriptionLabel struct {
 
 // DescriptionLayoutItem identifies a movable section and its existing settings.
 type DescriptionLayoutItem struct {
-	ID         string             `json:"id"`
-	Label      string             `json:"label"`
-	Fields     []string           `json:"fields,omitempty"`
-	Labels     []DescriptionLabel `json:"labels,omitempty"`
-	CanHide    bool               `json:"canHide,omitempty"`
-	CanCompact bool               `json:"canCompact,omitempty"`
+	ID             string             `json:"id"`
+	Label          string             `json:"label"`
+	Fields         []string           `json:"fields,omitempty"`
+	Labels         []DescriptionLabel `json:"labels,omitempty"`
+	CanHide        bool               `json:"canHide,omitempty"`
+	CanCompact     bool               `json:"canCompact,omitempty"`
+	VisibilityNote string             `json:"visibilityNote,omitempty"`
 }
 
 // DescriptionSampleFunc composes synthetic prepared media without release operations.
@@ -41,7 +43,7 @@ type DescriptionSampleFunc func(context.Context, DescriptionSample, config.Descr
 // DescriptionSampleRenderer opts in with a compositional renderer that can be
 // used without reading release artifacts, authenticating or uploading images.
 type DescriptionSampleRenderer interface {
-	DescriptionLayout() []DescriptionLayoutItem
+	DescriptionLayout(config.TrackerConfig) []DescriptionLayoutItem
 	RenderDescriptionSample(context.Context, DescriptionSample, config.DescriptionSettingsConfig, config.TrackerConfig) (string, error)
 }
 
@@ -134,7 +136,7 @@ func SharedDescriptionLayout() []DescriptionLayoutItem {
 
 // StandaloneGalleryLayout lists the groups used by tracker-local gallery renderers
 // that include inline technical evidence and use the standard heading preferences.
-func StandaloneGalleryLayout() []DescriptionLayoutItem {
+func StandaloneGalleryLayout(_ config.TrackerConfig) []DescriptionLayoutItem {
 	return []DescriptionLayoutItem{
 		{
 			ID:         "custom_header",
@@ -187,7 +189,7 @@ func StandaloneGalleryLayout() []DescriptionLayoutItem {
 
 // TextDescriptionLayout describes trackers that accept a single text block
 // with technical evidence and screenshots carried outside the description.
-func TextDescriptionLayout() []DescriptionLayoutItem {
+func TextDescriptionLayout(_ config.TrackerConfig) []DescriptionLayoutItem {
 	return []DescriptionLayoutItem{{Label: "Imported or custom text"}}
 }
 

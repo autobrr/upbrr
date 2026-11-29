@@ -22,7 +22,7 @@ func Profile() standalone.Profile {
 		DescriptionGroup:          "tl",
 		UploadContentMode:         trackers.UploadContentModeDescription,
 		PrepareDescription:        prepareDescription,
-		DescriptionDefaultsLayout: trackers.StandaloneGalleryLayout,
+		DescriptionDefaultsLayout: descriptionDefaultsLayout,
 		DescriptionSample:         renderDescriptionSample,
 		PrepareUpload:             prepareUpload,
 		ReleaseNamePolicy:         trackers.SimpleSubjectReleaseNameSearchPolicy("standalone/tl/v2", resolveName, resolveSearchName),

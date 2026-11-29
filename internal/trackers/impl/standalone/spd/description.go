@@ -60,8 +60,11 @@ func composeDescription(req trackers.PreparationInput, assets trackers.Descripti
 		}
 
 		// Logo
-		if logo, logoSize := descriptionunit3d.ResolveLogo(api.NewDescriptionSubject(meta), req.Runtime.DescriptionConfig()); logo != "" {
-			appendPart("logo", fmt.Sprintf("[center][img=%d]https://image.tmdb.org/t/p/w300/%s[/img][/center]", logoSize, logo))
+		if logo, _ := descriptionunit3d.ResolveLogo(api.NewDescriptionSubject(meta), req.Runtime.DescriptionConfig()); logo != "" {
+			if !strings.Contains(logo, "://") {
+				logo = "https://image.tmdb.org/t/p/w300/" + strings.TrimPrefix(logo, "/")
+			}
+			appendPart("logo", "[center][img]"+logo+"[/img][/center]")
 		}
 
 		// TV Details
@@ -178,7 +181,7 @@ func prepareDescription(_ context.Context, req trackers.PreparationInput) (track
 	return trackers.DescriptionResult{Group: "spd", Description: description}, nil
 }
 
-func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "custom_header",
@@ -190,7 +193,7 @@ func descriptionDefaultsLayout() []trackers.DescriptionLayoutItem {
 			ID:         "logo",
 			Label:      "Title logo",
 			CanCompact: true,
-			Fields:     []string{"AddLogo", "LogoSize", "LogoLanguage"},
+			Fields:     []string{"AddLogo", "LogoLanguage"},
 		},
 		{
 			ID:         "episode_overview",

@@ -187,6 +187,11 @@ var migrationRegistry = []migrationStep{
 		apply:     migrateAddReusableDescriptions,
 	},
 	{
+		id:        "2026_11_snapshot_legacy_description_defaults",
+		dependsOn: []string{"2026_09_add_reusable_descriptions"},
+		apply:     migrateSnapshotLegacyDescriptionDefaults,
+	},
+	{
 		id:        "2026_04_add_dvd_mediainfo",
 		dependsOn: []string{baselineMigrationID},
 		apply:     migrateAddDVDMediaInfo,

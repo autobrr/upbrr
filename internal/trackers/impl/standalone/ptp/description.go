@@ -60,7 +60,7 @@ func composeDescription(
 ) string {
 	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(strings.TrimSpace(assets.Description))
 	audioAnalysis = description.RelabelAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
-	baseDescription, comparisonBlock := description.SeparateGeneratedComparison(baseDescription, defaults)
+	baseDescription, comparisonBlock := description.SeparateGeneratedComparison(baseDescription, defaults, true)
 	if baseDescription != "" {
 		baseDescription = trackers.StripDescriptionSignatures(baseDescription)
 		report := CleanDescription(baseDescription, meta.DiscType)
@@ -500,7 +500,7 @@ func resolveDirectors(meta api.UploadSubject) []string {
 
 // DescriptionLayout exposes PTP's groups without exposing controls for breaking
 // up the required MediaInfo and screenshot pair for each disc in a pack.
-func (*Definition) DescriptionLayout() []trackers.DescriptionLayoutItem {
+func (*Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{
 			ID:         "mediainfo",
@@ -540,5 +540,9 @@ func (*Definition) RenderDescriptionSample(
 	defaults config.DescriptionSettingsConfig,
 	site config.TrackerConfig,
 ) (string, error) {
-	return composeDescription(sample.Subject, site, sample.Assets, defaults, "[mediainfo]"+sample.Report+"[/mediainfo]", nil), nil
+	media := formatMediaInfoSections(sample.Report, "")
+	if sample.Subject.DiscType == "DVD" {
+		media = formatMediaInfoSections(sample.DVDIFOReport, sample.Subject.DVDVOBMediaInfoText)
+	}
+	return composeDescription(sample.Subject, site, sample.Assets, defaults, media, nil), nil
 }
