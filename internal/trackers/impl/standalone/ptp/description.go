@@ -58,8 +58,7 @@ func composeDescription(
 	mediaSection string,
 	reports map[string]string,
 ) string {
-	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(strings.TrimSpace(assets.Description))
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+	baseDescription, analysisSections := description.SplitAnalysisSections(strings.TrimSpace(assets.Description))
 	baseDescription, comparisonBlock := description.SeparateGeneratedComparison(baseDescription, defaults, true)
 	if baseDescription != "" {
 		baseDescription = trackers.StripDescriptionSignatures(baseDescription)
@@ -77,8 +76,9 @@ func composeDescription(
 			"[quote][align=center]This release is sourced from %s[/align][/quote]", strings.TrimSpace(meta.ServiceLongName),
 		)})
 	}
-	if audioAnalysis != "" {
-		sections = append(sections, description.Section{ID: "audio_analysis", Text: convertDescription(audioAnalysis)})
+	for _, section := range analysisSections {
+		text := description.RelabelAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		sections = append(sections, description.Section{ID: section.ID, Text: convertDescription(text)})
 	}
 	blankLine := trackerConfig.ScreenshotBlankLineEnabled()
 	if meta.ExactMedia != nil && len(meta.Discs) > 1 {
@@ -518,12 +518,8 @@ func (*Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.Descript
 			Label:      "Web source notice",
 			CanCompact: true,
 		},
-		{
-			ID:         "audio_analysis",
-			Label:      "Audio and HDR analysis",
-			CanCompact: true,
-			Fields:     []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		trackers.AudioPlotsLayoutItem(true),
+		trackers.HDRPlotsLayoutItem(true),
 		{
 			ID:         "screenshots",
 			Label:      "Screenshots and disc reports",

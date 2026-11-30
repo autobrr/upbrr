@@ -48,11 +48,13 @@ func buildDescription(req trackers.PreparationInput, assets trackers.Description
 		return strings.TrimSpace(assets.Description)
 	}
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
+	defaults := req.Runtime.Description
+	base := description.RelabelTrailingAnalysis(strings.TrimSpace(assets.Description), defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
 	parts := []description.Section{
-		{ID: "kept", Text: strings.TrimSpace(assets.Description)},
+		{ID: "kept", Text: base},
 		{ID: "screenshots", Text: bbcodeScreenshotBlock(assets.Screenshots)},
 	}
-	return description.FormatSections(parts, req.Runtime.Description)
+	return description.FormatSections(parts, defaults)
 }
 
 // bbcodeScreenshotBlock renders at most two raw screenshot image URLs. CZTeam's

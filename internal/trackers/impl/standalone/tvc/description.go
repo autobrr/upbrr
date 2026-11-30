@@ -32,8 +32,7 @@ func composeDescription(
 	}
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
 	baseDescription, discReports := description.SplitLeadingDiscReports(assets.Description)
-	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(baseDescription)
-	audioAnalysis = description.RelabelGeneratedAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+	baseDescription, analysisSections := description.SplitAnalysisSections(baseDescription)
 	assets.Description = baseDescription
 	var parts []description.Section
 	appendPart := func(id, text string) { parts = description.AppendSection(parts, id, text) }
@@ -54,8 +53,9 @@ func composeDescription(
 	if base := strings.TrimSpace(assets.Description); base != "" {
 		appendPart("kept", "[center][b]"+description.Heading(defaults.Labels, "tvc.notes", "Notes / Extra Info")+"[/b]\n"+base+"[/center]")
 	}
-	if audioAnalysis != "" {
-		appendPart("audio_analysis", strings.ReplaceAll(audioAnalysis, "[img]", "[img=350]"))
+	for _, section := range analysisSections {
+		text := description.RelabelGeneratedAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		appendPart(section.ID, strings.ReplaceAll(text, "[img]", "[img=350]"))
 	}
 	if discReports != "" {
 		appendPart("screenshots", discReports)
@@ -145,12 +145,8 @@ func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLay
 				Default: "Notes / Extra Info",
 			}},
 		},
-		{
-			ID:         "audio_analysis",
-			Label:      "Audio and HDR analysis",
-			CanCompact: true,
-			Fields:     []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		trackers.AudioPlotsLayoutItem(true),
+		trackers.HDRPlotsLayoutItem(true),
 		{
 			ID:         "screenshots",
 			Label:      "Screenshots",

@@ -33,7 +33,8 @@ func buildDescription(assets trackers.DescriptionAssets, defaults config.Descrip
 	}
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
 	baseDescription, discReports := description.SplitLeadingDiscReports(assets.Description)
-	base := strings.ReplaceAll(strings.TrimSpace(baseDescription), "[img=250]", "[img=250x250]")
+	base := description.RelabelTrailingAnalysis(strings.TrimSpace(baseDescription), defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+	base = strings.ReplaceAll(base, "[img=250]", "[img=250x250]")
 	gallery := make([]string, 0, 1+len(assets.Screenshots))
 	if discReports != "" {
 		gallery = append(gallery, discReports)
@@ -50,7 +51,12 @@ func buildDescription(assets trackers.DescriptionAssets, defaults config.Descrip
 		{ID: "kept", Text: base},
 		{ID: "screenshots", Text: strings.Join(gallery, " ")},
 	}
-	return description.FormatSectionsSeparated(parts, defaults, " ")
+	separator := " "
+	if strings.HasPrefix(base, description.MarkGeneratedSpoiler("[spoiler=")) {
+		// Keep the first marker on its own line when the gallery moves ahead of it.
+		separator = "\n"
+	}
+	return description.FormatSectionsSeparated(parts, defaults, separator)
 }
 
 func renderDescriptionSample(

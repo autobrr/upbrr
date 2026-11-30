@@ -102,26 +102,26 @@ func ComposeDescription(
 		logger = api.NopLogger{}
 	}
 	keptDescription, discReports := description.SplitLeadingDiscReports(keptDescription)
-	keptDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(keptDescription)
-	audioAnalysis = description.RelabelGeneratedAnalysis(audioAnalysis, appConfig.Description.AudioPlotsLabel, appConfig.Description.HDRPlotsLabel)
+	keptDescription, analysisSections := description.SplitAnalysisSections(keptDescription)
 	keptDescription, comparisonBlock := description.SeparateGeneratedComparison(keptDescription, appConfig.Description, false)
 	if comparisonBlock != "" && description.MarkupLabel(appConfig.Description.Labels["comparison.heading"]) != "" {
 		comparisonBlock = description.MarkGeneratedSpoiler(comparisonBlock)
 	}
 
 	parts := make([]description.Section, 0, 10)
-	seenParts := make(map[string]struct{}, 4)
+	seenParts := make(map[string]string, 4)
 	appendUniquePart := func(value string, logLabel string) {
 		normalized := strings.TrimSpace(value)
 		if normalized == "" || description.SectionHidden(logLabel, appConfig.Description.ItemOptions) {
 			return
 		}
 		key := strings.ToLower(normalized)
-		if _, ok := seenParts[key]; ok {
+		if previous, ok := seenParts[key]; ok &&
+			(previous == logLabel || !description.IsAnalysisSection(previous) || !description.IsAnalysisSection(logLabel)) {
 			logger.Debugf("trackers: unit3d desc skipped duplicate part=%s", logLabel)
 			return
 		}
-		seenParts[key] = struct{}{}
+		seenParts[key] = logLabel
 		id := logLabel
 		switch id {
 		case "menu_header", "menu_images":
@@ -187,13 +187,30 @@ func ComposeDescription(
 	}
 
 	logger.Tracef("trackers: unit3d desc part=mediainfo skipped (sent via API)")
-	if audioAnalysis != "" {
+	if len(analysisSections) > 0 {
 		thumbnailSize := appConfig.Description.ThumbnailSize
 		if thumbnailSize <= 0 {
 			thumbnailSize = 350
 		}
-		audioAnalysis = strings.ReplaceAll(audioAnalysis, "[img]", fmt.Sprintf("[img=%d]", thumbnailSize))
-		appendUniquePart(audioAnalysis, "audio_analysis")
+		imgTag := fmt.Sprintf("[img=%d]", thumbnailSize)
+		for i := range analysisSections {
+			text := description.RelabelGeneratedAnalysis(analysisSections[i].Text, appConfig.Description.AudioPlotsLabel, appConfig.Description.HDRPlotsLabel)
+			analysisSections[i].Text = strings.ReplaceAll(text, "[img]", imgTag)
+		}
+		if len(analysisSections) == 2 {
+			// Existing text can contain the exact pair that was previously one section.
+			first, second := analysisSections[0], analysisSections[1]
+			key := strings.ToLower(first.Text + "\n\n" + second.Text)
+			if _, duplicate := seenParts[key]; duplicate {
+				analysisSections = nil
+			} else if !description.SectionHidden(first.ID, appConfig.Description.ItemOptions) &&
+				!description.SectionHidden(second.ID, appConfig.Description.ItemOptions) {
+				seenParts[key] = ""
+			}
+		}
+		for _, section := range analysisSections {
+			appendUniquePart(section.Text, section.ID)
+		}
 	}
 
 	filteredScreenshots := filterScreenshotDuplicates(screenshots, keptDescription, menuImages)

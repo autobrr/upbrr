@@ -39,8 +39,7 @@ func renderDescriptionSample(
 func composeDescription(req trackers.PreparationInput, assets trackers.DescriptionAssets, media string) string {
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
 	baseDescription, discReports := description.SplitLeadingDiscReports(assets.Description)
-	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(baseDescription)
-	audioAnalysis = description.RelabelGeneratedAnalysis(audioAnalysis, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
+	baseDescription, analysisSections := description.SplitAnalysisSections(baseDescription)
 	assets.Description = baseDescription
 	meta := req.Meta
 	var parts []description.Section
@@ -72,8 +71,9 @@ func composeDescription(req trackers.PreparationInput, assets trackers.Descripti
 			appendPart("disc_menu", strings.Join(menuLines, "\n"))
 		}
 	}
-	if audioAnalysis != "" {
-		appendPart("audio_analysis", audioAnalysis)
+	for _, section := range analysisSections {
+		text := description.RelabelGeneratedAnalysis(section.Text, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
+		appendPart(section.ID, text)
 	}
 	if discReports != "" {
 		appendPart("screenshots", discReports)
@@ -157,12 +157,8 @@ func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLay
 			CanCompact: true,
 			Fields:     []string{"DiscMenuHeader"},
 		},
-		{
-			ID:         "audio_analysis",
-			Label:      "Audio and HDR analysis",
-			CanCompact: true,
-			Fields:     []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		trackers.AudioPlotsLayoutItem(true),
+		trackers.HDRPlotsLayoutItem(true),
 		{
 			ID:         "screenshots",
 			Label:      "Screenshots and disc reports",

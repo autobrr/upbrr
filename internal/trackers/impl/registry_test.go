@@ -1518,7 +1518,8 @@ func TestManualLanguageNoteKeepsAnalysisLayoutEffective(t *testing.T) {
 	}
 	for _, hide := range []bool{false, true} {
 		cfg := config.Config{Description: config.DescriptionSettingsConfig{
-			AudioPlotsLabel: "Audio evidence",
+			AudioPlotsLabel: "Global audio heading",
+			Labels:          map[string]string{"aither.audio_plots": "Audio evidence"},
 			ItemOptions:     map[string]config.DescriptionItemOptions{"audio_analysis": {Hidden: hide}},
 		}}
 		service := trackers.NewServiceWithRegistry(cfg, api.NopLogger{}, descriptionPreviewPersistence{}, registry)

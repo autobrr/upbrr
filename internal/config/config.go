@@ -222,6 +222,11 @@ func (c *ScreenshotHandlingConfig) ResolvedMinSuccessfulUploads() int {
 // DescriptionSectionOrder is an optional layout override; an empty list clears it.
 type DescriptionSectionOrder []string
 
+const (
+	DescriptionAudioPlots = "audio_plots"
+	DescriptionHDRPlots   = "hdr_plots"
+)
+
 // IsZero preserves a deliberately empty order during YAML export.
 func (o DescriptionSectionOrder) IsZero() bool { return o == nil }
 
@@ -292,13 +297,20 @@ func canonicalDescriptionSectionOrders(raw map[string]DescriptionSectionOrder) T
 	return orders
 }
 
-// ForTracker selects the effective order while preserving the shared default
-// for trackers without an explicit override.
+// ForTracker applies tracker-specific layout and analysis headings over the shared defaults.
 func (d DescriptionSettingsConfig) ForTracker(tracker string) DescriptionSettingsConfig {
-	if order, ok := d.TrackerSectionOrders[strings.ToUpper(strings.TrimSpace(tracker))]; ok {
+	name := strings.TrimSpace(tracker)
+	if order, ok := d.TrackerSectionOrders[strings.ToUpper(name)]; ok {
 		d.SectionOrder = order
 	}
 	d.TrackerSectionOrders = nil
+	labelPrefix := strings.ToLower(name) + "."
+	if label := strings.TrimSpace(d.Labels[labelPrefix+DescriptionAudioPlots]); label != "" {
+		d.AudioPlotsLabel = label
+	}
+	if label := strings.TrimSpace(d.Labels[labelPrefix+DescriptionHDRPlots]); label != "" {
+		d.HDRPlotsLabel = label
+	}
 	return d
 }
 

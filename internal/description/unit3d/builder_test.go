@@ -41,6 +41,28 @@ func TestComposeDescriptionKeepsSignatureWhenMatchingIntroductionIsHidden(t *tes
 	}
 }
 
+func TestComposeDescriptionDeduplicatesAnalysisAgainstOtherSections(t *testing.T) {
+	const audio = "[spoiler=Audio Plots][code]Peak: -1 dB[/code][/spoiler]"
+	const hdr = "[spoiler=HDR plots]HDR statistics[/spoiler]"
+	for _, plots := range []string{audio, audio + "\n\n" + hdr} {
+		meta := api.DescriptionSubject{DescriptionTemplate: plots}
+		got, err := ComposeDescription(t.Context(), meta, config.Config{}, api.NopLogger{}, "Notes\n\n"+plots, nil, nil)
+		if err != nil || strings.Count(got, audio) != 1 || strings.Count(got, hdr) != strings.Count(plots, hdr) {
+			t.Fatalf("description must include one copy of the supplied analysis: %q, err=%v", got, err)
+		}
+	}
+}
+
+func TestComposeDescriptionKeepsDistinctAnalysisSectionsWithIdenticalText(t *testing.T) {
+	const body = "[img]https://images.example/plot.png[/img][/spoiler]"
+	cfg := config.Config{Description: config.DescriptionSettingsConfig{AudioPlotsLabel: "Analysis", HDRPlotsLabel: "Analysis"}}
+	source := "[spoiler=Audio Plots]" + body + "\n\n[spoiler=HDR plots]" + body
+	got, err := ComposeDescription(t.Context(), api.DescriptionSubject{}, cfg, api.NopLogger{}, source, nil, nil)
+	if err != nil || strings.Count(got, "[spoiler=Analysis]") != 2 {
+		t.Fatalf("description must include both analysis sections: %q, err=%v", got, err)
+	}
+}
+
 func TestBuildDescriptionKeepsComparisonImagesWhenReplacingScreenshots(t *testing.T) {
 	comparison := "[spoiler=Comparisons]\r\n[align=left]Source &amp; Encode[/align]\r\n\r\n\r\n" +
 		"[center][url=https://img.example/comparison-page][img width=320]https://img.example/comparison.png[/img][/url][/center]\r\n[/spoiler]"

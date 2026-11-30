@@ -25,7 +25,7 @@ func buildDescription(raw string, defaults config.DescriptionSettingsConfig) str
 	if trimmed == "" {
 		return ""
 	}
-	trimmed, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(trimmed)
+	trimmed, analysisSections := description.SplitAnalysisSections(trimmed)
 	trimmed = azNFOStripPattern.ReplaceAllString(trimmed, "")
 	trimmed = azLinkStripPattern.ReplaceAllString(trimmed, "")
 	trimmed = azTagStripPattern.ReplaceAllString(trimmed, "")
@@ -40,19 +40,20 @@ func buildDescription(raw string, defaults config.DescriptionSettingsConfig) str
 		cleaned = append(cleaned, value)
 	}
 	base := strings.Join(cleaned, "<br>\n")
-	if audioAnalysis == "" {
+	if len(analysisSections) == 0 {
 		return base
 	}
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
-	parts := []description.Section{
-		{ID: "kept", Text: base},
-		{ID: "audio_analysis", Text: description.Render(audioAnalysis)},
+	parts := []description.Section{{ID: "kept", Text: base}}
+	for _, section := range analysisSections {
+		text := description.RelabelAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		parts = append(parts, description.Section{ID: section.ID, Text: description.Render(text)})
 	}
-	if base == "" && !defaults.ItemOptions["audio_analysis"].Hidden {
+	result := strings.TrimSpace(description.FormatSectionsSeparated(parts, defaults, "<br>\n"))
+	if base == "" && result != "" {
 		// Retain the original separator behavior when analysis is the only item.
-		return "<br>\n" + parts[1].Text
+		return "<br>\n" + result
 	}
-	return strings.TrimSpace(description.FormatSectionsSeparated(parts, defaults, "<br>\n"))
+	return result
 }
 
 func buildDescriptionFromAssets(_ context.Context, req trackers.PreparationInput) string {
@@ -66,15 +67,12 @@ func buildDescriptionFromAssets(_ context.Context, req trackers.PreparationInput
 	return buildDescription(assets.Description, req.Runtime.Description)
 }
 
-// DescriptionLayout reflects the two text groups the AZ HTML composer emits.
+// DescriptionLayout lists the movable groups the AZ HTML composer emits.
 func (*Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
 	return []trackers.DescriptionLayoutItem{
 		{ID: "kept", Label: "Imported or custom text"},
-		{
-			ID:     "audio_analysis",
-			Label:  "Audio and HDR analysis",
-			Fields: []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		trackers.AudioPlotsLayoutItem(false),
+		trackers.HDRPlotsLayoutItem(false),
 	}
 }
 

@@ -65,8 +65,7 @@ func composeDescription(
 ) string {
 	keptDescription = trackers.StripDescriptionSignatures(keptDescription)
 	keptDescription, discReports := description.SplitLeadingDiscReports(keptDescription)
-	keptDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(keptDescription)
-	audioAnalysis = description.RelabelAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+	keptDescription, analysisSections := description.SplitAnalysisSections(keptDescription)
 	keptDescription, comparisonBlock := description.SeparateGeneratedComparison(keptDescription, defaults, false)
 	var parts []description.Section
 	appendPart := func(id, text string) { parts = description.AppendSection(parts, id, text) }
@@ -94,8 +93,9 @@ func composeDescription(
 			appendPart("disc_menu", section)
 		}
 	}
-	if audioAnalysis != "" {
-		appendPart("audio_analysis", transformBaseDescription(audioAnalysis, false))
+	for _, section := range analysisSections {
+		text := description.RelabelAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		appendPart(section.ID, transformBaseDescription(text, false))
 	}
 
 	if discReports != "" {
@@ -327,12 +327,8 @@ func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLay
 			CanCompact: true,
 			Fields:     []string{"DiscMenuHeader"},
 		},
-		{
-			ID:         "audio_analysis",
-			Label:      "Audio and HDR analysis",
-			CanCompact: true,
-			Fields:     []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		trackers.AudioPlotsLayoutItem(true),
+		trackers.HDRPlotsLayoutItem(true),
 		{
 			ID:         "screenshots",
 			Label:      "Screenshots and disc reports",

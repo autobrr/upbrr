@@ -86,11 +86,17 @@ func TestDescriptionDefaultsUsesConfiguredRenderersAndDraftWithoutLiveResources(
 		data, err := json.Marshal(descriptionDefaultsRequest{
 			Tracker: tracker,
 			Draft: config.DescriptionSettingsConfig{
-				TrackerSectionOrders:    map[string]config.DescriptionSectionOrder{"AITHER": {"screenshots", "kept", "template"}},
+				TrackerSectionOrders: map[string]config.DescriptionSectionOrder{
+					"AITHER": {"screenshots", "kept", "template", config.DescriptionHDRPlots, config.DescriptionAudioPlots},
+				},
 				ScreensPerRow:           "0002",
 				AudioPlotsLabel:         "Audio tracks",
+				HDRPlotsLabel:           "HDR measurements",
 				CustomDescriptionHeader: "[b]Draft introduction[/b][img]https://outside.invalid/test.png[/img]",
-				Labels:                  map[string]string{"comparison.heading": "Original and encode"},
+				Labels: map[string]string{
+					"comparison.heading": "Original and encode",
+					"aither.hdr_plots":   "HDR evidence",
+				},
 				ItemOptions: map[string]config.DescriptionItemOptions{
 					"mediainfo": {Hidden: true}, // Required evidence must still be emitted.
 				},
@@ -114,6 +120,13 @@ func TestDescriptionDefaultsUsesConfiguredRenderersAndDraftWithoutLiveResources(
 	}
 
 	unit, ptp := render("AITHER", http.StatusOK), render("PTP", http.StatusOK)
+	if hdr := strings.Index(unit, "HDR evidence"); hdr < 0 || hdr >= strings.Index(unit, "Audio tracks") {
+		t.Fatal("AITHER preview must show its HDR override before the global audio heading")
+	}
+	if audio := strings.Index(ptp, "Audio tracks"); audio < 0 || audio >= strings.Index(ptp, "HDR measurements") ||
+		strings.Contains(ptp, "HDR evidence") {
+		t.Fatal("PTP preview must use both global headings in its default order")
+	}
 	for name, rendered := range map[string]string{"AITHER": unit, "PTP": ptp} {
 		if !strings.Contains(rendered, "Audio tracks") || !strings.Contains(rendered, "data:image/svg+xml;base64,") ||
 			!strings.Contains(rendered, "Original and encode") {
@@ -196,10 +209,15 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 				}
 				defaults := config.DescriptionSettingsConfig{}
 				if kind == "movie" {
-					switch tracker {
-					case "DC", "HDS", "TL":
+					movable := slices.ContainsFunc(layout, func(item trackers.DescriptionLayoutItem) bool { return item.ID == config.DescriptionAudioPlots })
+					if movable || tracker == "CZT" || tracker == "BHDTV" {
 						defaults.AudioPlotsLabel = "Custom audio heading"
 						defaults.HDRPlotsLabel = "Custom HDR heading"
+					}
+					if movable {
+						defaults.SectionOrder = config.DescriptionSectionOrder{config.DescriptionHDRPlots, config.DescriptionAudioPlots}
+					}
+					switch tracker {
 					case "AR":
 						defaults.Labels = map[string]string{"ar.links": "Sample provider links", "ar.trailer": "Sample trailer"}
 					case "ASC":
@@ -271,9 +289,24 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 				if tracker == "TL" && kind == "movie" && !strings.Contains(description.RenderSample(raw, images), "max-width: min(100%, 350px)") {
 					t.Error("TL preview lost its screenshot sizing")
 				}
-				if defaults.AudioPlotsLabel != "" &&
-					(!strings.Contains(raw, "[b]Custom audio heading[/b]") || !strings.Contains(raw, "[b]Custom HDR heading[/b]")) {
-					t.Error("tracker formatting removed a configured analysis heading")
+				if defaults.AudioPlotsLabel != "" {
+					hdr, audio := strings.Index(raw, defaults.HDRPlotsLabel), strings.Index(raw, defaults.AudioPlotsLabel)
+					if hdr < 0 || audio < 0 {
+						t.Error("tracker formatting must retain both analysis headings")
+					}
+					switch tracker {
+					case "CZT", "BHDTV":
+						if audio >= hdr || hdr >= strings.Index(raw, "[spoiler=source_comparisons]") {
+							t.Error("relabeling moved analysis away from its original position in the retained text")
+						}
+					case "DC", "HDS", "TL":
+						if !strings.Contains(raw, "[b]Custom audio heading[/b]") || !strings.Contains(raw, "[b]Custom HDR heading[/b]") {
+							t.Error("tracker formatting removed a configured visible analysis heading")
+						}
+					}
+					if len(defaults.SectionOrder) != 0 && audio <= hdr {
+						t.Error("tracker formatting must reorder both analysis headings")
+					}
 				}
 				for _, text := range defaults.Labels {
 					if !strings.Contains(raw, text) {
@@ -304,7 +337,7 @@ func TestStandaloneDescriptionRegenerationRemovesRenamedAnalysis(t *testing.T) {
 		AudioPlotsLabel: "Previous audio evidence",
 		HDRPlotsLabel:   "Previous HDR evidence",
 	}
-	for _, name := range []string{"BHD", "GPW", "IS", "TVC"} {
+	for _, name := range []string{"BHD", "BHDTV", "CZT", "GPW", "IS", "TVC"} {
 		t.Run(name, func(t *testing.T) {
 			def, _ := registry.Lookup(name)
 			renderer, ok := def.(trackers.DescriptionSampleRenderer)

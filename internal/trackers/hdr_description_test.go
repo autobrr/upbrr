@@ -24,10 +24,14 @@ func TestRegeneratingUnit3DReplacesRelabeledGeneratedMedia(t *testing.T) {
 		AudioPlotsLabel: "Custom analysis",
 		HDRPlotsLabel:   "Custom HDR",
 		Labels:          map[string]string{"comparison.heading": "Custom comparison"},
+		SectionOrder:    config.DescriptionSectionOrder{config.DescriptionHDRPlots, config.DescriptionAudioPlots},
 	}}
 	old, err := descriptionunit3d.BuildDescription(t.Context(), api.DescriptionSubject{}, cfg, config.TrackerConfig{}, api.NopLogger{}, manual+previous, nil, nil)
 	if err != nil || !strings.Contains(old, "old audio statistics") || !strings.Contains(old, "old-hdr.png") || !strings.Contains(old, "old-source.png") {
 		t.Fatalf("failed to generate prior evidence: %q, err=%v", old, err)
+	}
+	if strings.Index(old, "old-hdr.png") >= strings.Index(old, "old audio statistics") {
+		t.Fatalf("description did not put HDR evidence before audio: %q", old)
 	}
 	subject := api.UploadSubject{
 		SourcePath:          filepath.Join(t.TempDir(), "Synthetic.Release.mkv"),

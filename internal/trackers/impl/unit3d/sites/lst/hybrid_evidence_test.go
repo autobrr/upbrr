@@ -33,19 +33,23 @@ func TestHybridEvidenceUsesIncludedExactArtifactKinds(t *testing.T) {
 		},
 	}
 	complete := "[spoiler=HDR plots][img]https://images.example/grade.png[/img][img]https://images.example/hdr.png[/img][/spoiler]"
-	settings := config.DescriptionSettingsConfig{
-		ItemOptions: map[string]config.DescriptionItemOptions{"audio_analysis": {Hidden: true}},
-	}
+	const audio = "[spoiler=Audio Plots]Peak: -1 dB[/spoiler]"
 	definition := unit3d.NewWithProfile(Profile())
-	for _, hybrid := range []bool{true, false} {
-		meta := api.UploadSubject{HDRFacts: s.HDRFacts}
-		if hybrid {
-			meta.ReleaseFeatures = s.ReleaseFeatures
-		}
-		sample := trackers.DescriptionSample{Subject: meta, Assets: trackers.DescriptionAssets{Description: "Notes\n\n" + complete}}
-		generated, err := definition.RenderDescriptionSample(t.Context(), sample, settings, config.TrackerConfig{})
-		if err != nil || generatedHybridEvidenceIncluded(s, generated) != hybrid {
-			t.Fatalf("generated hybrid=%t with hide setting: %q, err=%v", hybrid, generated, err)
+	for _, options := range []map[string]config.DescriptionItemOptions{
+		{"audio_analysis": {Hidden: true}},
+		{config.DescriptionAudioPlots: {Hidden: true}, config.DescriptionHDRPlots: {Hidden: true}},
+	} {
+		settings := config.DescriptionSettingsConfig{ItemOptions: options}
+		for _, hybrid := range []bool{true, false} {
+			meta := api.UploadSubject{HDRFacts: s.HDRFacts}
+			if hybrid {
+				meta.ReleaseFeatures = s.ReleaseFeatures
+			}
+			sample := trackers.DescriptionSample{Subject: meta, Assets: trackers.DescriptionAssets{Description: "Notes\n\n" + audio + "\n\n" + complete}}
+			generated, err := definition.RenderDescriptionSample(t.Context(), sample, settings, config.TrackerConfig{})
+			if err != nil || generatedHybridEvidenceIncluded(s, generated) != hybrid || strings.Contains(generated, audio) {
+				t.Fatalf("generated hybrid=%t with hide settings %v: %q, err=%v", hybrid, options, generated, err)
+			}
 		}
 	}
 	for _, tc := range []struct {

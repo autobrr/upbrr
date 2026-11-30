@@ -14,13 +14,40 @@ type Props = Readonly<{
   renderField: (key: string, value: ConfigValue, path: string[], meta?: FieldMeta) => ReactNode;
 }>;
 
+const legacyAnalysisSection = "audio_analysis";
+const analysisHeadingFields = {
+  audio_plots: "AudioPlotsLabel",
+  hdr_plots: "HDRPlotsLabel",
+};
+
+function isAnalysisSection(id: string): id is keyof typeof analysisHeadingFields {
+  return id === "audio_plots" || id === "hdr_plots";
+}
+
 /** Reproduces the backend's slot order while preserving fixed section positions. */
 function orderItems(items: readonly DescriptionLayoutItem[], saved: readonly string[]) {
-  const byID = new Map(items.filter((item) => item.id).map((item) => [item.id, item]));
+  const analysis =
+    saved.includes(legacyAnalysisSection) && !saved.some(isAnalysisSection)
+      ? items.filter((item) => isAnalysisSection(item.id))
+      : [];
+  // Keep both rows in one slot when applying an older partial order.
+  const slots = analysis.length
+    ? items.flatMap((item) =>
+        item === analysis[0]
+          ? [{ ...item, id: legacyAnalysisSection }]
+          : isAnalysisSection(item.id)
+            ? []
+            : [item],
+      )
+    : items;
+  const byID = new Map(slots.filter((item) => item.id).map((item) => [item.id, item]));
   const selected = new Set(saved.filter((id) => byID.has(id)));
   const ordered = [...selected].map((id) => byID.get(id)!);
   let i = 0;
-  return items.map((item) => (selected.has(item.id) ? ordered[i++] : item));
+  return slots.flatMap((item) => {
+    const slot = selected.has(item.id) ? ordered[i++] : item;
+    return slot.id === legacyAnalysisSection ? analysis : [slot];
+  });
 }
 
 export default function DescriptionDefaultsPage({ settings, renderField }: Props) {
@@ -70,18 +97,32 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
       ? optionValue
       : {};
   const displayOptions = (id: string): ConfigMap => {
-    const options = itemOptions[id];
+    const options =
+      itemOptions[id] === undefined && isAnalysisSection(id)
+        ? itemOptions[legacyAnalysisSection]
+        : itemOptions[id];
     return options && typeof options === "object" && !Array.isArray(options) ? options : {};
   };
   const updateOption = (id: string, key: "Hidden" | "Compact", value: boolean) => {
     const next = { ...displayOptions(id), [key]: value };
     const all = { ...itemOptions };
+    if (isAnalysisSection(id) && all[legacyAnalysisSection] !== undefined) {
+      for (const section of Object.keys(analysisHeadingFields)) {
+        all[section] ??= all[legacyAnalysisSection];
+      }
+      delete all[legacyAnalysisSection];
+    }
     if (next.Hidden || next.Compact) all[id] = next;
     else delete all[id];
     settings.updateConfigValue(["Description", "ItemOptions"], all);
   };
   const items = orderItems(tracker?.items ?? [], saved);
   const movable = items.filter((item) => item.id);
+  const hasSavedOrder = saved.some((id) =>
+    movable.some((item) =>
+      id === legacyAnalysisSection ? isAnalysisSection(item.id) : item.id === id,
+    ),
+  );
   const setOrder = (order: string[]) => {
     const next = { ...orders };
     if (order.length || (Array.isArray(draft?.SectionOrder) && draft.SectionOrder.length)) {
@@ -149,6 +190,23 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
         ) : null}
       </section>
 
+      {draft ? (
+        <section className={pageStyle.panel} aria-label="Global analysis headings">
+          <h2 className="text-lg font-semibold">Global analysis headings</h2>
+          <p className="helper">Trackers that support these headings use them by default.</p>
+          {Object.values(analysisHeadingFields).map((field) => (
+            <div key={field}>
+              {renderField(
+                field,
+                draft[field] ?? "",
+                ["Description", field],
+                settings.sectionFieldMeta.Description?.[field],
+              )}
+            </div>
+          ))}
+        </section>
+      ) : null}
+
       {catalog.isError ? (
         <p role="alert" className={pageStyle.error}>
           Could not load description preview trackers.
@@ -181,7 +239,7 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
               <button
                 type="button"
                 className="ghost"
-                disabled={!saved.some((id) => movable.some((item) => item.id === id))}
+                disabled={!hasSavedOrder}
                 onClick={() => setOrder([])}
               >
                 Reset order
@@ -194,6 +252,16 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
             <ol className="flex flex-col gap-2">
               {items.map(({ id, label, fields, labels, canHide, canCompact, visibilityNote }) => {
                 const index = movable.findIndex((item) => item.id === id);
+                const analysisField = isAnalysisSection(id) ? analysisHeadingFields[id] : undefined;
+                const editableHeadings = analysisField
+                  ? [
+                      {
+                        key: `${tracked.toLowerCase()}.${id}`,
+                        label: `${label} heading override`,
+                        default: String(draft[analysisField] ?? "").trim() || "Tracker default",
+                      },
+                    ]
+                  : labels;
                 return (
                   <li
                     key={id || label}
@@ -272,7 +340,7 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
                       </div>
                     ) : null}
                     {visibilityNote ? <p className="helper mt-2">{visibilityNote}</p> : null}
-                    {labels?.map((heading) => (
+                    {editableHeadings?.map((heading) => (
                       <label key={heading.key} className="mt-2 block">
                         {heading.label}
                         <input

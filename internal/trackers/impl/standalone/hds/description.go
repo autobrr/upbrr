@@ -45,8 +45,7 @@ func renderDescriptionSample(
 func composeDescription(req trackers.PreparationInput, assets trackers.DescriptionAssets, media string) string {
 	assets.Description = trackers.StripDescriptionSignatures(assets.Description)
 	baseDescription, discReports := description.SplitLeadingDiscReports(assets.Description)
-	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(baseDescription)
-	audioAnalysis = description.LabelAnalysisWithoutSpoilers(audioAnalysis, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
+	baseDescription, analysisSections := description.SplitAnalysisSections(baseDescription)
 	assets.Description = baseDescription
 	meta := req.Meta
 	parts := make([]description.Section, 0, 12)
@@ -93,8 +92,9 @@ func composeDescription(req trackers.PreparationInput, assets trackers.Descripti
 			appendPart("disc_menu", shots)
 		}
 	}
-	if audioAnalysis != "" {
-		appendPart("audio_analysis", audioAnalysis)
+	for _, section := range analysisSections {
+		text := description.LabelAnalysisWithoutSpoilers(section.Text, req.Runtime.Description.AudioPlotsLabel, req.Runtime.Description.HDRPlotsLabel)
+		appendPart(section.ID, text)
 	}
 	if discReports != "" {
 		appendPart("screenshots", discReports)

@@ -9,11 +9,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/frustra/bbcode"
 	xhtml "golang.org/x/net/html"
 
 	"github.com/autobrr/upbrr/internal/bbcode/comparison"
+	"github.com/autobrr/upbrr/internal/config"
 )
 
 func renderBBCode(value string) string {
@@ -96,19 +98,87 @@ func topLevelSpoilers(value string) [][2]int {
 // description builders can place it before their screenshot sections. The
 // generated comparison wrapper may follow or precede the analysis spoilers.
 func SplitTrailingSourceAudioSpoiler(value string) (string, string) {
+	body, sections := splitTrailingAnalysis(value)
+	plots := make([]string, 0, len(sections))
+	for _, section := range sections {
+		plots = append(plots, section.Text)
+	}
+	return body, strings.Join(plots, "\n\n")
+}
+
+// SplitAnalysisSections separates the trailing audio and HDR spoilers before
+// tracker-specific rendering can change their tags or headings.
+func SplitAnalysisSections(value string) (string, []Section) {
+	body, plots := splitTrailingAnalysis(value)
+	sections := plots[:0]
+	for _, plot := range plots {
+		i := slices.IndexFunc(sections, func(section Section) bool { return section.ID == plot.ID })
+		if i >= 0 {
+			sections[i].Text += "\n\n" + plot.Text
+		} else {
+			sections = append(sections, plot)
+		}
+	}
+	return body, sections
+}
+
+func splitTrailingAnalysis(value string) (string, []Section) {
 	masked, restore := maskDescriptionLiterals(value)
 	trimmed := strings.TrimSpace(masked)
-	ranges := comparison.BlockRanges(trimmed)
+	start, comparisonBlock, spoilers := findTrailingAnalysis(trimmed)
+	if len(spoilers) == 0 {
+		return restore(trimmed), nil
+	}
+	body := strings.TrimSpace(trimmed[:start])
+	if comparisonBlock != "" {
+		body = strings.TrimSpace(body + "\n\n" + comparisonBlock)
+	}
+	plots := make([]Section, 0, len(spoilers))
+	for _, spoiler := range spoilers {
+		plots = append(plots, Section{ID: spoiler.id, Text: restore(trimmed[spoiler.start:spoiler.end])})
+	}
+	return restore(body), plots
+}
+
+// RelabelTrailingAnalysis updates analysis headings in place for composers that
+// keep generated analysis in the same layout section as the description text.
+func RelabelTrailingAnalysis(value, audio, hdr string) string {
+	if strings.TrimSpace(audio) == "" && strings.TrimSpace(hdr) == "" {
+		return value
+	}
+	masked, restore := maskDescriptionLiterals(value)
+	_, _, spoilers := findTrailingAnalysis(masked)
+	if len(spoilers) == 0 {
+		return value
+	}
+	var out strings.Builder
+	offset := 0
+	for _, spoiler := range spoilers {
+		out.WriteString(masked[offset:spoiler.start])
+		out.WriteString(RelabelGeneratedAnalysis(masked[spoiler.start:spoiler.end], audio, hdr))
+		offset = spoiler.end
+	}
+	out.WriteString(masked[offset:])
+	return restore(out.String())
+}
+
+type analysisSpoiler struct {
+	id         string
+	start, end int
+}
+
+func findTrailingAnalysis(value string) (int, string, []analysisSpoiler) {
+	ranges := comparison.BlockRanges(value)
 	starts := make(map[int]int)
-	for _, span := range topLevelSpoilers(trimmed) {
+	for _, span := range topLevelSpoilers(value) {
 		starts[span[1]] = span[0]
 	}
-	var plots []string
+	var plots []analysisSpoiler
 	var comparisonBlock string
-	end := len(trimmed)
+	end := len(value)
 tail:
 	for end > 0 {
-		prefix := strings.TrimSpace(trimmed[:end])
+		prefix := strings.TrimRightFunc(value[:end], unicode.IsSpace)
 		index, ok := starts[len(prefix)]
 		if !ok || index > 0 && prefix[index-1] != '\n' {
 			break
@@ -117,27 +187,29 @@ tail:
 			break
 		}
 		block := prefix[index:]
+		var id string
 		switch {
-		case strings.HasPrefix(block, "[spoiler=source_audio]"), strings.HasPrefix(block, "[spoiler=source_hdr]"),
-			strings.HasPrefix(block, "[spoiler=Audio Plots]"), strings.HasPrefix(block, "[spoiler=HDR plots]"):
-			plots = append(plots, block)
+		case strings.HasPrefix(block, "[spoiler=source_audio]"), strings.HasPrefix(block, "[spoiler=Audio Plots]"):
+			id = config.DescriptionAudioPlots
+		case strings.HasPrefix(block, "[spoiler=source_hdr]"), strings.HasPrefix(block, "[spoiler=HDR plots]"):
+			id = config.DescriptionHDRPlots
 		case comparisonBlock == "" && strings.HasPrefix(block, "[spoiler=source_comparisons]\n[comparison=") &&
 			strings.HasSuffix(block, "[/comparison]\n[/spoiler]"):
 			comparisonBlock = block
 		default:
 			break tail
 		}
+		if id != "" {
+			plots = append(plots, analysisSpoiler{
+				id:    id,
+				start: index,
+				end:   len(prefix),
+			})
+		}
 		end = index
 	}
-	if len(plots) == 0 {
-		return restore(trimmed), ""
-	}
-	body := strings.TrimSpace(trimmed[:end])
-	if comparisonBlock != "" {
-		body = strings.TrimSpace(body + "\n\n" + comparisonBlock)
-	}
 	slices.Reverse(plots)
-	return restore(body), restore(strings.Join(plots, "\n\n"))
+	return end, comparisonBlock, plots
 }
 
 func compileImg(node *bbcode.BBCodeNode) (*bbcode.HTMLTag, bool) {

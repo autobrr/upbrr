@@ -63,6 +63,24 @@ func ComparisonLayoutItem() DescriptionLayoutItem {
 	}
 }
 
+// AudioPlotsLayoutItem describes the independently movable audio analysis.
+func AudioPlotsLayoutItem(canCompact bool) DescriptionLayoutItem {
+	return DescriptionLayoutItem{
+		ID:         config.DescriptionAudioPlots,
+		Label:      "Audio analysis",
+		CanCompact: canCompact,
+	}
+}
+
+// HDRPlotsLayoutItem describes the independently movable HDR analysis.
+func HDRPlotsLayoutItem(canCompact bool) DescriptionLayoutItem {
+	return DescriptionLayoutItem{
+		ID:         config.DescriptionHDRPlots,
+		Label:      "HDR analysis",
+		CanCompact: canCompact,
+	}
+}
+
 // SharedDescriptionLayout describes the shared Unit3D composer sections.
 func SharedDescriptionLayout() []DescriptionLayoutItem {
 	return []DescriptionLayoutItem{
@@ -113,12 +131,8 @@ func SharedDescriptionLayout() []DescriptionLayoutItem {
 			CanCompact: true,
 			Fields:     []string{"DiscMenuHeader"},
 		},
-		{
-			ID:         "audio_analysis",
-			Label:      "Audio and HDR analysis",
-			CanCompact: true,
-			Fields:     []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		AudioPlotsLayoutItem(true),
+		HDRPlotsLayoutItem(true),
 		{
 			ID:         "tonemap_header",
 			Label:      "Tonemapping notice",
@@ -172,12 +186,8 @@ func StandaloneGalleryLayout(_ config.TrackerConfig) []DescriptionLayoutItem {
 			CanCompact: true,
 			Fields:     []string{"DiscMenuHeader"},
 		},
-		{
-			ID:         "audio_analysis",
-			Label:      "Audio and HDR analysis",
-			CanCompact: true,
-			Fields:     []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		AudioPlotsLayoutItem(true),
+		HDRPlotsLayoutItem(true),
 		{
 			ID:         "screenshots",
 			Label:      "Screenshots and disc reports",

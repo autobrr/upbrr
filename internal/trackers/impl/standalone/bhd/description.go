@@ -26,8 +26,7 @@ func buildDescription(defaults config.DescriptionSettingsConfig, meta api.Upload
 
 func composeDescription(defaults config.DescriptionSettingsConfig, meta api.UploadSubject, assets trackers.DescriptionAssets, discSection string) string {
 	base, discReports := description.SplitLeadingDiscReports(strings.TrimSpace(assets.Description))
-	base, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(base)
-	audioAnalysis = description.RelabelGeneratedAnalysis(audioAnalysis, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+	base, analysisSections := description.SplitAnalysisSections(base)
 
 	cleaned := CleanDescription(base, BBCodeOptions{
 		Framestor: hasGroup(meta.Tag, "framestor"),
@@ -63,8 +62,9 @@ func composeDescription(defaults config.DescriptionSettingsConfig, meta api.Uplo
 	if menus := buildDiscScreenshotSection(meta, assets.MenuImages, len(assets.MenuImages)); menus != "" {
 		appendPart("disc_menu", "[b]"+description.Heading(defaults.Labels, "bhd.menu", "Disc Menus")+"[/b]\n"+menus)
 	}
-	if audioAnalysis != "" {
-		appendPart("audio_analysis", strings.ReplaceAll(audioAnalysis, "[img]", "[img width=350]"))
+	for _, section := range analysisSections {
+		text := description.RelabelGeneratedAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		appendPart(section.ID, strings.ReplaceAll(text, "[img]", "[img width=350]"))
 	}
 	if discReports != "" {
 		appendPart("screenshots", CleanDescription(discReports, BBCodeOptions{}).Description)
@@ -274,12 +274,8 @@ func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLay
 				Default: "Disc Menus",
 			}},
 		},
-		{
-			ID:         "audio_analysis",
-			Label:      "Audio and HDR analysis",
-			CanCompact: true,
-			Fields:     []string{"AudioPlotsLabel", "HDRPlotsLabel"},
-		},
+		trackers.AudioPlotsLayoutItem(true),
+		trackers.HDRPlotsLayoutItem(true),
 		{
 			ID:         "screenshots",
 			Label:      "Screenshots and disc reports",

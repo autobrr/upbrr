@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/autobrr/upbrr/internal/config"
 )
 
 func TestSplitTrailingSourceAudioSpoilerPreservesNestedComparison(t *testing.T) {
@@ -35,6 +37,28 @@ func TestSplitTrailingSourceAudioSpoilerPreservesNestedComparison(t *testing.T) 
 	body, audio = SplitTrailingSourceAudioSpoiler(description + "\n\n" + generated + "\n\n" + hdr + "\n\n" + generatedComparison)
 	if body != description+"\n\n"+generatedComparison || audio != generated+"\n\n"+hdr {
 		t.Fatalf("analysis preceding a generated comparison split incorrectly: %q %q", body, audio)
+	}
+}
+
+func TestAnalysisLayoutReadsLegacyOrderAndVisibility(t *testing.T) {
+	parts := []Section{
+		{ID: config.DescriptionAudioPlots, Text: "Audio"},
+		{ID: config.DescriptionHDRPlots, Text: "HDR"},
+		{ID: "kept", Text: "Notes"},
+		{ID: "screenshots", Text: "Gallery"},
+	}
+	defaults := config.DescriptionSettingsConfig{
+		SectionOrder: config.DescriptionSectionOrder{"screenshots", "audio_analysis"},
+	}
+	if got := FormatSections(parts, defaults); got != "Gallery\n\nNotes\n\nAudio\n\nHDR" {
+		t.Fatalf("legacy analysis order rendered %q", got)
+	}
+	defaults.ItemOptions = map[string]config.DescriptionItemOptions{
+		"audio_analysis":             {Hidden: true},
+		config.DescriptionAudioPlots: {},
+	}
+	if got := FormatSections(parts, defaults); got != "Gallery\n\nNotes\n\nAudio" {
+		t.Fatalf("audio visibility override with HDR inheriting the legacy setting rendered %q", got)
 	}
 }
 

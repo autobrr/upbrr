@@ -17,7 +17,7 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func keepDescriptionAnalysis(meta api.UploadSubject) bool {
+func keepDescriptionHDR(meta api.UploadSubject) bool {
 	return hybridAssetsRequired(meta.ReleaseFeatures, meta.HDRFacts)
 }
 

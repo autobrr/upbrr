@@ -16,6 +16,13 @@ type Section struct {
 	Text string
 }
 
+const legacyAnalysisSection = "audio_analysis"
+
+// IsAnalysisSection identifies either of the independently movable plots.
+func IsAnalysisSection(id string) bool {
+	return id == config.DescriptionAudioPlots || id == config.DescriptionHDRPlots
+}
+
 // AppendSection keeps consecutive pieces of the same rendered group together.
 func AppendSection(parts []Section, id, text string) []Section {
 	if last := len(parts) - 1; id != "" && last >= 0 && parts[last].ID == id {
@@ -30,7 +37,7 @@ func AppendSection(parts []Section, id, text string) []Section {
 // tracker fixed blocks are never removed by the layout editor.
 func OptionalSection(id string) bool {
 	switch id {
-	case "custom_header", "logo", "poster", "episode_overview", "bluray", "audio_analysis",
+	case "custom_header", "logo", "poster", "episode_overview", "bluray", config.DescriptionAudioPlots, config.DescriptionHDRPlots,
 		"plot", "genres", "trailer", "cast", "production", "seasons", "ratings":
 		return true
 	default:
@@ -38,9 +45,18 @@ func OptionalSection(id string) bool {
 	}
 }
 
+// SectionOptions falls back to the old combined section settings for analysis.
+func SectionOptions(id string, options map[string]config.DescriptionItemOptions) config.DescriptionItemOptions {
+	option, ok := options[id]
+	if !ok && IsAnalysisSection(id) {
+		return options[legacyAnalysisSection]
+	}
+	return option
+}
+
 // SectionHidden reports whether the configured visibility control can omit a group.
 func SectionHidden(id string, options map[string]config.DescriptionItemOptions) bool {
-	return options[id].Hidden && OptionalSection(id)
+	return OptionalSection(id) && SectionOptions(id, options).Hidden
 }
 
 // FormatSections moves supported groups, filters optional sections, and applies
@@ -56,7 +72,7 @@ func FormatSectionsSeparated(parts []Section, defaults config.DescriptionSetting
 	var out strings.Builder
 	for _, part := range ordered {
 		if out.Len() > 0 {
-			if separator == "\n\n" && defaults.ItemOptions[part.ID].Compact {
+			if separator == "\n\n" && SectionOptions(part.ID, defaults.ItemOptions).Compact {
 				out.WriteByte('\n')
 			} else {
 				out.WriteString(separator)
@@ -70,6 +86,22 @@ func FormatSectionsSeparated(parts []Section, defaults config.DescriptionSetting
 func orderPresentSections(parts []Section, order []string, options map[string]config.DescriptionItemOptions) []Section {
 	visible := func(part Section) bool {
 		return part.Text != "" && !SectionHidden(part.ID, options)
+	}
+	var legacyPlots []Section
+	if slices.Contains(order, legacyAnalysisSection) && !slices.ContainsFunc(order, IsAnalysisSection) {
+		// Legacy partial orders moved both plots in one slot.
+		grouped := make([]Section, 0, len(parts))
+		for _, part := range parts {
+			if !IsAnalysisSection(part.ID) {
+				grouped = append(grouped, part)
+			} else if visible(part) {
+				if len(legacyPlots) == 0 {
+					grouped = append(grouped, Section{ID: legacyAnalysisSection, Text: part.Text})
+				}
+				legacyPlots = append(legacyPlots, part)
+			}
+		}
+		parts = grouped
 	}
 	var selected []bool
 	var ordered []Section
@@ -93,7 +125,9 @@ func orderPresentSections(parts []Section, order []string, options map[string]co
 		if len(selected) > 0 && selected[i] {
 			part, ordered = ordered[0], ordered[1:]
 		}
-		if visible(part) {
+		if part.ID == legacyAnalysisSection && len(legacyPlots) > 0 {
+			text = append(text, legacyPlots...)
+		} else if visible(part) {
 			text = append(text, part)
 		}
 	}

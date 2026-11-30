@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/description"
 	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
@@ -28,11 +29,11 @@ func buildUnit3DDescription(
 	profiles ...SiteProfile,
 ) (string, error) {
 	profile := firstSiteProfile(profiles)
-	if options := appConfig.Description.ItemOptions["audio_analysis"]; options.Hidden &&
-		profile.KeepDescriptionAnalysis != nil && profile.KeepDescriptionAnalysis(meta) {
+	hdr := description.SectionOptions(config.DescriptionHDRPlots, appConfig.Description.ItemOptions)
+	if hdr.Hidden && profile.KeepDescriptionHDR != nil && profile.KeepDescriptionHDR(meta) {
 		appConfig.Description.ItemOptions = maps.Clone(appConfig.Description.ItemOptions)
-		options.Hidden = false
-		appConfig.Description.ItemOptions["audio_analysis"] = options
+		hdr.Hidden = false
+		appConfig.Description.ItemOptions[config.DescriptionHDRPlots] = hdr
 	}
 	if profile.BuildDescription != nil {
 		return profile.BuildDescription(ctx, meta, appConfig, trackerConfig, logger, keptDescription, menuImages, screenshots)
@@ -67,8 +68,8 @@ func (d *Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.Descri
 		return slices.Contains(excluded, item.ID)
 	})
 	for i := range items {
-		if items[i].ID == "audio_analysis" {
-			items[i].VisibilityNote = d.profile.Site.AnalysisVisibilityNote
+		if items[i].ID == config.DescriptionHDRPlots {
+			items[i].VisibilityNote = d.profile.Site.HDRVisibilityNote
 		}
 		items[i].Fields = slices.DeleteFunc(items[i].Fields, func(field string) bool {
 			return slices.Contains(excluded, field)

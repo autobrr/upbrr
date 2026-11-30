@@ -184,8 +184,8 @@
     "sha256": "06e63b3d08652701220b9349a8d5c16e5e6a623aff1615b14fc79666054d8e5c"
   },
   "internal/trackers/impl/standalone/ar/description.go:composeDescription": {
-    "reason": "Marks generated screenshot galleries for recomposition. The same prepared subject and provider evidence feed the existing manual-aware selectors.",
-    "sha256": "2ac1f348aa7f7b232bf0dcec86f3e81c27d2269d16fe5cc2222d91bc2387d4cb"
+    "reason": "Splits the analysis layout while preserving gallery ownership and the prepared provider values used by the manual-aware selectors.",
+    "sha256": "f17e4f7874effa2189d62502378b3b45216ea8d2695a76092b186e00a1fe1efb"
   },
   "internal/trackers/impl/standalone/ar/description.go:renderDescriptionSample": {
     "reason": "Description preview uses synthetic prepared fields and the same composer, without obtaining provider records, applying a new precedence policy, or using runtime credentials.",
@@ -1012,8 +1012,8 @@
     "sha256": "15ef58bfdfabde1e15950814a713dddcce2f3392d5ab41ccd1344910a16241e2"
   },
   "internal/trackers/impl/standalone/hds/description.go:composeDescription": {
-    "reason": "Separates prepared data from presentation or passes description defaults to the same composer. The same reviewed upload subject and provider values feed it; links, manual precedence and lookup authority are unchanged.",
-    "sha256": "820900672b7086962441d999e7fb7ab39e3067b68efcc815fe9c212d148e3a39"
+    "reason": "Splits the analysis layout and retains the prepared subject, provider links and manual precedence.",
+    "sha256": "0de3600ec5ae338963f3a24b05b3bb824538e7578e1d5dfee83496c13d7792fa"
   },
   "internal/trackers/impl/standalone/hds/description.go:prepareDescription": {
     "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers.",
@@ -1072,8 +1072,8 @@
     "sha256": "51ed9044eaebef53bd3e8b4c7e155a1666fcbb63a150c6e9ddce47d63bf7d85a"
   },
   "internal/trackers/impl/standalone/hdt/description.go:composeDescription": {
-    "reason": "Separates prepared data from presentation or passes description defaults to the same composer. The same reviewed upload subject and provider values feed it; links, manual precedence and lookup authority are unchanged.",
-    "sha256": "a44cecfc58a4aee33fa73b99cf567b5b1732e55e5fd1ce6571e747303f9113f3"
+    "reason": "Splits the analysis layout and retains the prepared subject, provider links and manual precedence.",
+    "sha256": "0ce30125785ed23a12fdb2c7662a6bb91b2f604b07f038e2fde382c827f13211"
   },
   "internal/trackers/impl/standalone/hdt/description.go:prepareDescription": {
     "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers.",
@@ -1348,8 +1348,8 @@
     "sha256": "d0540ebcb9fdbaf8c3ca221c2731a7205165f80fdbde030de0de2c300c7c1886"
   },
   "internal/trackers/impl/standalone/tvc/description.go:composeDescription": {
-    "reason": "Marks generated analysis for later replacement. Both callers use the same prepared episode and provider links, and the episode overview retains priority over the TMDB summary.",
-    "sha256": "b83272bc2c4545d3ebeb7f0a6f6773b596e2607809924b6dbbdef5a78efba631"
+    "reason": "Splits the generated analysis layout while retaining replacement markers, prepared provider links and episode overview priority over the TMDB summary.",
+    "sha256": "c4dc6c65f23ff00b4ba9adf3179872e4721399702e91b4844aac1f87c47329f6"
   },
   "internal/trackers/impl/standalone/tvc/description.go:genresText": {
     "reason": "manual-aware preference or explicit-manual branch; provider evidence remains an input",

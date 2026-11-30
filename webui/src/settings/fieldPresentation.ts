@@ -216,11 +216,11 @@ export const settingsFieldPresentation: Record<string, Record<string, Presentati
     ),
     AudioPlotsLabel: field(
       "Audio plots heading",
-      "Empty keeps the Audio Plots heading. Audio measurements and images are unchanged.",
+      "Leave blank to use each tracker's built-in audio heading behavior.",
     ),
     HDRPlotsLabel: field(
       "HDR plots heading",
-      "Empty keeps the HDR plots heading. HDR measurements and images are unchanged.",
+      "Leave blank to use each tracker's built-in HDR heading behavior.",
     ),
     VOBReportLabel: field(
       "VOB report heading",
