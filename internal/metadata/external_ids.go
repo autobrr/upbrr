@@ -3950,7 +3950,8 @@ func (s *Service) applyTVEpisodeMetadata(
 	if manualSeasonSet {
 		season = manualSeason
 	}
-	if manualEpisode > 0 {
+	discEpisodeCleared := meta.DiscType != "" && meta.ReleaseNameOverrides.Episode != nil && manualEpisode == 0
+	if manualEpisode > 0 || discEpisodeCleared {
 		episode = manualEpisode
 	}
 	initialSeason := season
@@ -3962,7 +3963,7 @@ func (s *Service) applyTVEpisodeMetadata(
 	hasManualSeasonEpisode := hasManualSeasonEpisodeOverrides(meta.ReleaseNameOverrides)
 	tmdbDateMatch := false
 
-	if !explicitZero && tmdbClient != nil && dailyDate != "" && ids.TMDBID != 0 &&
+	if !explicitZero && !discEpisodeCleared && tmdbClient != nil && dailyDate != "" && ids.TMDBID != 0 &&
 		((season == 0 || episode == 0) || (wantsSeasonEpisode && !hasManualSeasonEpisode)) {
 		if parsedDate, err := time.Parse("2006-01-02", dailyDate); err == nil {
 			if mappedSeason, mappedEpisode, mapErr := tmdbClient.DailyToSeasonEpisode(ctx, ids.TMDBID, parsedDate); mapErr == nil {
@@ -3984,7 +3985,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
-	if !explicitZero && meta.Anime && !meta.TVPack && ids.TVDBID != 0 {
+	if !explicitZero && !discEpisodeCleared && meta.Anime && !meta.TVPack && ids.TVDBID != 0 {
 		extracted := seasonep.Extract(meta.SourcePath, meta)
 		absoluteEpisode := extracted.AbsoluteEpisode
 		if absoluteEpisode > 0 {
@@ -4021,6 +4022,13 @@ func (s *Service) applyTVEpisodeMetadata(
 		episode = manualEpisode
 	}
 
+	// Choose disc scope from corrected and mapped coordinates before enriching
+	// episode or season text. Explicit clears cannot be restored by fallbacks.
+	if meta.DiscType != "" {
+		meta.TVPack = tvDiscSeasonPack(season, episode)
+	}
+	episodeScoped := !meta.TVPack && !discEpisodeCleared
+
 	meta.SeasonInt = season
 	meta.EpisodeInt = episode
 	meta.SeasonStr = seasonep.FormatSeason(season)
@@ -4052,14 +4060,18 @@ func (s *Service) applyTVEpisodeMetadata(
 			querySeason = 0
 		}
 		queryEpisode := metautil.FirstInt(episode, fallbackEpisode)
+		queryDate := dailyDate
+		if discEpisodeCleared {
+			queryEpisode, queryDate = 0, ""
+		}
 		query := tvdb.EpisodeQuery{
 			Season:      querySeason,
 			SeasonKnown: explicitZero,
 			Episode:     queryEpisode,
-			AiredDate:   dailyDate,
+			AiredDate:   queryDate,
 			Debug:       false,
 		}
-		if meta.Anime && !explicitZero {
+		if meta.Anime && !explicitZero && !discEpisodeCleared {
 			query.Absolute = seasonep.Extract(meta.SourcePath, meta).AbsoluteEpisode
 		}
 		if episodes, specificAlias, err := tvdbClient.GetEpisodesWithLanguage(ctx, ids.TVDBID, query, ""); err == nil {
@@ -4094,7 +4106,7 @@ func (s *Service) applyTVEpisodeMetadata(
 					}
 				}
 			}
-			if !meta.TVPack {
+			if episodeScoped {
 				if match, ok := tvdb.GetSpecificEpisodeData(
 					episodes,
 					query,
@@ -4170,7 +4182,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
-	if !meta.TVPack && !tvdbEpisodeMatched && external != nil && external.IMDB != nil {
+	if episodeScoped && !tvdbEpisodeMatched && external != nil && external.IMDB != nil {
 		var match api.IMDBEpisode
 		var ok bool
 		if explicitZero {
@@ -4192,7 +4204,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
-	if !explicitZero && !meta.TVPack && ids.TVmazeID != 0 {
+	if !explicitZero && episodeScoped && ids.TVmazeID != 0 {
 		var epData *tvmaze.EpisodeData
 		var err error
 		if dailyDate != "" {
@@ -4229,7 +4241,7 @@ func (s *Service) applyTVEpisodeMetadata(
 			lookupSeason = 0
 		}
 		lookupEpisode := metautil.FirstInt(episode, fallbackEpisode)
-		if !meta.TVPack && (lookupSeason > 0 || explicitZero) && lookupEpisode > 0 {
+		if episodeScoped && (lookupSeason > 0 || explicitZero) && lookupEpisode > 0 {
 			if details, err := tmdbClient.GetEpisodeDetails(ctx, ids.TMDBID, lookupSeason, lookupEpisode); err == nil &&
 				(!explicitZero || details.SeasonKnown && details.SeasonNumber == 0 && details.EpisodeNumber == episode) {
 				tmdbEpisodeTitle = strings.TrimSpace(details.Name)
@@ -4297,7 +4309,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		)
 	}
 
-	if !explicitZero && tmdbClient != nil && wantsSeasonEpisode && !hasManualSeasonEpisode && !tmdbDateMatch &&
+	if !explicitZero && !discEpisodeCleared && tmdbClient != nil && wantsSeasonEpisode && !hasManualSeasonEpisode && !tmdbDateMatch &&
 		strings.TrimSpace(meta.DailyEpisodeDate) != "" &&
 		ids.TMDBID != 0 {
 		logger.Warnf(

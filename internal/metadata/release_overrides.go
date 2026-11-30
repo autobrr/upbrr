@@ -105,6 +105,11 @@ func manualSeasonEpisodeInstructionValues(overrides api.ReleaseNameOverrides) (i
 	return season, episode, seasonSet
 }
 
+// tvDiscSeasonPack scopes a disc to a positive season with no effective episode.
+func tvDiscSeasonPack(season, episode int) bool {
+	return season > 0 && episode == 0
+}
+
 // applyReleaseNameValueOverrides folds fact-producing release-name
 // instructions into canonical prepared state exactly once, after provider,
 // media, and scene evidence resolution and before the final release-name
@@ -225,6 +230,14 @@ func applyReleaseNameValueOverrides(meta *preparationstate.State) {
 		if episode, err := seasonep.ParseEpisodeInstruction(*overrides.Episode); err == nil {
 			meta.EpisodeInt = episode
 			meta.EpisodeStr = seasonep.FormatEpisode(episode)
+		}
+	}
+	// Disc pack scope follows the effective TV season and episode rather than
+	// filename-only detection. Coverage is rebuilt from the inventory for packs.
+	if meta.DiscType != "" && meta.Identity.Category == api.CanonicalCategoryTV {
+		meta.TVPack = tvDiscSeasonPack(meta.SeasonInt, meta.EpisodeInt)
+		if !meta.TVPack {
+			meta.EpisodeCoverage = api.EpisodeCoverage{}
 		}
 	}
 	// An explicit special is episode-scoped even when its source or corrections

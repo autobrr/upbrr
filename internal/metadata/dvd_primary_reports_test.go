@@ -15,12 +15,14 @@ import (
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/externalidentity"
 	"github.com/autobrr/upbrr/internal/metadata/mediainfo"
+	"github.com/autobrr/upbrr/internal/metadata/tmdb"
 	paths "github.com/autobrr/upbrr/internal/pathing/layout"
 	"github.com/autobrr/upbrr/internal/preparedrelease"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 	"github.com/autobrr/upbrr/internal/services/db"
 	"github.com/autobrr/upbrr/internal/services/db/dbfixture"
 	"github.com/autobrr/upbrr/internal/sourcelayout"
+	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -220,5 +222,172 @@ func TestDVDPreparationPublishesRootReportsForCanonicalPrimary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T) {
+	for _, tc := range []struct {
+		source  string
+		episode bool
+		dated   bool
+	}{
+		{source: "Example.Series.PAL.DVD"},
+		{source: "Example.Series.S01.PAL.DVD"},
+		{source: "Example.Series.S01E03.PAL.DVD", episode: true},
+		{
+			source:  "Example.Series.2026.01.05.PAL.DVD",
+			episode: true,
+			dated:   true,
+		},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			assertPreparedTVDiscSeasonAndEpisodeCorrections(t, tc.source, tc.episode, tc.dated)
+		})
+	}
+}
+
+func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string, sourceEpisode, dated bool) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), source)
+	videoTS := filepath.Join(root, "VIDEO_TS")
+	if err := os.MkdirAll(videoTS, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"VTS_01_0.IFO", "VTS_01_1.VOB"} {
+		if err := os.WriteFile(filepath.Join(videoTS, name), []byte("synthetic-disc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "metadata.sqlite")}}
+	repo := dbfixture.OpenMigrated(t, cfg.MainSettings.DBPath)
+	provider := &stubTMDB{
+		metadata:      tmdb.MetadataResult{Title: "Example Series", TMDBType: "TV"},
+		seasonDetails: tmdb.SeasonDetails{SeasonNumber: 1, Overview: "Season summary"},
+		episodeDetails: tmdb.EpisodeDetails{
+			SeasonNumber:  1,
+			EpisodeNumber: 3,
+			Overview:      "Episode summary",
+		},
+	}
+	if dated {
+		provider.dailySeason, provider.dailyEpisode = 1, 3
+	}
+	service := newTestService(t, repo,
+		WithConfig(cfg),
+		WithMediaInfoExporter(mediainfo.NewService(nil, dvdPrimaryWitnessAnalyzer{})),
+		WithSceneDetector(stubSceneDetector{}),
+		WithIMDBClient(&stubIMDB{}),
+		WithTMDBClient(provider),
+		WithTVDBClient(&stubTVDB{}),
+		WithTVmazeClient(&stubTVmaze{}),
+	)
+	collector, err := preparedrelease.NewEvidenceCollector(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() *preparedrelease.Module {
+		t.Helper()
+		identity, err := externalidentity.NewWithCandidateSource(repo, collector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		module, err := preparedrelease.New(repo, identity, collector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return module
+	}
+	module := open()
+	input := api.PrepareInput{
+		SourcePath: root,
+		Search:     api.ClientSearchPolicy{Skip: true},
+		Instructions: api.ReleaseFactInstructions{
+			Category: new(api.CanonicalCategoryTV),
+			Identity: api.ExternalIDOverrides{TMDBID: new(555001)},
+		},
+	}
+	if _, err := module.Prepare(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range []struct {
+		overrides api.ReleaseNameOverrides
+		season    int
+		episode   int
+		pack      bool
+	}{
+		{api.ReleaseNameOverrides{Season: new("S01")}, 1, 0, true},
+		{api.ReleaseNameOverrides{Episode: new("E03")}, 1, 3, false},
+		{api.ReleaseNameOverrides{Episode: new("")}, 1, 0, true},
+	} {
+		dailyCalls := provider.dailyCalls
+		updated := prepareCorrectionEvidence(t, module, input, api.ReleaseCorrectionUpdate{
+			Mode:  api.ReleaseCorrectionUpdatePatch,
+			Patch: &api.ReleaseCorrectionPatch{Values: api.ReleaseCorrectionValues{ReleaseName: step.overrides}},
+		})
+		restarted := open()
+		reused, err := restarted.Prepare(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reused.Release.Generation != updated.Release.Generation {
+			t.Fatal("expected correction generation reuse after restart")
+		}
+		facts := reused.Release.Episode
+		if i == 0 && sourceEpisode {
+			step.episode, step.pack = 3, false
+		}
+		if facts.Season != step.season || facts.Episode != step.episode || facts.Pack != step.pack {
+			t.Errorf("prepared season/episode/pack = %d/%d/%t, want %d/%d/%t", facts.Season, facts.Episode, facts.Pack, step.season, step.episode, step.pack)
+		}
+		wantOverview := "Episode summary"
+		if step.pack {
+			wantOverview = "Season summary"
+		}
+		if facts.Overview != wantOverview {
+			t.Errorf("prepared overview = %q, want %q", facts.Overview, wantOverview)
+		}
+		if i == 2 && (facts.DateMatched || provider.dailyCalls != dailyCalls) {
+			t.Error("clearing the episode must not remap it from the source date")
+		}
+		if facts.Coverage.SeasonKnown != step.pack || facts.Coverage.CompleteSeason {
+			t.Errorf("incorrect disc pack coverage: %+v", facts.Coverage)
+		}
+		ref := api.ReleaseRef{SourcePath: root, Generation: reused.Release.Generation}
+		upload, err := restarted.ResolveUploadSubject(t.Context(), api.UploadSubjectInput{Release: ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		subject := api.NewTrackerValidationSubject(upload, "AITHER")
+		failures, err := unit3d.New("AITHER").ValidationPolicy().Check(t.Context(), subject, service.logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, failure := range failures {
+			if failure.Rule == "canonical_tv_metadata" {
+				t.Errorf("valid TV disc scope rejected: season=%d episode=%d pack=%t", subject.SeasonInt, subject.EpisodeInt, subject.TVPack)
+			}
+		}
+		if i == 2 {
+			stale := reused.Release
+			stale.Episode.Pack = false
+			stale.Compatibility.ContractVersion = "prepared-release-v95-movie-imdb-episode-rejection"
+			if err := repo.CommitPreparedRelease(t.Context(), stale); err != nil {
+				t.Fatal(err)
+			}
+			input.RequirePrepared = true
+			_, err := open().Prepare(t.Context(), input)
+			failure, ok := api.AsOperationFailure(err)
+			if !ok || failure.Code != api.OperationFailureIncompatibleGeneration || failure.Recovery != api.OperationRecoveryReprepare {
+				t.Fatalf("expected old pack facts to require reprepare, got %v", err)
+			}
+			input.RequirePrepared = false
+			regenerated, err := open().Prepare(t.Context(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !regenerated.Release.Episode.Pack || regenerated.Release.Episode.Episode != 0 {
+				t.Fatalf("regenerated pack scope: %+v", regenerated.Release.Episode)
+			}
+		}
 	}
 }
