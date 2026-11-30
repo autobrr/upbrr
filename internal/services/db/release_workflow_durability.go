@@ -820,8 +820,8 @@ func loadReleaseWorkflowEventByKey(
 	return event, nil
 }
 
-// LoadLatestReleaseWorkflowEffect reads an owner-scoped receipt without fencing
-// or admitting an external attempt. Callers must verify the effect fingerprint.
+// LoadLatestReleaseWorkflowEffect reads the owner-scoped blocking receipt, or
+// the latest terminal receipt, without admitting an external attempt.
 func (r *SQLiteRepository) LoadLatestReleaseWorkflowEffect(
 	ctx context.Context,
 	ownerID string,
@@ -836,8 +836,9 @@ type workflowEffectScanner interface {
 	Scan(...any) error
 }
 
-// Receipt timestamps are stored as UTC RFC3339Nano. Drop the trailing Z when
-// sorting so a shorter fractional-second prefix sorts before its extensions.
+// Select an unresolved receipt ahead of any terminal receipt so admission and
+// reconciliation agree on the same fence. Drop the trailing Z from RFC3339Nano
+// timestamps so a shorter fractional-second prefix sorts before its extensions.
 func loadLatestReleaseWorkflowEffect(
 	ctx context.Context,
 	queryer workflowStateQueryer,
@@ -851,9 +852,9 @@ func loadLatestReleaseWorkflowEffect(
 			semantic_fingerprint, status, started_at, updated_at, completed_at
 		FROM release_workflow_effects
 		WHERE owner_id = ? AND workflow_id = ? AND kind = ? AND scope_id = ?
-		ORDER BY rtrim(started_at, 'Z') DESC, effect_id DESC
+		ORDER BY (status IN (?, ?)) DESC, rtrim(started_at, 'Z') DESC, effect_id DESC
 		LIMIT 1
-	`, ownerID, workflowID, kind, scopeID))
+	`, ownerID, workflowID, kind, scopeID, api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown))
 }
 
 func scanReleaseWorkflowEffect(scanner workflowEffectScanner) (api.ReleaseWorkflowEffectRecord, error) {

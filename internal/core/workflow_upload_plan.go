@@ -934,21 +934,8 @@ func (e *workflowUploadExecution) prepareClientInjection(
 	if tracker.Status != api.StageStatusReady {
 		return nil
 	}
-	if e.sourceManifest != nil {
-		if err := preparedrelease.VerifySourceManifestStability(ctx, *e.sourceManifest); err != nil {
-			if contextErr := ctx.Err(); contextErr != nil {
-				return fmt.Errorf("workflow dry-run source verification: %w", contextErr)
-			}
-			tracker.ClientInjectionStatus = api.StageStatusFailed
-			tracker.ClientInjectionMessage = "Source changed since preparation. Prepare the release again before client injection."
-			tracker.ClientFailureCode = api.OperationFailureStaleGeneration
-			tracker.Eligible, tracker.Status = false, api.StageStatusFailed
-			tracker.Failures = append(
-				tracker.Failures,
-				workflowDryRunClientFailure(tracker.TrackerID, tracker.ClientFailureCode, tracker.ClientInjectionMessage),
-			)
-			return nil
-		}
+	if err := e.verifyDryRunInjectionSource(ctx, tracker); err != nil || tracker.Status != api.StageStatusReady {
+		return err
 	}
 	status, message, code, err := injectWorkflowDryRunClient(ctx, e.clients, e.clientSubject, projection, torrentPath, processedBefore, total)
 	if err != nil {
@@ -960,6 +947,27 @@ func (e *workflowUploadExecution) prepareClientInjection(
 	}
 	if status == api.StageStatusFailed {
 		tracker.Eligible, tracker.Status = false, api.StageStatusFailed
+	}
+	return nil
+}
+
+// verifyDryRunInjectionSource marks a captured source stale without admitting a client effect.
+func (e *workflowUploadExecution) verifyDryRunInjectionSource(ctx context.Context, tracker *api.UploadPlanTracker) error {
+	if e.sourceManifest == nil {
+		return nil
+	}
+	if err := preparedrelease.VerifySourceManifestStability(ctx, *e.sourceManifest); err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return fmt.Errorf("workflow dry-run source verification: %w", contextErr)
+		}
+		tracker.ClientInjectionStatus = api.StageStatusFailed
+		tracker.ClientInjectionMessage = "Source changed since preparation. Prepare the release again before client injection."
+		tracker.ClientFailureCode = api.OperationFailureStaleGeneration
+		tracker.Eligible, tracker.Status = false, api.StageStatusFailed
+		tracker.Failures = append(
+			tracker.Failures,
+			workflowDryRunClientFailure(tracker.TrackerID, tracker.ClientFailureCode, tracker.ClientInjectionMessage),
+		)
 	}
 	return nil
 }
@@ -1378,7 +1386,12 @@ func (e *workflowUploadExecution) ResolveAction(
 			fingerprint, err := workflowClientInjectionFingerprint(e.clients, e.clientSubject, trackerID, preparation.TorrentPath, updated.TorrentFingerprint)
 			switch {
 			case errors.Is(err, api.ErrNoClientInjectionDestination):
-				updated.ClientInjectionMessage = "Client injection skipped because no enabled client destination is selected."
+				if err := e.verifyDryRunInjectionSource(ctx, &updated); err != nil {
+					return api.UploadPlanTracker{}, err
+				}
+				if updated.Status == api.StageStatusReady {
+					updated.ClientInjectionMessage = "Client injection skipped because no enabled client destination is selected."
+				}
 			case err != nil:
 				return api.UploadPlanTracker{}, err
 			default:

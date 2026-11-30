@@ -76,6 +76,29 @@ func (f *failDecisionResultSave) Save(ctx context.Context, ownerID string, expec
 	return nil
 }
 
+type expireDecisionPlan struct {
+	Repository
+	expired atomic.Bool
+	start   time.Time
+}
+
+func (f *expireDecisionPlan) Now() time.Time {
+	if f.expired.Load() {
+		return f.start.Add(2 * time.Hour)
+	}
+	return f.start
+}
+
+func (f *expireDecisionPlan) Save(ctx context.Context, ownerID string, expected api.WorkflowRevision, state State) error {
+	if err := f.Repository.Save(ctx, ownerID, expected, state); err != nil {
+		return fmt.Errorf("delegate workflow save: %w", err)
+	}
+	if state.PendingDryRunInjection != nil {
+		f.expired.Store(true)
+	}
+	return nil
+}
+
 type failDecisionPlanRetention struct {
 	PrivateResourceStore
 }
@@ -92,7 +115,10 @@ func (f failDecisionPlanRetention) Put(owner string, workflow api.WorkflowID, re
 
 func TestDryRunDecisionPublishesBeforeClientInjection(t *testing.T) {
 	t.Parallel()
-	for _, boundary := range []string{"success", "save", "retain", "terminal-save", "before-admission", "unknown", "composite", "composite-terminal-save"} {
+	for _, boundary := range []string{
+		"success", "save", "retain", "expires-at-checkpoint", "terminal-save", "before-admission", "unknown",
+		"composite", "composite-retain", "composite-terminal-save",
+	} {
 		t.Run(boundary, func(t *testing.T) {
 			testSQLiteDryRunDecision(t, boundary)
 		})
@@ -135,10 +161,6 @@ func testSQLiteDryRunDecision(t *testing.T, boundary string) {
 		SemanticFingerprint: testFingerprint(t, "btn-initial-plan"),
 	}
 	fallbackTracker := initialTracker
-	fallbackTracker.RequiredActions = []api.RequiredAction{{
-		Kind:   api.RequiredActionResolveTrackerPreparation,
-		Prompt: "BTN release-name autofill also mismatched. Continue?",
-	}}
 	fallbackTracker.SemanticFingerprint = testFingerprint(t, "btn-fallback-plan")
 	fallbackTracker.RequiredActions = nil
 	fallbackTracker.ClientInjectionStatus = api.StageStatusCompleted
@@ -246,8 +268,11 @@ func testSQLiteDryRunDecision(t *testing.T, boundary string) {
 		return nil
 	}
 	switch boundary {
-	case "retain":
+	case "retain", "composite-retain":
 		module.private = failDecisionPlanRetention{module.private}
+	case "expires-at-checkpoint":
+		expiring := &expireDecisionPlan{Repository: repo, start: now}
+		module.repository, module.clock = expiring, expiring
 	case "save":
 		module.repository = &failOnceSaveRepository{Repository: repo}
 	case "terminal-save":
@@ -393,9 +418,97 @@ func testSQLiteDryRunDecision(t *testing.T, boundary string) {
 	if !errors.Is(err, ErrWorkflowNotFound) || execution.dispatches != 0 {
 		t.Fatalf("execution attempted a client effect before committing: %v", err)
 	}
+	if boundary == "retain" || boundary == "composite-retain" || boundary == "expires-at-checkpoint" {
+		if stored.Workflow.DryRun != nil || len(stored.Workflow.RequiredActions) != 1 ||
+			stored.Workflow.RequiredActions[0].Kind != api.RequiredActionReprepare {
+			t.Fatalf("lost private plan left no preparation recovery: %#v", stored.Workflow.RequiredActions)
+		}
+		return
+	}
 	if !slices.ContainsFunc(stored.Workflow.RequiredActions, func(current api.RequiredAction) bool {
 		return current.ID == action.ID && current.Status == api.RequiredActionStatusPending
 	}) {
 		t.Fatal("uncommitted selection was shown as resolved")
+	}
+}
+
+// Equal timestamps cannot let a known failure hide unresolved client authority.
+func TestDryRunEffectAdmissionKeepsTiedUnresolvedReceipt(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"memory", "SQLite"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			type effectRepository interface {
+				Repository
+				DurabilityRepository
+			}
+			var repo effectRepository = NewMemoryRepository()
+			ctx := t.Context()
+			if name == "SQLite" {
+				persistent, err := NewPersistentRepository(openActiveInputRecoveryRepository(ctx, t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo = persistent
+			}
+			now := time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC)
+			failed := api.ReleaseWorkflowEffectRecord{
+				OwnerID:             testOwnerID,
+				WorkflowID:          "tied-client-receipts",
+				OperationID:         "first-operation",
+				EffectID:            "effect-z",
+				Kind:                string(api.WorkflowExternalEffectClientInjection),
+				ScopeID:             "dry-run:BTN",
+				SemanticFingerprint: testFingerprint(t, "tied receipt"),
+				StartedAt:           now,
+				UpdatedAt:           now,
+				Status:              api.WorkflowEffectStatusStarted,
+			}
+			if _, _, err := repo.Create(ctx, testOwnerID, "", testFingerprint(t, "create tied receipts"), State{
+				OwnerID: testOwnerID,
+				Workflow: api.ReleaseWorkflow{
+					ID:        failed.WorkflowID,
+					Revision:  1,
+					Status:    api.WorkflowStatusActive,
+					CreatedAt: now,
+					UpdatedAt: now,
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := repo.BeginEffect(ctx, failed); err != nil {
+				t.Fatal(err)
+			}
+			completed := failed
+			completed.CompletedAt = &now
+			if err := repo.CompleteEffect(ctx, api.WorkflowEffectStatusFailed, completed); err != nil {
+				t.Fatal(err)
+			}
+			active := failed
+			active.OperationID, active.EffectID = "second-operation", "effect-a"
+			if _, _, err := repo.BeginEffect(ctx, active); err != nil {
+				t.Fatal(err)
+			}
+			retry := failed
+			retry.OperationID, retry.EffectID = "third-operation", "effect-retry"
+			for _, status := range []api.WorkflowEffectStatus{api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown} {
+				if status == api.WorkflowEffectStatusUnknown {
+					if err := repo.MarkOperationEffectsUnknown(ctx, active.OwnerID, active.WorkflowID, active.OperationID, now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				blocking, _, err := repo.BeginEffect(ctx, retry)
+				if !errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) || blocking.EffectID != active.EffectID || blocking.Status != status {
+					t.Fatalf("%s receipt did not block another attempt: %#v, %v", status, blocking, err)
+				}
+			}
+			receipt := api.WorkflowExternalEffectReceipt{EffectID: active.EffectID, OperationID: active.OperationID}
+			if err := repo.ResolveEffectUnknown(ctx, active.OwnerID, active.WorkflowID, api.WorkflowExternalEffectClientInjection, active.ScopeID, now, receipt); err != nil {
+				t.Fatal(err)
+			}
+			if _, reused, err := repo.BeginEffect(ctx, retry); err != nil || reused {
+				t.Fatalf("exact reconciliation did not release the scope: reused=%v err=%v", reused, err)
+			}
+		})
 	}
 }

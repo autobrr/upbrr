@@ -518,7 +518,7 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 		return CommandResult{}, fmt.Errorf("release workflow save: %w", err)
 	}
 	if pending := state.PendingDryRunInjection; pending != nil && pending.ReceiptKey == receiptKey {
-		result, err := m.continueDryRunDecision(ctx, ownerID, &state, pending, now)
+		result, err := m.continueDryRunDecision(ctx, ownerID, &state, pending, m.clock.Now().UTC())
 		if err == nil {
 			return result, nil
 		}
@@ -8322,6 +8322,9 @@ func (m *Module) resolveTrackerPreparationAction(
 	}
 	resourceID := uploadPlanPrivateResourceID(ref.ID)
 	value, err := m.private.Consume(ownerID, state.Workflow.ID, resourceID, now)
+	if errors.Is(err, ErrPrivateResourceUnavailable) || errors.Is(err, ErrPrivateResourceConsumed) {
+		return m.requireFreshDryRunPreparation(state, prior, nextRevision, now)
+	}
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow resolve tracker preparation: %w", err)
 	}
@@ -8395,7 +8398,8 @@ func (m *Module) resolveTrackerPreparationAction(
 		prepared,
 		prepared.plan.ExpiresAt,
 	); err != nil {
-		return CommandResult{}, fmt.Errorf("release workflow retain resolved upload plan: %w", err)
+		logging.FromContext(ctx, m.logger).Warnf("releaseworkflow: stage=dry_run_decision state=plan_retention_failed")
+		return m.requireFreshDryRunPreparation(state, prior, nextRevision, now)
 	}
 	restore = false
 	state.DryRuns[snapshot.ID] = snapshot
@@ -8410,6 +8414,32 @@ func (m *Module) resolveTrackerPreparationAction(
 	}
 	setWorkflowStageStatus(&state.Workflow, snapshot.Status, slices.Concat(uploadActions, reconcileActions), reconcileFailures)
 	return CommandResult{DryRun: &snapshot}, nil
+}
+
+// requireFreshDryRunPreparation replaces questions backed by a lost private plan
+// without clearing reconciliation for any earlier external effect.
+func (m *Module) requireFreshDryRunPreparation(
+	state *State, prior api.UploadDryRunResult, revision api.WorkflowRevision, now time.Time,
+) (CommandResult, error) {
+	actions, failures, err := m.reconcileActionsForDryRun(prior, revision, now)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	id, err := m.newID("action")
+	if err != nil {
+		return CommandResult{}, err
+	}
+	actions = append(actions, api.RequiredAction{
+		ID:               api.RequiredActionID(id),
+		Kind:             api.RequiredActionReprepare,
+		Status:           api.RequiredActionStatusPending,
+		WorkflowRevision: revision,
+		Prompt:           "The exact dry-run plan is no longer available. Prepare again to continue.",
+		CreatedAt:        now,
+	})
+	state.Workflow.DryRun = nil
+	setWorkflowStageStatus(&state.Workflow, api.StageStatusBlocked, actions, failures)
+	return CommandResult{}, nil
 }
 
 // stampUploadPlanActions prepares tracker actions for workflow presentation.

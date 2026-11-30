@@ -138,7 +138,7 @@ func TestRetainedUploadRejectsSourceMutationBeforeFinalFence(t *testing.T) {
 
 func TestResolvedDryRunRequiresExactClientInjectionAuthority(t *testing.T) {
 	t.Parallel()
-	for _, changed := range []string{"unchanged", "source", "torrent", "destination"} {
+	for _, changed := range []string{"unchanged", "source", "torrent", "destination", "no destination with stale source", "skip with stale source"} {
 		t.Run(changed, func(t *testing.T) {
 			t.Parallel()
 			source, verified := sourceStabilityFixture(t)
@@ -165,6 +165,27 @@ func TestResolvedDryRunRequiresExactClientInjectionAuthority(t *testing.T) {
 			}
 			reporter := &sourceStabilityReporter{}
 			ctx := api.WithWorkflowExternalEffectReporter(t.Context(), reporter)
+			if changed == "no destination with stale source" || changed == "skip with stale source" {
+				execution.clients = torrentclient.NewService(config.Config{}, nil)
+				execution.noSeed = changed == "skip with stale source"
+				mutateVerifiedSource(t, source)
+				resolved, err := execution.ResolveAction(ctx, "ALPHA", api.RequiredActionResolveTrackerPreparation, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, pending := execution.DryRunInjectionEffect("ALPHA"); pending || reporter.begins != 0 {
+					t.Fatal("resolution admitted an external client effect")
+				}
+				if execution.noSeed {
+					if !resolved.Eligible || resolved.ClientInjectionStatus != api.StageStatusSkipped {
+						t.Fatalf("explicit skip lost its behavior: %#v", resolved)
+					}
+				} else if resolved.Eligible || resolved.ClientFailureCode != api.OperationFailureStaleGeneration ||
+					len(resolved.Failures) != 1 || resolved.Failures[0].Failure.Recovery != api.OperationRecoveryReprepare {
+					t.Fatalf("destination-less dry run accepted a stale source: %#v", resolved)
+				}
+				return
+			}
 			_, err := execution.ResolveAction(ctx, "ALPHA", api.RequiredActionResolveTrackerPreparation, true)
 			if err != nil {
 				t.Fatal(err)
