@@ -241,7 +241,7 @@ Where a tracker permits source-description references, an existing image link ma
 
 Some trackers accept the full description and screenshots in separate upload fields. Their generated description omits the ordinary screenshot gallery and its configured header, while keeping release notes and other supported content. Use **Descriptions** to review and save the tracker-ready text before upload.
 
-PTP, Unit3D, and AvistaZ-family descriptions retain blank lines between paragraphs. This does not change the separate spacing setting for generated screenshots.
+Review the prepared description to confirm that intentional blank lines between paragraphs are preserved. Paragraph spacing is separate from generated screenshot spacing.
 
 When a tracker has a separate technical-report field, the primary report can be sent there without repeating it in the generated description. Additional disc or playlist reports retain their labels in the description. Saved final description edits remain unchanged.
 
