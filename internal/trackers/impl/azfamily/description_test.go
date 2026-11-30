@@ -38,3 +38,11 @@ func TestBuildDescriptionAudioPayload(t *testing.T) {
 		t.Fatalf("audio payload changed:\ngot:  %q\nwant: %q", got, want)
 	}
 }
+
+func TestAZDescriptionPreservesInternalBlankLines(t *testing.T) {
+	const source = "First paragraph.\r\n \t\r\nSecond paragraph.\r\n\r\n\r\nThird paragraph."
+	const wanted = "First paragraph.<br>\n<br>\nSecond paragraph.<br>\n<br>\n<br>\nThird paragraph."
+	if got := buildDescription(source, config.DescriptionSettingsConfig{}); got != wanted {
+		t.Fatalf("built AZ description = %q, want %q", got, wanted)
+	}
+}

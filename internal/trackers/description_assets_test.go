@@ -1741,8 +1741,9 @@ func TestStripDescriptionSignaturesPreservesTrackerMarkup(t *testing.T) {
 }
 
 func TestStripDefaultDescriptionSignature(t *testing.T) {
-	value := "[align=right][url=https://github.com/autobrr/upbrr][size=10]upbrr[/size][/url][/align]\n\nBody"
-	if got := StripDefaultDescriptionSignature(value); got != "Body" {
+	const body = "First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph."
+	value := "[align=right][url=https://github.com/autobrr/upbrr][size=10]upbrr[/size][/url][/align]\n\n" + body
+	if got := StripDefaultDescriptionSignature(value); got != body {
 		t.Fatalf("cleaned description = %q", got)
 	}
 }
@@ -2428,9 +2429,9 @@ func TestImportedComparisonMarkupStaysExactThroughCleanupAndSlotRewrite(t *testi
 	comparison := "[spoiler=Comparisons]\r\n[align=left]Source &amp; Encode[/align]\r\n\r\n\r\n" +
 		"[center][img width=320]https://img.example/comparison.png[/img][/center]\r\n[/spoiler]"
 	oldURL := "https://img.example/old-screen.png"
-	description := "Body\n\n" + comparison + "\n\n[img]" + oldURL + "[/img]"
+	description := "First paragraph.\n\n\nSecond paragraph.\n\n" + comparison + "\n\n[img]" + oldURL + "[/img]"
 	cleaned := sanitizeTrackerDescription("AITHER", description, descriptionAssetsTestRegistry(t))
-	if !strings.Contains(cleaned, "Body\n\n"+comparison+"\n\n[img]"+oldURL+"[/img]") {
+	if cleaned != description {
 		t.Fatalf("tracker cleanup changed imported comparison or its surrounding spacing: %q", cleaned)
 	}
 	rewritten := rewriteDescriptionSlotURLs(cleaned, []api.ScreenshotSlot{{
@@ -2438,8 +2439,7 @@ func TestImportedComparisonMarkupStaysExactThroughCleanupAndSlotRewrite(t *testi
 		SourceKind:          screenshotSlotSourceTracker,
 		RenderInScreenshots: true,
 	}}, []api.ScreenshotImage{{RawURL: "https://img.example/new-screen.png"}}, false)
-	if !strings.Contains(rewritten, comparison) || strings.Contains(rewritten, oldURL) ||
-		!strings.Contains(rewritten, "https://img.example/new-screen.png") {
+	if rewritten != strings.Replace(description, oldURL, "https://img.example/new-screen.png", 1) {
 		t.Fatalf("slot rewrite changed imported comparison or missed separate screenshot: %q", rewritten)
 	}
 }
