@@ -1,0 +1,143 @@
+// Copyright (c) 2025-2026, Audionut and the autobrr contributors.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package metadata
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/autobrr/upbrr/internal/metadata/imdb"
+	"github.com/autobrr/upbrr/internal/metadata/tmdb"
+	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
+	"github.com/autobrr/upbrr/pkg/api"
+)
+
+func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		alternate  float64
+		tmdbOrigin string
+		manual     bool
+		wantIMDb   int
+		wantTMDB   int
+	}{
+		{
+			name:     "matching movie",
+			kind:     "movie",
+			wantIMDb: 9876,
+		},
+		{name: "episode", kind: "tvEpisode"},
+		{
+			name:      "confident alternate",
+			kind:      "tvEpisode",
+			alternate: 0.90,
+			wantIMDb:  555001,
+		},
+		{
+			name:      "weak alternate",
+			kind:      "tvEpisode",
+			alternate: 0.70,
+		},
+		{
+			name:       "independent TMDB cannot replay episode",
+			kind:       "tvEpisode",
+			tmdbOrigin: "title",
+			wantTMDB:   7890,
+		},
+		{
+			name:       "dependent TMDB is withdrawn",
+			kind:       "tvEpisode",
+			tmdbOrigin: "reverse",
+		},
+		{
+			name:     "manual episode remains authoritative",
+			kind:     "tvEpisode",
+			manual:   true,
+			wantIMDb: 9876,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &stubIMDB{
+				searchResult: imdb.SearchResult{IMDbID: 9876},
+				infoFn: func(id string) imdb.Info {
+					kind := tc.kind
+					if id == "tt0555001" {
+						kind = "movie"
+					}
+					return imdb.Info{
+						IMDbID: id,
+						Title:  "Example Movie",
+						Type:   kind,
+					}
+				},
+			}
+			if tc.alternate > 0 {
+				client.searchResult.Candidates = []imdb.Candidate{
+					{
+						IMDbID:     9876,
+						Title:      "Example Movie",
+						Confidence: 1,
+					},
+					{
+						IMDbID:     555001,
+						Title:      "Example Movie",
+						Confidence: tc.alternate,
+					},
+				}
+			}
+			tmdbClient := &stubTMDB{}
+			switch tc.tmdbOrigin {
+			case "title":
+				tmdbClient.searchOutcome = tmdb.SearchOutcome{TMDBID: 7890, Category: "MOVIE"}
+			case "reverse":
+				tmdbClient.findFn = func(input tmdb.FindInput) (tmdb.FindResult, error) {
+					if input.IMDbID == "tt0009876" {
+						return tmdb.FindResult{TMDBID: 7890, Category: "MOVIE"}, nil
+					}
+					return tmdb.FindResult{}, nil
+				}
+			}
+			tmdbClient.metadata = tmdb.MetadataResult{
+				Title:          "Example Movie",
+				TMDBType:       "MOVIE",
+				IMDbID:         9876,
+				ExternalIMDbID: 9876,
+			}
+			service := newTestService(t, &fakeRepo{}, WithIMDBClient(client),
+				WithTMDBClient(tmdbClient), WithTVDBClient(&stubTVDB{}), WithTVmazeClient(&stubTVmaze{}))
+			input := preparationstate.State{
+				SourcePath:        filepath.Join(t.TempDir(), "Example.Movie.2026.1080p-GRP.mkv"),
+				MediaInfoCategory: "MOVIE",
+				Release: api.ReleaseInfo{
+					Category: "MOVIE",
+					Title:    "Example Movie",
+					Year:     2026,
+				},
+			}
+			if tc.manual {
+				input.ExternalIDOverrides.IMDBID = new(9876)
+			}
+			result, err := service.resolveExternalIdentity(t.Context(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if client.infoCalls == 0 || !tc.manual && client.searchCalls == 0 {
+				t.Fatalf("expected detail verification and automatic search when applicable; got %d detail and %d search calls", client.infoCalls, client.searchCalls)
+			}
+			if result.Identity.IMDBID != tc.wantIMDb || result.Identity.TMDBID != tc.wantTMDB {
+				t.Errorf("IMDb/TMDB identity = %d/%d, want %d/%d", result.Identity.IMDBID, result.Identity.TMDBID, tc.wantIMDb, tc.wantTMDB)
+			}
+			got := result.ProviderMetadata.IMDB
+			if tc.wantIMDb == 0 && got != nil || tc.wantIMDb != 0 && (got == nil || got.IMDBID != tc.wantIMDb) {
+				t.Errorf("IMDb metadata = %#v for wanted ID %d", got, tc.wantIMDb)
+			}
+			for _, candidate := range result.ExternalIdentityCandidates {
+				if tc.kind == "tvEpisode" && !tc.manual && candidate.Provider == api.IdentityProviderIMDB && candidate.ID == 9876 {
+					t.Error("rejected episode remains available as an IMDb candidate")
+				}
+			}
+		})
+	}
+}
