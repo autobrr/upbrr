@@ -727,7 +727,7 @@ func (r *MemoryRepository) BeginEffect(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	latest, found := r.latestEffect(record.OwnerID, record.WorkflowID, record.Kind, record.ScopeID)
+	latest, found := r.latestEffect(record.OwnerID, record.WorkflowID, record.Kind, record.ScopeID, record.SemanticFingerprint)
 	if found {
 		switch latest.Status {
 		case api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown:
@@ -752,20 +752,26 @@ func (r *MemoryRepository) LoadLatestEffect(
 	workflowID api.WorkflowID,
 	kind api.WorkflowExternalEffectKind,
 	scopeID string,
+	fingerprint api.WorkflowFingerprint,
 ) (api.ReleaseWorkflowEffectRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return api.ReleaseWorkflowEffectRecord{}, fmt.Errorf("load workflow effect: %w", err)
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	record, found := r.latestEffect(ownerID, workflowID, string(kind), scopeID)
+	record, found := r.latestEffect(ownerID, workflowID, string(kind), scopeID, fingerprint)
 	if !found {
 		return api.ReleaseWorkflowEffectRecord{}, ErrWorkflowNotFound
 	}
 	return record, nil
 }
 
-func (r *MemoryRepository) latestEffect(ownerID string, workflowID api.WorkflowID, kind, scopeID string) (api.ReleaseWorkflowEffectRecord, bool) {
+func (r *MemoryRepository) latestEffect(
+	ownerID string,
+	workflowID api.WorkflowID,
+	kind, scopeID string,
+	fingerprint api.WorkflowFingerprint,
+) (api.ReleaseWorkflowEffectRecord, bool) {
 	var latest api.ReleaseWorkflowEffectRecord
 	found := false
 	for _, prior := range r.effects {
@@ -773,23 +779,37 @@ func (r *MemoryRepository) latestEffect(ownerID string, workflowID api.WorkflowI
 			prior.ScopeID != scopeID {
 			continue
 		}
-		if !found || workflowEffectTakesPrecedence(prior, latest) {
+		if !found || workflowEffectTakesPrecedence(prior, latest, fingerprint) {
 			latest = prior
 			found = true
 		}
+	}
+	if latest.CompletedAt != nil {
+		latest.CompletedAt = new(*latest.CompletedAt)
 	}
 	return latest, found
 }
 
 // An unresolved receipt fences its scope even when its timestamp or opaque ID
-// sorts before an older terminal receipt. Match the persistent store ordering.
-func workflowEffectTakesPrecedence(candidate, other api.ReleaseWorkflowEffectRecord) bool {
+// sorts before an older terminal receipt. A tied matching success precedes
+// other terminal receipts, matching the persistent store ordering.
+func workflowEffectTakesPrecedence(candidate, other api.ReleaseWorkflowEffectRecord, fingerprint api.WorkflowFingerprint) bool {
 	candidateUnresolved := candidate.Status == api.WorkflowEffectStatusStarted || candidate.Status == api.WorkflowEffectStatusUnknown
 	otherUnresolved := other.Status == api.WorkflowEffectStatusStarted || other.Status == api.WorkflowEffectStatusUnknown
 	if candidateUnresolved != otherUnresolved {
 		return candidateUnresolved
 	}
-	return candidate.StartedAt.After(other.StartedAt) || (candidate.StartedAt.Equal(other.StartedAt) && candidate.EffectID > other.EffectID)
+	if !candidate.StartedAt.Equal(other.StartedAt) {
+		return candidate.StartedAt.After(other.StartedAt)
+	}
+	if fingerprint != "" {
+		candidateMatches := candidate.Status == api.WorkflowEffectStatusSucceeded && candidate.SemanticFingerprint == fingerprint
+		otherMatches := other.Status == api.WorkflowEffectStatusSucceeded && other.SemanticFingerprint == fingerprint
+		if candidateMatches != otherMatches {
+			return candidateMatches
+		}
+	}
+	return candidate.EffectID > other.EffectID
 }
 
 // CompleteEffect retains one known terminal in-memory receipt. Unknown legacy
@@ -950,7 +970,7 @@ func (r *MemoryRepository) resolveEffectUnknownLocked(
 	if ownerID == "" || workflowID == "" || kind == "" || scopeID == "" || now.IsZero() {
 		return api.ErrReleaseWorkflowEffectConflict
 	}
-	latest, found := r.latestEffect(ownerID, workflowID, string(kind), scopeID)
+	latest, found := r.latestEffect(ownerID, workflowID, string(kind), scopeID, "")
 	if !found {
 		return api.ErrReleaseWorkflowEffectConflict
 	}

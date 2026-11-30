@@ -66,10 +66,14 @@ func TestUploadPlanRejectsSourceMutationDuringTorrentCreation(t *testing.T) {
 type sourceStabilityReporter struct {
 	begins int
 	err    error
+	begin  func()
 }
 
 func (r *sourceStabilityReporter) Begin(context.Context, api.WorkflowExternalEffect) (api.WorkflowExternalEffectReceipt, error) {
 	r.begins++
+	if r.begin != nil {
+		r.begin()
+	}
 	return api.WorkflowExternalEffectReceipt{EffectID: "effect", OperationID: "operation"}, r.err
 }
 
@@ -136,9 +140,23 @@ func TestRetainedUploadRejectsSourceMutationBeforeFinalFence(t *testing.T) {
 	}
 }
 
+type clientDestinationProbe struct {
+	api.ClientService
+	probe func()
+}
+
+func (c clientDestinationProbe) InjectionDestinationFingerprint(subject api.ClientSubject, torrent api.TorrentResult) (api.WorkflowFingerprint, error) {
+	c.probe()
+	fingerprint, err := c.ClientService.InjectionDestinationFingerprint(subject, torrent)
+	if err != nil {
+		return fingerprint, fmt.Errorf("probe injection destination: %w", err)
+	}
+	return fingerprint, nil
+}
+
 func TestResolvedDryRunRequiresExactClientInjectionAuthority(t *testing.T) {
 	t.Parallel()
-	for _, changed := range []string{"unchanged", "source", "torrent", "destination", "no destination with stale source", "skip with stale source"} {
+	for _, changed := range []string{"unchanged", "source", "torrent", "destination", "during resolution", "after admission", "no destination with stale source", "skip with stale source"} {
 		t.Run(changed, func(t *testing.T) {
 			t.Parallel()
 			source, verified := sourceStabilityFixture(t)
@@ -186,11 +204,28 @@ func TestResolvedDryRunRequiresExactClientInjectionAuthority(t *testing.T) {
 				}
 				return
 			}
-			_, err := execution.ResolveAction(ctx, "ALPHA", api.RequiredActionResolveTrackerPreparation, true)
+			replaceTorrent := func() {
+				t.Helper()
+				if err := os.WriteFile(torrentPath, []byte("changed torrent"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if changed == "during resolution" {
+				execution.clients = clientDestinationProbe{ClientService: execution.clients, probe: replaceTorrent}
+			}
+			resolved, err := execution.ResolveAction(ctx, "ALPHA", api.RequiredActionResolveTrackerPreparation, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			effect, pending := execution.DryRunInjectionEffect("ALPHA")
+			if changed == "during resolution" {
+				if pending || reporter.begins != 0 || resolved.Eligible || resolved.TorrentArtifactID != "" || len(resolved.Failures) != 1 ||
+					resolved.Failures[0].Failure.Code != api.OperationFailureMissingExactTorrent ||
+					resolved.Failures[0].Failure.Recovery != api.OperationRecoveryReprepare {
+					t.Fatalf("consumed action did not publish reprepare: %#v, pending=%t", resolved, pending)
+				}
+				return
+			}
 			if !pending {
 				t.Fatal("expected resolved preparation to retain an injection")
 			}
@@ -198,9 +233,9 @@ func TestResolvedDryRunRequiresExactClientInjectionAuthority(t *testing.T) {
 			case "source":
 				mutateVerifiedSource(t, source)
 			case "torrent":
-				if err := os.WriteFile(torrentPath, []byte("changed torrent"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				replaceTorrent()
+			case "after admission":
+				reporter.begin = replaceTorrent
 			case "destination":
 				execution.clientSubject.ClientOverrides.Client = new("changed")
 			}
@@ -213,6 +248,14 @@ func TestResolvedDryRunRequiresExactClientInjectionAuthority(t *testing.T) {
 				if err != nil || reporter.begins != 1 || readErr != nil || string(copied) != "prepared torrent" ||
 					result.ClientInjectionStatus != api.StageStatusCompleted {
 					t.Fatalf("exact authority did not deliver: status=%s begins=%d error=%v copy=%q / %v", result.ClientInjectionStatus, reporter.begins, err, copied, readErr)
+				}
+				return
+			}
+			if changed == "after admission" {
+				if err != nil || reporter.begins != 1 || !errors.Is(readErr, os.ErrNotExist) ||
+					result.ClientFailureCode != api.OperationFailureMissingExactTorrent {
+					t.Fatalf("unmatched admitted copy was not stopped: status=%s code=%s begins=%d copy=%q / %v err=%v",
+						result.ClientInjectionStatus, result.ClientFailureCode, reporter.begins, copied, readErr, err)
 				}
 				return
 			}

@@ -347,7 +347,7 @@ func testSQLiteDryRunDecision(t *testing.T, boundary string) {
 		if err != nil || committed.PendingDryRunInjection == nil {
 			t.Fatalf("interruption lost the answered checkpoint before admission: %v", err)
 		}
-		_, err = repo.LoadLatestEffect(ctx, testOwnerID, state.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BTN")
+		_, err = repo.LoadLatestEffect(ctx, testOwnerID, state.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BTN", "")
 		if !errors.Is(err, ErrWorkflowNotFound) || execution.dispatches != 0 {
 			t.Fatalf("interruption before admission produced a receipt or dispatch: %v", err)
 		}
@@ -368,7 +368,7 @@ func testSQLiteDryRunDecision(t *testing.T, boundary string) {
 			t.Fatalf("expected one dispatch before fault, got %d", execution.dispatches)
 		}
 		committed, loadErr := repo.Load(ctx, testOwnerID, state.Workflow.ID)
-		record, effectErr := repo.LoadLatestEffect(ctx, testOwnerID, state.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BTN")
+		record, effectErr := repo.LoadLatestEffect(ctx, testOwnerID, state.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BTN", "")
 		wantEffectStatus := api.WorkflowEffectStatusSucceeded
 		if boundary == "unknown" {
 			wantEffectStatus = api.WorkflowEffectStatusUnknown
@@ -414,7 +414,7 @@ func testSQLiteDryRunDecision(t *testing.T, boundary string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = repo.LoadLatestEffect(ctx, testOwnerID, state.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BTN")
+	_, err = repo.LoadLatestEffect(ctx, testOwnerID, state.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BTN", "")
 	if !errors.Is(err, ErrWorkflowNotFound) || execution.dispatches != 0 {
 		t.Fatalf("execution attempted a client effect before committing: %v", err)
 	}
@@ -484,6 +484,16 @@ func TestDryRunEffectAdmissionKeepsTiedUnresolvedReceipt(t *testing.T) {
 			if err := repo.CompleteEffect(ctx, api.WorkflowEffectStatusFailed, completed); err != nil {
 				t.Fatal(err)
 			}
+			originalCompletion := now
+			loaded, err := repo.LoadLatestEffect(ctx, failed.OwnerID, failed.WorkflowID, api.WorkflowExternalEffectClientInjection, failed.ScopeID, failed.SemanticFingerprint)
+			if err != nil || loaded.CompletedAt == nil || !loaded.CompletedAt.Equal(originalCompletion) {
+				t.Fatalf("load completed receipt: %#v, %v", loaded, err)
+			}
+			*loaded.CompletedAt = now.Add(time.Second)
+			loaded, err = repo.LoadLatestEffect(ctx, failed.OwnerID, failed.WorkflowID, api.WorkflowExternalEffectClientInjection, failed.ScopeID, failed.SemanticFingerprint)
+			if err != nil || loaded.CompletedAt == nil || !loaded.CompletedAt.Equal(originalCompletion) {
+				t.Fatalf("editing the loaded receipt changed stored completion time: %#v, %v", loaded, err)
+			}
 			active := failed
 			active.OperationID, active.EffectID = "second-operation", "effect-a"
 			if _, _, err := repo.BeginEffect(ctx, active); err != nil {
@@ -508,6 +518,28 @@ func TestDryRunEffectAdmissionKeepsTiedUnresolvedReceipt(t *testing.T) {
 			}
 			if _, reused, err := repo.BeginEffect(ctx, retry); err != nil || reused {
 				t.Fatalf("exact reconciliation did not release the scope: reused=%v err=%v", reused, err)
+			}
+			retry.CompletedAt = &now
+			if err := repo.CompleteEffect(ctx, api.WorkflowEffectStatusSucceeded, retry); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err = repo.LoadLatestEffect(ctx, failed.OwnerID, failed.WorkflowID, api.WorkflowExternalEffectClientInjection, failed.ScopeID, failed.SemanticFingerprint)
+			if err != nil || loaded.EffectID != retry.EffectID || loaded.Status != api.WorkflowEffectStatusSucceeded {
+				t.Fatalf("recovery lost the tied matching success: %#v, %v", loaded, err)
+			}
+			different := failed
+			different.OperationID, different.EffectID = "different-operation", "effect-different"
+			if got, reused, err := repo.BeginEffect(ctx, different); err != nil || !reused || got.EffectID != retry.EffectID {
+				t.Fatalf("admission lost the tied matching success: %#v, reused=%t, %v", got, reused, err)
+			}
+			different.SemanticFingerprint = testFingerprint(t, "different identity")
+			if _, reused, err := repo.BeginEffect(ctx, different); err != nil || reused {
+				t.Fatalf("unrelated success prevented fresh admission: reused=%t, %v", reused, err)
+			}
+			request := failed
+			request.OperationID, request.EffectID = "fourth-operation", "effect-fourth"
+			if got, _, err := repo.BeginEffect(ctx, request); !errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) || got.EffectID != different.EffectID {
+				t.Fatalf("tied success hid unresolved different authority: %#v, %v", got, err)
 			}
 		})
 	}

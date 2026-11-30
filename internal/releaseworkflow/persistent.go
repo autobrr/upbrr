@@ -262,8 +262,9 @@ func (r *PersistentRepository) LoadLatestEffect(
 	workflowID api.WorkflowID,
 	kind api.WorkflowExternalEffectKind,
 	scopeID string,
+	fingerprint api.WorkflowFingerprint,
 ) (api.ReleaseWorkflowEffectRecord, error) {
-	record, err := r.durability.LoadLatestReleaseWorkflowEffect(ctx, ownerID, workflowID, kind, scopeID)
+	record, err := r.durability.LoadLatestReleaseWorkflowEffect(ctx, ownerID, workflowID, kind, scopeID, fingerprint)
 	return record, mapPersistentRepositoryError(err)
 }
 

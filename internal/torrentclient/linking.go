@@ -99,6 +99,7 @@ func (s *Service) prepareLinkStaging(
 	client config.TorrentClientConfig,
 	meta api.ClientSubject,
 	torrent api.TorrentResult,
+	payload []byte,
 ) (linkStagingResult, error) {
 	logger := logging.FromContext(ctx, s.logger)
 	mode := client.LinkingMode()
@@ -128,7 +129,7 @@ func (s *Service) prepareLinkStaging(
 	var torrentPlan torrentLinkPlan
 	if torrentPath := strings.TrimSpace(torrent.Path); torrentPath != "" {
 		logger.Debugf("clients: inspecting injected torrent layout client=%s tracker=%s mode=%s", clientName, tracker, mode)
-		plan, err := buildTorrentLinkPlan(ctx, torrentPath, meta)
+		plan, err := buildTorrentLinkPlan(ctx, torrentPath, meta, payload)
 		if err != nil {
 			if ctx.Err() != nil {
 				return linkStagingResult{}, fmt.Errorf("clients: %s plan %s staging from injected torrent: %w", clientName, mode, err)

@@ -155,7 +155,7 @@ func TestDryRunClientInjectionReceiptBindsResolvedDestination(t *testing.T) {
 			inject := func(wantStatus api.StageStatus) {
 				t.Helper()
 				status, _, code, err := injectWorkflowDryRunClient(ctx, torrentclient.NewService(cfg, nil), subject,
-					api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1)
+					api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1, "", "")
 				if err != nil || status != wantStatus || (wantStatus == api.StageStatusFailed && code != api.OperationFailureUnknownOutcome) {
 					t.Fatalf("injection status=%s code=%s error=%v", status, code, err)
 				}

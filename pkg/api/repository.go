@@ -556,7 +556,16 @@ type ReleaseWorkflowDurabilityRepository interface {
 	// ErrReleaseWorkflowEffectOutcomeUnknown for reconciliation, without admitting an attempt.
 	BeginReleaseWorkflowEffect(context.Context, ReleaseWorkflowEffectRecord) (ReleaseWorkflowEffectRecord, bool, error)
 	CompleteReleaseWorkflowEffect(context.Context, WorkflowEffectStatus, ReleaseWorkflowEffectRecord) error
-	LoadLatestReleaseWorkflowEffect(context.Context, string, WorkflowID, WorkflowExternalEffectKind, string) (ReleaseWorkflowEffectRecord, error)
+	// LoadLatestReleaseWorkflowEffect prefers an unresolved scope fence, then the newest receipt.
+	// An exact successful fingerprint wins a tie between terminal receipts.
+	LoadLatestReleaseWorkflowEffect(
+		context.Context,
+		string,
+		WorkflowID,
+		WorkflowExternalEffectKind,
+		string,
+		WorkflowFingerprint,
+	) (ReleaseWorkflowEffectRecord, error)
 	MarkReleaseWorkflowOperationEffectsUnknown(context.Context, string, WorkflowID, WorkflowOperationID, time.Time) error
 	// RecoverLegacyReleaseWorkflowEffects fences every pre-active-input started
 	// effect for one owner-scoped workflow and returns its required manual

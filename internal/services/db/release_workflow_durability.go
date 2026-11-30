@@ -223,6 +223,7 @@ func (r *SQLiteRepository) BeginReleaseWorkflowEffect(
 			record.WorkflowID,
 			record.Kind,
 			record.ScopeID,
+			record.SemanticFingerprint,
 		)
 		switch {
 		case loadErr == nil && (prior.Status == api.WorkflowEffectStatusStarted || prior.Status == api.WorkflowEffectStatusUnknown):
@@ -295,7 +296,7 @@ func (r *SQLiteRepository) beginSubmissionFence(
 			return nil
 		case err == nil && (prior.Status == api.WorkflowEffectStatusStarted || prior.Status == api.WorkflowEffectStatusUnknown):
 			if prior.OwnerID == record.OwnerID && prior.WorkflowID == record.WorkflowID {
-				local, loadErr := loadLatestReleaseWorkflowEffect(ctx, tx, record.OwnerID, record.WorkflowID, record.Kind, record.ScopeID)
+				local, loadErr := loadLatestReleaseWorkflowEffect(ctx, tx, record.OwnerID, record.WorkflowID, record.Kind, record.ScopeID, "")
 				if loadErr != nil && !errors.Is(loadErr, api.ErrReleaseWorkflowStateNotFound) {
 					return loadErr
 				}
@@ -696,7 +697,7 @@ func resolveReleaseWorkflowEffectUnknown(
 	if err := requireWorkflowInputMutation(ctx, tx, ownerID, workflowID, true); err != nil {
 		return err
 	}
-	latest, err := loadLatestReleaseWorkflowEffect(ctx, tx, ownerID, workflowID, string(kind), scopeID)
+	latest, err := loadLatestReleaseWorkflowEffect(ctx, tx, ownerID, workflowID, string(kind), scopeID, "")
 	if err != nil {
 		return err
 	}
@@ -828,8 +829,9 @@ func (r *SQLiteRepository) LoadLatestReleaseWorkflowEffect(
 	workflowID api.WorkflowID,
 	kind api.WorkflowExternalEffectKind,
 	scopeID string,
+	fingerprint api.WorkflowFingerprint,
 ) (api.ReleaseWorkflowEffectRecord, error) {
-	return loadLatestReleaseWorkflowEffect(ctx, r.db, ownerID, workflowID, string(kind), scopeID)
+	return loadLatestReleaseWorkflowEffect(ctx, r.db, ownerID, workflowID, string(kind), scopeID, fingerprint)
 }
 
 type workflowEffectScanner interface {
@@ -837,7 +839,7 @@ type workflowEffectScanner interface {
 }
 
 // Select an unresolved receipt ahead of any terminal receipt so admission and
-// reconciliation agree on the same fence. Drop the trailing Z from RFC3339Nano
+// reconciliation agree on the same fence. Prefer a tied matching success. Drop the trailing Z from RFC3339Nano
 // timestamps so a shorter fractional-second prefix sorts before its extensions.
 func loadLatestReleaseWorkflowEffect(
 	ctx context.Context,
@@ -846,15 +848,18 @@ func loadLatestReleaseWorkflowEffect(
 	workflowID api.WorkflowID,
 	kind string,
 	scopeID string,
+	fingerprint api.WorkflowFingerprint,
 ) (api.ReleaseWorkflowEffectRecord, error) {
 	return scanReleaseWorkflowEffect(queryer.QueryRowContext(ctx, `
 		SELECT owner_id, workflow_id, operation_id, effect_id, kind, scope_id,
 			semantic_fingerprint, status, started_at, updated_at, completed_at
 		FROM release_workflow_effects
 		WHERE owner_id = ? AND workflow_id = ? AND kind = ? AND scope_id = ?
-		ORDER BY (status IN (?, ?)) DESC, rtrim(started_at, 'Z') DESC, effect_id DESC
+		ORDER BY (status IN (?, ?)) DESC, rtrim(started_at, 'Z') DESC,
+			(? <> '' AND status = ? AND semantic_fingerprint = ?) DESC, effect_id DESC
 		LIMIT 1
-	`, ownerID, workflowID, kind, scopeID, api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown))
+	`, ownerID, workflowID, kind, scopeID, api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown,
+		fingerprint, api.WorkflowEffectStatusSucceeded, fingerprint))
 }
 
 func scanReleaseWorkflowEffect(scanner workflowEffectScanner) (api.ReleaseWorkflowEffectRecord, error) {

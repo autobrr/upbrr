@@ -217,7 +217,7 @@ func (m *Module) recoverDryRunDecision(
 		receipt.Result.DryRun.ID != pending.Ref.ID || receipt.Result.DryRun.Revision != pending.Ref.Revision {
 		return false, fmt.Errorf("%w: committed dry-run decision receipt is unavailable", ErrInvalidTransition)
 	}
-	record, err := m.durability.LoadLatestEffect(ctx, ownerID, workflow.ID, pending.Effect.Kind, pending.Effect.ScopeID)
+	record, err := m.durability.LoadLatestEffect(ctx, ownerID, workflow.ID, pending.Effect.Kind, pending.Effect.ScopeID, pending.Effect.SemanticFingerprint)
 	if err != nil && !errors.Is(err, ErrWorkflowNotFound) {
 		return false, fmt.Errorf("release workflow read preparation injection receipt: %w", err)
 	}

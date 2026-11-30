@@ -619,8 +619,16 @@ type DurabilityRepository interface {
 	// for reconciliation; an error never admits another external attempt.
 	BeginEffect(context.Context, api.ReleaseWorkflowEffectRecord) (api.ReleaseWorkflowEffectRecord, bool, error)
 	CompleteEffect(context.Context, api.WorkflowEffectStatus, api.ReleaseWorkflowEffectRecord) error
-	// LoadLatestEffect prefers an unresolved scope fence to a terminal receipt.
-	LoadLatestEffect(context.Context, string, api.WorkflowID, api.WorkflowExternalEffectKind, string) (api.ReleaseWorkflowEffectRecord, error)
+	// LoadLatestEffect prefers an unresolved scope fence, then the newest receipt.
+	// An exact successful fingerprint wins a tie between terminal receipts.
+	LoadLatestEffect(
+		context.Context,
+		string,
+		api.WorkflowID,
+		api.WorkflowExternalEffectKind,
+		string,
+		api.WorkflowFingerprint,
+	) (api.ReleaseWorkflowEffectRecord, error)
 	MarkOperationEffectsUnknown(context.Context, string, api.WorkflowID, api.WorkflowOperationID, time.Time) error
 	RecoverLegacyEffects(context.Context, string, api.WorkflowID, time.Time) ([]api.ReleaseWorkflowEffectRecord, error)
 	ListLegacyRecoveryWorkflowIDs(context.Context, string) ([]api.WorkflowID, error)
