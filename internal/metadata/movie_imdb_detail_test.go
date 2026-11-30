@@ -23,6 +23,7 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 		tmdbOrigin    string
 		manual        bool
 		uncategorized bool
+		tentative     bool
 		storedEpisode bool
 		wantIMDb      int
 		wantTMDB      int
@@ -33,6 +34,27 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			wantIMDb: 9876,
 		},
 		{name: "episode", kind: "tvEpisode"},
+		{
+			name:       "corroborated episode is not offered",
+			kind:       "tvEpisode",
+			tentative:  true,
+			tmdbOrigin: "title",
+			wantTMDB:   7890,
+		},
+		{
+			name:       "corroborated movie is accepted",
+			kind:       "movie",
+			tentative:  true,
+			tmdbOrigin: "title",
+			wantIMDb:   9876,
+			wantTMDB:   7890,
+		},
+		{
+			name:       "unverified corroborated suggestion stays advisory",
+			tentative:  true,
+			tmdbOrigin: "title",
+			wantTMDB:   7890,
+		},
 		{
 			name:          "episode before movie default",
 			kind:          "tvEpisode",
@@ -133,6 +155,16 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 					},
 				}
 			}
+			if tc.tentative {
+				client.searchResult = imdb.SearchResult{
+					Tentative: true,
+					Candidates: []imdb.Candidate{{
+						IMDbID:     9876,
+						Title:      "Example Movie",
+						Confidence: 0.70,
+					}},
+				}
+			}
 			tmdbClient := &stubTMDB{}
 			switch tc.tmdbOrigin {
 			case "title":
@@ -208,7 +240,7 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			if tc.wantIMDb == 0 && got != nil || tc.wantIMDb != 0 && (got == nil || got.IMDBID != tc.wantIMDb) {
 				t.Errorf("IMDb metadata = %#v for wanted ID %d", got, tc.wantIMDb)
 			}
-			var alternateOffered bool
+			var originalOffered, alternateOffered bool
 			for _, candidate := range result.ExternalIdentityCandidates {
 				if candidate.Provider != api.IdentityProviderIMDB {
 					continue
@@ -216,7 +248,11 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 				if tc.kind == "tvEpisode" && !tc.manual && candidate.ID == 9876 {
 					t.Error("rejected episode remains available as an IMDb candidate")
 				}
+				originalOffered = originalOffered || candidate.ID == 9876
 				alternateOffered = alternateOffered || candidate.ID == 555001
+			}
+			if tc.tentative && tc.kind == "" && !originalOffered {
+				t.Error("unverified IMDb suggestion should remain advisory")
 			}
 			if tc.alternate > 0 && alternateOffered != (tc.alternateKind != "tvEpisode") {
 				t.Errorf("alternate offered = %v for IMDb detail type %q", alternateOffered, tc.alternateKind)

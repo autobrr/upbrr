@@ -1933,7 +1933,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			if normalizeCategory(string(category)) == "" {
 				category = api.CanonicalCategoryMovie
 			}
-			if err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == confirmed && verifiedIMDbCategory(info.Type, category) {
+			sameTitle := err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == confirmed
+			if sameTitle && verifiedIMDbCategory(info.Type, category) {
 				ids.Category = category
 				ids.IMDBID = confirmed
 				ids.Provenance.IMDB = api.IdentityProvenanceProvider
@@ -1956,6 +1957,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				if err := reconcileSiblingLinks(); err != nil {
 					return preparationstate.State{}, err
 				}
+			} else if sameTitle && category == api.CanonicalCategoryMovie && strings.EqualFold(strings.TrimSpace(info.Type), "tvEpisode") {
+				excludeMovieIMDbCandidate(confirmed)
 			}
 		}
 		if ids.IMDBID == 0 {
