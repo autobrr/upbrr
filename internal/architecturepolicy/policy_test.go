@@ -336,13 +336,19 @@ func TestCheckRepositoryAcceptsUnit3DCallbackInOwnedFile(t *testing.T) {
 		t,
 		root,
 		"internal/trackers/impl/unit3d/sites/example/profile.go",
-		"package example\nvar site = SiteProfile{ResolveTypeID: resolveTypeID}\n",
+		"package example\nvar site = SiteProfile{ResolveTypeID: resolveTypeID, KeepDescriptionHDR: keepHDR}\n",
 	)
 	writePolicyFixture(
 		t,
 		root,
 		"internal/trackers/impl/unit3d/sites/example/taxonomy.go",
 		"package example\nfunc resolveTypeID() string { return \"1\" }\n",
+	)
+	writePolicyFixture(
+		t,
+		root,
+		"internal/trackers/impl/unit3d/sites/example/description.go",
+		"package example\nfunc keepHDR() bool { return true }\n",
 	)
 	violations, err := CheckRepository(root)
 	if err != nil {
@@ -359,13 +365,15 @@ func TestCheckRepositoryRejectsUnit3DCallbackOutsideOwnedFile(t *testing.T) {
 		t,
 		root,
 		"internal/trackers/impl/unit3d/sites/example/profile.go",
-		"package example\nfunc resolveTypeID() string { return \"1\" }\nvar site = SiteProfile{ResolveTypeID: resolveTypeID}\n",
+		"package example\nfunc resolveTypeID() string { return \"1\" }\nfunc keepHDR() bool { return true }\n"+
+			"var site = SiteProfile{ResolveTypeID: resolveTypeID, KeepDescriptionHDR: keepHDR}\n",
 	)
 	violations, err := CheckRepository(root)
 	if err != nil {
 		t.Fatalf("check repository: %v", err)
 	}
 	assertViolationContains(t, violations, "site-local taxonomy.go")
+	assertViolationContains(t, violations, "Unit3D KeepDescriptionHDR callback must be declared in site-local description.go")
 }
 
 func TestCheckRepositoryUnit3DCategoryCatalogBelongsInTaxonomy(t *testing.T) {

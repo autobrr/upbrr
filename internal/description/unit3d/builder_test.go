@@ -43,13 +43,23 @@ func TestComposeDescriptionKeepsSignatureWhenMatchingIntroductionIsHidden(t *tes
 
 func TestComposeDescriptionDeduplicatesAnalysisAgainstOtherSections(t *testing.T) {
 	const audio = "[spoiler=Audio Plots][code]Peak: -1 dB[/code][/spoiler]"
+	const audioWithPlot = "[spoiler=Audio Plots][img]https://images.example/plot.png[/img][code]Peak: -1 dB[/code][/spoiler]"
 	const hdr = "[spoiler=HDR plots]HDR statistics[/spoiler]"
-	for _, plots := range []string{audio, audio + "\n\n" + hdr} {
-		meta := api.DescriptionSubject{DescriptionTemplate: plots}
-		got, err := ComposeDescription(t.Context(), meta, config.Config{}, api.NopLogger{}, "Notes\n\n"+plots, nil, nil)
-		if err != nil || strings.Count(got, audio) != 1 || strings.Count(got, hdr) != strings.Count(plots, hdr) {
-			t.Fatalf("description must include one copy of the supplied analysis: %q, err=%v", got, err)
-		}
+	for _, tc := range []struct{ name, audio, label string }{
+		{"exact match", audio, ""},
+		{"explicit native heading", audio, "Audio Plots"},
+		{"image resizing", audioWithPlot, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Description: config.DescriptionSettingsConfig{AudioPlotsLabel: tc.label}}
+			for _, plots := range []string{tc.audio, tc.audio + "\n\n" + hdr} {
+				meta := api.DescriptionSubject{DescriptionTemplate: plots}
+				got, err := ComposeDescription(t.Context(), meta, cfg, api.NopLogger{}, "Notes\n\n"+plots, nil, nil)
+				if err != nil || strings.Count(got, "Peak: -1 dB") != 1 || strings.Count(got, hdr) != strings.Count(plots, hdr) {
+					t.Fatalf("description must include one copy of the supplied analysis: %q, err=%v", got, err)
+				}
+			}
+		})
 	}
 }
 

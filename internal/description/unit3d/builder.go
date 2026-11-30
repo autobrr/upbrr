@@ -193,6 +193,8 @@ func ComposeDescription(
 			thumbnailSize = 350
 		}
 		imgTag := fmt.Sprintf("[img=%d]", thumbnailSize)
+		// Match existing text against both the source and the rendered plots.
+		sourceSections := slices.Clone(analysisSections)
 		for i := range analysisSections {
 			text := description.RelabelGeneratedAnalysis(analysisSections[i].Text, appConfig.Description.AudioPlotsLabel, appConfig.Description.HDRPlotsLabel)
 			analysisSections[i].Text = strings.ReplaceAll(text, "[img]", imgTag)
@@ -200,15 +202,21 @@ func ComposeDescription(
 		if len(analysisSections) == 2 {
 			// Existing text can contain the exact pair that was previously one section.
 			first, second := analysisSections[0], analysisSections[1]
+			sourceKey := strings.ToLower(sourceSections[0].Text + "\n\n" + sourceSections[1].Text)
 			key := strings.ToLower(first.Text + "\n\n" + second.Text)
-			if _, duplicate := seenParts[key]; duplicate {
+			_, sourceDuplicate := seenParts[sourceKey]
+			if _, duplicate := seenParts[key]; duplicate || sourceDuplicate {
 				analysisSections = nil
 			} else if !description.SectionHidden(first.ID, appConfig.Description.ItemOptions) &&
 				!description.SectionHidden(second.ID, appConfig.Description.ItemOptions) {
 				seenParts[key] = ""
 			}
 		}
-		for _, section := range analysisSections {
+		for i, section := range analysisSections {
+			sourceKey := strings.ToLower(sourceSections[i].Text)
+			if previous, duplicate := seenParts[sourceKey]; duplicate && !description.IsAnalysisSection(previous) {
+				continue
+			}
 			appendUniquePart(section.Text, section.ID)
 		}
 	}
