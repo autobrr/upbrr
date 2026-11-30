@@ -47,6 +47,8 @@ Stored proxy URLs and credentials are encrypted in configuration transport and a
 | **Cross-seed category** / **Cross-seed tags** | Overrides category or tag for torrents marked as cross-seeds. |
 | **Use tracker name when tags are empty**      | Uses the tracker name only when no configured tag applies.    |
 
+upbrr requests seed mode on qBittorrent 5.3.0 and newer and uses the older skip-check option on earlier versions. It checks each client's Web API version, including through a qui proxy. If that version is unavailable or unrecognized, upbrr uses the older option and the client may verify the data before seeding.
+
 ## Link staging and path mapping
 
 **File linking method** can stage source files as `hardlink`, `reflink`, or `symlink` before injection. Leave it as **None** for direct source-path injection.

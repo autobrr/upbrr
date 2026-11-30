@@ -29,6 +29,7 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 
 	qbittorrent "github.com/autobrr/go-qbittorrent"
+	"golang.org/x/mod/semver"
 )
 
 // Service coordinates torrent-client injection and search operations.
@@ -45,6 +46,7 @@ type Service struct {
 const (
 	qbitInjectHTTPTimeout       = 30 * time.Second
 	qbitInjectHTTPRetryAttempts = 1
+	qbitVersionProbeTimeout     = 3 * time.Second
 	qbitLoginResponseMaxBytes   = 4 << 10
 )
 
@@ -528,6 +530,17 @@ func (s *Service) injectQbit(
 	autoManagement := !staging.Linked && qbitAutomaticManagementEnabled(meta, client.AutomaticManagementPaths)
 	addOptions := options.Prepare()
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
+	if options.SkipHashCheck {
+		probeCtx, stopProbe := context.WithTimeout(qbitCtx, qbitVersionProbeTimeout)
+		version, versionErr := qbit.GetWebAPIVersionCtx(probeCtx)
+		stopProbe()
+		if versionErr == nil && semver.Compare("v"+strings.TrimSpace(version), "v2.16.0") >= 0 {
+			delete(addOptions, "skip_checking")
+			addOptions["seedMode"] = "true"
+		}
+		// Keep the legacy form if the version cannot be determined. Do not
+		// try a second add with a different field after a client response.
+	}
 	logger.Debugf(
 		"clients: qbit add options ready client=%s auto_tmm=%t skip_hash_check=%t elapsed=%s",
 		name,

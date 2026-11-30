@@ -217,7 +217,7 @@ func TestWorkflowClientInjectionRequiresEnabledDestination(t *testing.T) {
 					t.Fatalf("live dispatch: submission=%s injection=%s injected=%t", live.SubmissionStatus, live.ClientInjectionStatus, live.ClientInjected)
 				}
 				execution := &workflowUploadExecution{
-					clients:    clients,
+					clients: clients,
 					crossSeeds: []api.UploadedTorrent{{
 						Tracker:     "ALPHA",
 						TorrentPath: torrent.Path,
@@ -375,6 +375,8 @@ func TestWorkflowQbitInjectionVerifiesRequiredTrackers(t *testing.T) {
 					switch r.URL.Path {
 					case "/api/v2/auth/login":
 						_, _ = w.Write([]byte("Ok."))
+					case "/api/v2/app/webapiVersion":
+						_, _ = w.Write([]byte("2.16.0"))
 					case "/api/v2/torrents/add":
 						adds.Add(1)
 						w.Header().Set("Content-Type", "text/plain")
