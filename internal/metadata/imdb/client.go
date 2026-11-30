@@ -468,8 +468,9 @@ func (r SearchResult) WithoutCandidates(excluded map[int]bool) SearchResult {
 	if len(excluded) == 0 {
 		return r
 	}
+	priorCount := len(r.Candidates)
 	r.Candidates = slices.DeleteFunc(slices.Clone(r.Candidates), func(candidate Candidate) bool { return excluded[candidate.IMDbID] })
-	if excluded[r.IMDbID] {
+	if excluded[r.IMDbID] || r.IMDbID == 0 && len(r.Candidates) < priorCount {
 		r.IMDbID, r.AutoSelected = 0, false
 		if confidentIMDbCandidate(r.Candidates) {
 			r.IMDbID, r.AutoSelected = r.Candidates[0].IMDbID, true

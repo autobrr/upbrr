@@ -1870,7 +1870,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	}
 	const tentativeIMDbWarning = "The IMDb match remains tentative. Confirm the intended IMDb title before continuing if an ID is required."
 	tentativeIMDbRequiresTVDB := false
-	if tentativeIMDb && ids.IMDBID == 0 {
+	if tentativeIMDb && ids.IMDBID == 0 && len(candidates.IMDB) > 0 {
 		sceneInput := meta
 		sceneInput.Identity = ids
 		sceneInput.ArrIMDBID = 0 // A lookup keyed on IMDb cannot independently confirm IMDb.
@@ -2149,10 +2149,11 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		appendProviderRefreshWarning(&meta, "TVmaze", tvmazeErr)
 		appendProviderRefreshWarning(&meta, "AniList", anilistErr)
 	}
-	// Keep unresolved searches free to discover TV before applying the final default.
+	// Keep unresolved searches free to discover TV, but validate the final movie identity before returning it.
 	if normalizeCategory(string(ids.Category)) == "" {
 		ids.Category = api.CanonicalCategoryMovie
 	}
+	rejectMovieIMDbEpisode()
 	ids = ids.WithProviderRetention(meta.ExternalIDOverrides)
 	if tmdb := metadata.TMDB; tmdb != nil && tmdb.RetrievedAKA != "" &&
 		(ids.MALID <= 0 || tmdb.MALID != ids.MALID || ids.Overrides.MAL == api.OverrideStateClear) {

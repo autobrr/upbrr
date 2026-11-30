@@ -120,7 +120,7 @@ Use manual disc-menu image import when automatic capture is not available.
 
 Updates that change external-ID interpretation rebuild older automatic identity data when the input is prepared again. Explicit ID selections and cleared providers remain authoritative; compatible cached descriptions and images are retained.
 
-For movies, automatic IMDb matching ignores results whose IMDb details identify them as TV episodes. If there is no confident replacement, IMDb remains unset. Prepare the input again to replace an older automatic match, or select the correct IMDb ID manually.
+For movies, automatic IMDb matching ignores results whose IMDb details identify them as TV episodes. If there is no confident replacement, IMDb remains unset. Prepare the input again to replace an older automatic match, or select the correct IMDb ID manually. When upgrading from the preceding identity version, a previously kept ID remains selected if **Keep** is still enabled.
 
 Supply the correct provider ID, or clear the provider when you want to continue without it. For example, `--tmdb=` or `--tmdb=0` clears TMDB in the CLI. See [clearing a metadata provider](../cli/index.md#clear-a-metadata-provider) for all supported flags and examples.
 

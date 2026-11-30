@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/autobrr/upbrr/internal/externalidentity"
 	"github.com/autobrr/upbrr/internal/metadata/imdb"
 	"github.com/autobrr/upbrr/internal/metadata/tmdb"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
@@ -15,13 +16,15 @@ import (
 
 func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		kind       string
-		alternate  float64
-		tmdbOrigin string
-		manual     bool
-		wantIMDb   int
-		wantTMDB   int
+		name          string
+		kind          string
+		alternate     float64
+		tmdbOrigin    string
+		manual        bool
+		uncategorized bool
+		storedEpisode bool
+		wantIMDb      int
+		wantTMDB      int
 	}{
 		{
 			name:     "matching movie",
@@ -29,6 +32,24 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			wantIMDb: 9876,
 		},
 		{name: "episode", kind: "tvEpisode"},
+		{
+			name:          "episode before movie default",
+			kind:          "tvEpisode",
+			uncategorized: true,
+		},
+		{
+			name:          "movie before movie default",
+			kind:          "movie",
+			uncategorized: true,
+			wantIMDb:      9876,
+		},
+		{
+			name:          "known episode no longer makes the movie tentative",
+			kind:          "tvEpisode",
+			storedEpisode: true,
+			alternate:     0.90,
+			wantIMDb:      555001,
+		},
 		{
 			name:      "confident alternate",
 			kind:      "tvEpisode",
@@ -116,6 +137,29 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 					Year:     2026,
 				},
 			}
+			if tc.uncategorized {
+				input.MediaInfoCategory, input.Release.Category = "", ""
+			}
+			if tc.storedEpisode {
+				client.searchResult.IMDbID = 0
+				client.searchResult.Tentative = true
+				client.searchResult.Candidates[0].Confidence = 0.95
+				input.StoredDataFresh = true
+				input.SourceFingerprint = "one"
+				input.Identity = api.ExternalIdentity{
+					SourcePath: input.SourcePath,
+					IMDBID:     9876,
+					Category:   api.CanonicalCategoryMovie,
+					Resolution: api.IdentityResolutionKey{
+						SourceFingerprint: input.SourceFingerprint,
+						ContractVersion:   externalidentity.ContractVersion,
+					},
+				}
+				input.ProviderMetadata = api.SourceScopedMetadata{
+					SourcePath: input.SourcePath,
+					IMDB:       &api.IMDBMetadata{IMDBID: 9876, Type: "tvEpisode"},
+				}
+			}
 			if tc.manual {
 				input.ExternalIDOverrides.IMDBID = new(9876)
 			}
@@ -125,6 +169,9 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			}
 			if client.infoCalls == 0 || !tc.manual && client.searchCalls == 0 {
 				t.Fatalf("expected detail verification and automatic search when applicable; got %d detail and %d search calls", client.infoCalls, client.searchCalls)
+			}
+			if result.Identity.Category != api.CanonicalCategoryMovie {
+				t.Errorf("category = %s, want movie", result.Identity.Category)
 			}
 			if result.Identity.IMDBID != tc.wantIMDb || result.Identity.TMDBID != tc.wantTMDB {
 				t.Errorf("IMDb/TMDB identity = %d/%d, want %d/%d", result.Identity.IMDBID, result.Identity.TMDBID, tc.wantIMDb, tc.wantTMDB)
