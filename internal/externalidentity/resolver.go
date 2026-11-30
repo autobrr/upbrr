@@ -24,15 +24,16 @@ import (
 
 // ContractVersion changes whenever identity resolution semantics become
 // incompatible with a previously resolved identity.
-const ContractVersion = "external-identity-v22-weak-imdb-provider-agreement"
+const ContractVersion = "external-identity-v23-movie-imdb-episode-rejection"
 
-// CompatibleStoredIdentity preserves manual pins and clears while discarding
-// automatic IDs and dependencies produced before the current identity contract.
-func CompatibleStoredIdentity(stored api.ExternalIdentity) api.ExternalIdentity {
+// CompatibleStoredIdentity preserves manual pins and clears across upgrades.
+// Still-enabled Keep choices survive the v22-to-current upgrade; older
+// incompatible retained facts are rebuilt.
+func CompatibleStoredIdentity(stored api.ExternalIdentity, overrides api.ExternalIDOverrides) api.ExternalIdentity {
 	if stored.Resolution.ContractVersion == ContractVersion {
 		return stored
 	}
-	return filterStoredIdentity(stored, false, api.ExternalIDOverrides{})
+	return filterStoredIdentity(stored, false, overrides)
 }
 
 // StoredIdentityForSource admits same-source automatic matches and path-scoped
@@ -42,7 +43,6 @@ func StoredIdentityForSource(stored api.ExternalIdentity, path, fingerprint stri
 	if !sourceEvidenceMatches(stored.SourcePath, path) {
 		return api.ExternalIdentity{}
 	}
-	stored = CompatibleStoredIdentity(stored)
 	return filterStoredIdentity(stored, stored.Resolution.SourceFingerprint == fingerprint, overrides)
 }
 
@@ -91,6 +91,9 @@ func migrateStoredProviderNaming(metadata api.SourceScopedMetadata) api.SourceSc
 }
 
 func filterStoredIdentity(stored api.ExternalIdentity, sameSource bool, overrides api.ExternalIDOverrides) api.ExternalIdentity {
+	currentContract := stored.Resolution.ContractVersion == ContractVersion
+	sameSource = sameSource && currentContract
+	keepCompatible := stored.Resolution.ContractVersion == "external-identity-v22-weak-imdb-provider-agreement"
 	providers := []struct {
 		id         *int
 		provenance *api.IdentityProvenance
@@ -108,7 +111,8 @@ func filterStoredIdentity(stored api.ExternalIdentity, sameSource bool, override
 		if providerIdentityLocked(provider.override, *provider.provenance) || sameSource && *provider.provenance != api.IdentityProvenanceRetained {
 			continue
 		}
-		if provider.keep != nil && *provider.keep && *provider.id > 0 {
+		if provider.keep != nil && *provider.keep && *provider.id > 0 &&
+			(currentContract || keepCompatible && *provider.provenance == api.IdentityProvenanceRetained) {
 			*provider.provenance = api.IdentityProvenanceRetained
 			continue
 		}

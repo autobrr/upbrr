@@ -463,6 +463,23 @@ func (c *Client) Search(ctx context.Context, input SearchInput) (SearchResult, e
 	return SearchResult{Candidates: candidates, Tentative: true}, nil
 }
 
+// WithoutCandidates excludes disproven IDs without relaxing the confidence gate.
+func (r SearchResult) WithoutCandidates(excluded map[int]bool) SearchResult {
+	if len(excluded) == 0 {
+		return r
+	}
+	priorCount := len(r.Candidates)
+	r.Candidates = slices.DeleteFunc(slices.Clone(r.Candidates), func(candidate Candidate) bool { return excluded[candidate.IMDbID] })
+	if excluded[r.IMDbID] || r.IMDbID == 0 && len(r.Candidates) < priorCount {
+		r.IMDbID, r.AutoSelected = 0, false
+		if confidentIMDbCandidate(r.Candidates) {
+			r.IMDbID, r.AutoSelected = r.Candidates[0].IMDbID, true
+		}
+		r.Tentative = r.IMDbID == 0 && len(r.Candidates) > 0
+	}
+	return r
+}
+
 func confidentIMDbCandidate(candidates []Candidate) bool {
 	if len(candidates) == 0 || candidates[0].IMDbID == 0 || candidates[0].Confidence < 0.85 {
 		return false

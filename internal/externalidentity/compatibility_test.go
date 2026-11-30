@@ -177,3 +177,45 @@ func TestResolveTurningKeepOffAfterSourceReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestObsoleteIdentityRetainsOnlyStillEnabledKeepChoice(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "Example.Movie.2026-GRP.mkv")
+	stored := api.ExternalIdentity{
+		SourcePath: source,
+		IMDBID:     9876,
+		Category:   api.CanonicalCategoryMovie,
+		Resolution: api.IdentityResolutionKey{
+			ContractVersion:   "external-identity-v22-weak-imdb-provider-agreement",
+			SourceFingerprint: "one",
+		},
+	}
+	for _, tc := range []struct {
+		name       string
+		provenance api.IdentityProvenance
+		keep       bool
+		want       int
+	}{
+		{
+			name:       "still kept",
+			provenance: api.IdentityProvenanceRetained,
+			keep:       true,
+			want:       9876,
+		},
+		{name: "keep disabled", provenance: api.IdentityProvenanceRetained},
+		{
+			name:       "obsolete automatic match",
+			provenance: api.IdentityProvenanceProvider,
+			keep:       true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored.Provenance.IMDB = tc.provenance
+			got := StoredIdentityForSource(stored, source, "one", api.ExternalIDOverrides{KeepIMDB: new(tc.keep)})
+			if got.IMDBID != tc.want || tc.want != 0 &&
+				(got.Provenance.IMDB != api.IdentityProvenanceRetained || got.Category != api.CanonicalCategoryMovie) {
+				t.Fatalf("IMDb %d (%s), category %s, want IMDb %d with kept choice and category intact when nonzero",
+					got.IMDBID, got.Provenance.IMDB, got.Category, tc.want)
+			}
+		})
+	}
+}

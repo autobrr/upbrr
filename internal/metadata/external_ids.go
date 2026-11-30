@@ -249,6 +249,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		}
 	}
 	candidates := externalIdentityCandidateEvidence{}
+	var lastIMDbSearch imdb.SearchResult
 	tentativeIMDb := false
 	previousCategory := normalizeCategory(string(ids.Category))
 	categoryPref := resolveCategoryPreference(meta)
@@ -420,6 +421,31 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			meta.AuthoritativeTVmaze = true
 		}
 	}
+	// Rejected detail IDs must not return through a sibling provider or stored identity.
+	rejectedMovieIMDbIDs := make(map[int]bool)
+	excludeMovieIMDbCandidate := func(id int) {
+		rejectedMovieIMDbIDs[id] = true
+		lastIMDbSearch = lastIMDbSearch.WithoutCandidates(rejectedMovieIMDbIDs)
+		candidates.IMDB = slices.DeleteFunc(candidates.IMDB, func(candidate api.ExternalIdentityCandidate) bool {
+			return candidate.ID == id
+		})
+	}
+	rejectMovieIMDbEpisode := func() bool {
+		if ids.Category != api.CanonicalCategoryMovie || ids.IMDBID == 0 || overrideIMDB || clearedIMDB ||
+			metadata.IMDB == nil || metadata.IMDB.IMDBID != ids.IMDBID ||
+			!strings.EqualFold(strings.TrimSpace(metadata.IMDB.Type), "tvEpisode") {
+			return false
+		}
+		excludeMovieIMDbCandidate(ids.IMDBID)
+		markIMDbWithdrawal()
+		clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
+		ids.Dependencies.IMDB = api.IdentityDependency{}
+		invalidateCandidateDependencies(false)
+		invalidateMismatchedProviderMetadata(&metadata, ids)
+		appendIdentityCorrectionWarning(&meta, "The automatic IMDb match is a TV episode and was ignored for this movie.")
+		return true
+	}
+	rejectMovieIMDbEpisode()
 	replayedTVDBLinks := make(map[int]api.TVDBRemoteLinks)
 	hasAcceptedTMDBLinks := false
 	hasAcceptedTVmazeLinks := false
@@ -636,7 +662,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				continue
 			}
 			if !tentativeIMDb && effectiveOverrides.IMDBID == nil && ids.IMDBID == 0 && provider.links.IMDBID > 0 &&
-				provider.links.IMDBID != rejectedTVDBIMDbID &&
+				!rejectedMovieIMDbIDs[provider.links.IMDBID] && provider.links.IMDBID != rejectedTVDBIMDbID &&
 				provider.links.IMDBID != unverifiedTVDBIMDbID {
 				applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, provider.links.IMDBID, provider.dependency)
 			}
@@ -739,6 +765,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			logger.Warnf("metadata: imdb search failed (year=%d): %v", stageYear, err)
 			return imdb.SearchResult{}
 		}
+		result = result.WithoutCandidates(rejectedMovieIMDbIDs)
+		lastIMDbSearch = result
 		if result.IMDbID != 0 {
 			applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, result.IMDbID, "imdb_search")
 			ids.Dependencies.IMDB = api.IdentityDependency{ID: ids.IMDBID}
@@ -756,6 +784,15 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			}
 		}
 		return result
+	}
+	retryMovieIMDbCandidate := func() {
+		if ids.Category != api.CanonicalCategoryMovie || ids.IMDBID != 0 || imdbSearchCategory != ids.Category ||
+			len(rejectedMovieIMDbIDs) == 0 || effectiveOverrides.IMDBID != nil || hasExplicitProviderAnchor {
+			return
+		}
+		if applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, lastIMDbSearch.IMDbID, "imdb_search") {
+			ids.Dependencies.IMDB = api.IdentityDependency{ID: ids.IMDBID}
+		}
 	}
 	retryIMDbCategorySearch := func() {
 		if imdbClient == nil || ids.IMDBID != 0 || len(candidates.IMDB) > 0 ||
@@ -1591,7 +1628,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 					}
 				}
 				if !tentativeIMDb && tmdbLinksAgree && !overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && tmdbResult.IMDbID != 0 &&
-					tmdbResult.IMDbID != rejectedTVDBIMDbID &&
+					!rejectedMovieIMDbIDs[tmdbResult.IMDbID] && tmdbResult.IMDbID != rejectedTVDBIMDbID &&
 					tmdbResult.IMDbID != unverifiedTVDBIMDbID {
 					applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, tmdbResult.IMDbID,
 						api.IdentityDependency{TMDBID: ids.TMDBID})
@@ -1632,6 +1669,12 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			)
 			metadata.IMDB = nil
 			clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
+		}
+
+		if rejectMovieIMDbEpisode() && acceptedTMDBID != ids.TMDBID {
+			// A TMDB result inferred through the rejected ID is not an independent link.
+			acceptedTMDBLinks = providerExternalLinks{}
+			hasAcceptedTMDBLinks = false
 		}
 
 		if fetchedTVDBID != 0 && allowSiblingInference {
@@ -1714,7 +1757,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				applyLinkedProviderID(&ids.TVmazeID, &ids.Provenance.TVmaze, &ids.Dependencies.TVmaze, tvmazeResult.SelectedID, tvmazeResult.LookupDependency)
 			}
 			if !tentativeIMDb && tvmazeLinksAgree && !overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && tvmazeResult.IMDBID != 0 &&
-				tvmazeResult.IMDBID != rejectedTVDBIMDbID &&
+				!rejectedMovieIMDbIDs[tvmazeResult.IMDBID] && tvmazeResult.IMDBID != rejectedTVDBIMDbID &&
 				tvmazeResult.IMDBID != unverifiedTVDBIMDbID {
 				applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, tvmazeResult.IMDBID,
 					api.IdentityDependency{TVmazeID: ids.TVmazeID})
@@ -1753,7 +1796,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		if !tentativeIMDb && tmdbLinksAgree && hasAcceptedTMDBLinks && ids.TMDBID > 0 && acceptedTMDBID == ids.TMDBID &&
 			!selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks) &&
 			!overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && acceptedTMDBLinks.IMDBID > 0 &&
-			acceptedTMDBLinks.IMDBID != rejectedTVDBIMDbID && acceptedTMDBLinks.IMDBID != unverifiedTVDBIMDbID {
+			!rejectedMovieIMDbIDs[acceptedTMDBLinks.IMDBID] && acceptedTMDBLinks.IMDBID != rejectedTVDBIMDbID &&
+			acceptedTMDBLinks.IMDBID != unverifiedTVDBIMDbID {
 			applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, acceptedTMDBLinks.IMDBID,
 				api.IdentityDependency{TMDBID: ids.TMDBID})
 		}
@@ -1792,6 +1836,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			logger.Debugf("metadata: imdb episode id adjusted to parent series id=%d", parentID)
 		}
 	}
+	retryMovieIMDbCandidate()
 	resolveTMDBFromProviderIDs()
 	retryIMDbCategorySearch()
 	if shouldRunFetchPass() || tvdbClient != nil && shouldUseTVDBForCategory(meta, ids) && !hasExplicitProviderAnchor &&
@@ -1807,6 +1852,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			if err := applyReconciledTVDBLinks(); err != nil {
 				return err
 			}
+			retryMovieIMDbCandidate()
 			resolveTMDBFromProviderIDs()
 			after := [4]int{ids.TMDBID, ids.IMDBID, ids.TVDBID, ids.TVmazeID}
 			if lastFetchIDs == after || !shouldRunFetchPass() {
@@ -1826,7 +1872,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	}
 	const tentativeIMDbWarning = "The IMDb match remains tentative. Confirm the intended IMDb title before continuing if an ID is required."
 	tentativeIMDbRequiresTVDB := false
-	if tentativeIMDb && ids.IMDBID == 0 {
+	if tentativeIMDb && ids.IMDBID == 0 && len(candidates.IMDB) > 0 {
 		sceneInput := meta
 		sceneInput.Identity = ids
 		sceneInput.ArrIMDBID = 0 // A lookup keyed on IMDb cannot independently confirm IMDb.
@@ -1887,7 +1933,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			if normalizeCategory(string(category)) == "" {
 				category = api.CanonicalCategoryMovie
 			}
-			if err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == confirmed && verifiedIMDbCategory(info.Type, category) {
+			sameTitle := err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == confirmed
+			if sameTitle && verifiedIMDbCategory(info.Type, category) {
 				ids.Category = category
 				ids.IMDBID = confirmed
 				ids.Provenance.IMDB = api.IdentityProvenanceProvider
@@ -1910,6 +1957,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				if err := reconcileSiblingLinks(); err != nil {
 					return preparationstate.State{}, err
 				}
+			} else if sameTitle && category == api.CanonicalCategoryMovie && strings.EqualFold(strings.TrimSpace(info.Type), "tvEpisode") {
+				excludeMovieIMDbCandidate(confirmed)
 			}
 		}
 		if ids.IMDBID == 0 {
@@ -2118,9 +2167,27 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		appendProviderRefreshWarning(&meta, "TVmaze", tvmazeErr)
 		appendProviderRefreshWarning(&meta, "AniList", anilistErr)
 	}
-	// Keep unresolved searches free to discover TV before applying the final default.
+	// Keep unresolved searches free to discover TV, but validate the final movie identity before returning it.
 	if normalizeCategory(string(ids.Category)) == "" {
 		ids.Category = api.CanonicalCategoryMovie
+	}
+	if rejectMovieIMDbEpisode() && imdbClient != nil && lastIMDbSearch.IMDbID > 0 && !hasExplicitProviderAnchor {
+		// An uncategorized search did not filter by movie type. Verify the replacement before publishing it.
+		id := lastIMDbSearch.IMDbID
+		info, err := imdbClient.GetInfo(ctx, formatIMDbID(id), "", false)
+		if ctx.Err() != nil {
+			return preparationstate.State{}, fmt.Errorf("metadata: IMDb replacement canceled: %w", ctx.Err())
+		}
+		if err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == id {
+			switch {
+			case verifiedIMDbCategory(info.Type, ids.Category):
+				applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, id, "imdb_search")
+				ids.Dependencies.IMDB = api.IdentityDependency{ID: id}
+				metadata.IMDB = mapIMDBMetadata(info)
+			case strings.EqualFold(strings.TrimSpace(info.Type), "tvEpisode"):
+				excludeMovieIMDbCandidate(id)
+			}
+		}
 	}
 	ids = ids.WithProviderRetention(meta.ExternalIDOverrides)
 	if tmdb := metadata.TMDB; tmdb != nil && tmdb.RetrievedAKA != "" &&
