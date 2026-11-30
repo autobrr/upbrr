@@ -142,7 +142,20 @@ func TestDryRunPreparationDecisionContinuesClientInjection(t *testing.T) {
 				t.Fatal("pending preparation dispatched a client action")
 			}
 			for attempt := range 2 {
+				callsBefore := len(client.injections)
 				resolved, err := execution.ResolveAction(ctx, "ALPHA", action.Kind, true)
+				if err == nil {
+					if len(client.injections) != callsBefore {
+						t.Fatal("resolution dispatched before its decision could commit")
+					}
+					continuation, ok := execution.(releaseworkflow.ResolvedDryRunClientInjection)
+					if !ok {
+						t.Fatal("retained plan cannot continue a committed client injection")
+					}
+					if effect, pending := continuation.DryRunInjectionEffect("ALPHA"); pending {
+						resolved, err = continuation.CompleteDryRunInjection(ctx, "ALPHA", effect)
+					}
+				}
 				if err != nil || resolved.ClientInjectionStatus != wantStatus || resolved.ClientFailureCode != wantCode || len(client.injections) != wantCalls {
 					t.Fatalf("resolution %d: status=%s code=%s calls=%d err=%v", attempt, resolved.ClientInjectionStatus, resolved.ClientFailureCode, len(client.injections), err)
 				}

@@ -820,6 +820,18 @@ func loadReleaseWorkflowEventByKey(
 	return event, nil
 }
 
+// LoadLatestReleaseWorkflowEffect reads an owner-scoped receipt without fencing
+// or admitting an external attempt. Callers must verify the effect fingerprint.
+func (r *SQLiteRepository) LoadLatestReleaseWorkflowEffect(
+	ctx context.Context,
+	ownerID string,
+	workflowID api.WorkflowID,
+	kind api.WorkflowExternalEffectKind,
+	scopeID string,
+) (api.ReleaseWorkflowEffectRecord, error) {
+	return loadLatestReleaseWorkflowEffect(ctx, r.db, ownerID, workflowID, string(kind), scopeID)
+}
+
 type workflowEffectScanner interface {
 	Scan(...any) error
 }

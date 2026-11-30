@@ -87,6 +87,11 @@ type workflowUploadExecution struct {
 	projections           map[api.TrackerID]api.TrackerReleaseProjection
 	inputFingerprint      api.WorkflowFingerprint
 	trackers              []api.UploadPlanTracker
+	resolvedInjection     struct {
+		tracker api.TrackerID
+		path    string
+		effect  api.WorkflowExternalEffect
+	}
 }
 
 func newWorkflowUploadPlanBuilder(
@@ -1046,7 +1051,7 @@ func injectWorkflowDryRunClient(
 		)
 		return api.StageStatusFailed, "Client injection failed because no prepared tracker torrent is available.", api.OperationFailureMissingExactTorrent, nil
 	}
-	effectFingerprint, err := workflowClientInjectionFingerprint(clients, subject, trackerID, torrentPath, false)
+	effectFingerprint, err := workflowClientInjectionFingerprint(clients, subject, trackerID, torrentPath, "")
 	if err != nil {
 		if errors.Is(err, api.ErrNoClientInjectionDestination) {
 			emitWorkflowClientInjectionProgress(
@@ -1199,7 +1204,7 @@ func workflowClientInjectionFingerprint(
 	subject api.ClientSubject,
 	trackerID api.TrackerID,
 	torrentPath string,
-	crossSeed bool,
+	expectedTorrent api.WorkflowFingerprint,
 ) (api.WorkflowFingerprint, error) {
 	destination, err := clients.InjectionDestinationFingerprint(subject, api.TorrentResult{Path: torrentPath, Tracker: string(trackerID)})
 	if err != nil {
@@ -1210,6 +1215,10 @@ func workflowClientInjectionFingerprint(
 		return "", fmt.Errorf("workflow client injection read exact torrent: %w", err)
 	}
 	sum := sha256.Sum256(payload)
+	torrent := hex.EncodeToString(sum[:])
+	if expectedTorrent != "" && api.WorkflowFingerprint(torrent) != expectedTorrent {
+		return "", errors.New("workflow client injection torrent no longer matches the prepared artifact")
+	}
 	fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
 		Tracker         api.TrackerID
 		Torrent         string
@@ -1218,8 +1227,8 @@ func workflowClientInjectionFingerprint(
 		VerifyInjection bool
 	}{
 		Tracker:         trackerID,
-		Torrent:         hex.EncodeToString(sum[:]),
-		CrossSeed:       crossSeed,
+		Torrent:         torrent,
+		CrossSeed:       false,
 		Destination:     destination,
 		VerifyInjection: true,
 	})
@@ -1353,12 +1362,84 @@ func (e *workflowUploadExecution) ResolveAction(
 			updated.Status = api.StageStatusReady
 		}
 	}
-	if err := e.prepareClientInjection(ctx, &updated, projection, preparation.TorrentPath, index, len(e.trackers)); err != nil {
-		return api.UploadPlanTracker{}, err
+	e.resolvedInjection.tracker = ""
+	projectDeferredWorkflowClientInjection(&updated, e.noSeed)
+	if e.injectPreparedTorrent && !e.noSeed {
+		switch {
+		case slices.ContainsFunc(updated.RequiredActions, func(action api.RequiredAction) bool {
+			return action.Kind == api.RequiredActionResolveTrackerPreparation
+		}):
+			updated.ClientInjectionStatus = api.StageStatusPending
+			updated.ClientInjectionMessage = "Client injection is waiting for the preparation decision."
+		case updated.Status == api.StageStatusReady:
+			if e.clients == nil {
+				return api.UploadPlanTracker{}, errors.New("workflow dry-run client service is missing")
+			}
+			fingerprint, err := workflowClientInjectionFingerprint(e.clients, e.clientSubject, trackerID, preparation.TorrentPath, updated.TorrentFingerprint)
+			switch {
+			case errors.Is(err, api.ErrNoClientInjectionDestination):
+				updated.ClientInjectionMessage = "Client injection skipped because no enabled client destination is selected."
+			case err != nil:
+				return api.UploadPlanTracker{}, err
+			default:
+				e.resolvedInjection.tracker = trackerID
+				e.resolvedInjection.path = preparation.TorrentPath
+				e.resolvedInjection.effect = api.WorkflowExternalEffect{
+					Kind:                api.WorkflowExternalEffectClientInjection,
+					ScopeID:             "dry-run:" + string(trackerID),
+					SemanticFingerprint: fingerprint,
+				}
+				updated.ClientInjectionStatus = api.StageStatusPending
+				updated.ClientInjectionMessage = "Client injection is pending publication of the preparation decision."
+			}
+		}
 	}
 	updated.SemanticFingerprint, err = workflowUploadTrackerSemanticFingerprint(projection, updated)
 	if err != nil {
 		return api.UploadPlanTracker{}, fmt.Errorf("workflow upload action fingerprint %s: %w", trackerID, err)
+	}
+	e.trackers[index] = updated
+	return updated, nil
+}
+
+// DryRunInjectionEffect returns the exact client authority captured for the resolved decision.
+func (e *workflowUploadExecution) DryRunInjectionEffect(trackerID api.TrackerID) (api.WorkflowExternalEffect, bool) {
+	if trackerID == "" || e.resolvedInjection.tracker != trackerID {
+		return api.WorkflowExternalEffect{}, false
+	}
+	return e.resolvedInjection.effect, true
+}
+
+// CompleteDryRunInjection dispatches only the captured torrent and destination.
+// The retained plan must still match the effect the workflow committed.
+func (e *workflowUploadExecution) CompleteDryRunInjection(
+	ctx context.Context,
+	trackerID api.TrackerID,
+	expected api.WorkflowExternalEffect,
+) (api.UploadPlanTracker, error) {
+	effect, ok := e.DryRunInjectionEffect(trackerID)
+	if !ok || effect != expected {
+		return api.UploadPlanTracker{}, errors.New("workflow dry-run injection authority is stale")
+	}
+	index := slices.IndexFunc(e.trackers, func(tracker api.UploadPlanTracker) bool {
+		return tracker.TrackerID == trackerID
+	})
+	projection, ok := e.projections[trackerID]
+	if index < 0 || !ok {
+		return api.UploadPlanTracker{}, errors.New("workflow dry-run injection tracker is unavailable")
+	}
+	torrentPath := e.resolvedInjection.path
+	current, err := workflowClientInjectionFingerprint(e.clients, e.clientSubject, trackerID, torrentPath, e.trackers[index].TorrentFingerprint)
+	if err != nil || current != expected.SemanticFingerprint {
+		return api.UploadPlanTracker{}, errors.New("workflow dry-run torrent or client destination changed")
+	}
+	updated := e.trackers[index]
+	if err := e.prepareClientInjection(ctx, &updated, projection, torrentPath, index, len(e.trackers)); err != nil {
+		return api.UploadPlanTracker{}, err
+	}
+	updated.SemanticFingerprint, err = workflowUploadTrackerSemanticFingerprint(projection, updated)
+	if err != nil {
+		return api.UploadPlanTracker{}, err
 	}
 	e.trackers[index] = updated
 	return updated, nil

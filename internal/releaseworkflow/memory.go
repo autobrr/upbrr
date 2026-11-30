@@ -727,18 +727,7 @@ func (r *MemoryRepository) BeginEffect(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var latest api.ReleaseWorkflowEffectRecord
-	found := false
-	for _, prior := range r.effects {
-		if prior.OwnerID != record.OwnerID || prior.WorkflowID != record.WorkflowID || prior.Kind != record.Kind ||
-			prior.ScopeID != record.ScopeID {
-			continue
-		}
-		if !found || prior.StartedAt.After(latest.StartedAt) {
-			latest = prior
-			found = true
-		}
-	}
+	latest, found := r.latestEffect(record.OwnerID, record.WorkflowID, record.Kind, record.ScopeID)
 	if found {
 		switch latest.Status {
 		case api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown:
@@ -754,6 +743,42 @@ func (r *MemoryRepository) BeginEffect(
 	record.Status = api.WorkflowEffectStatusStarted
 	r.effects[memoryEffectKey(record.OwnerID, record.WorkflowID, record.EffectID)] = record
 	return record, false, nil
+}
+
+// LoadLatestEffect reads a receipt without changing external-effect authority.
+func (r *MemoryRepository) LoadLatestEffect(
+	ctx context.Context,
+	ownerID string,
+	workflowID api.WorkflowID,
+	kind api.WorkflowExternalEffectKind,
+	scopeID string,
+) (api.ReleaseWorkflowEffectRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return api.ReleaseWorkflowEffectRecord{}, fmt.Errorf("load workflow effect: %w", err)
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	record, found := r.latestEffect(ownerID, workflowID, string(kind), scopeID)
+	if !found {
+		return api.ReleaseWorkflowEffectRecord{}, ErrWorkflowNotFound
+	}
+	return record, nil
+}
+
+func (r *MemoryRepository) latestEffect(ownerID string, workflowID api.WorkflowID, kind, scopeID string) (api.ReleaseWorkflowEffectRecord, bool) {
+	var latest api.ReleaseWorkflowEffectRecord
+	found := false
+	for _, prior := range r.effects {
+		if prior.OwnerID != ownerID || prior.WorkflowID != workflowID || prior.Kind != kind ||
+			prior.ScopeID != scopeID {
+			continue
+		}
+		if !found || prior.StartedAt.After(latest.StartedAt) || (prior.StartedAt.Equal(latest.StartedAt) && prior.EffectID > latest.EffectID) {
+			latest = prior
+			found = true
+		}
+	}
+	return latest, found
 }
 
 // CompleteEffect retains one known terminal in-memory receipt. Unknown legacy

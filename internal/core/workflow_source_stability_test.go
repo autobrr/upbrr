@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/preparedrelease"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
+	"github.com/autobrr/upbrr/internal/torrentclient"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -134,44 +136,78 @@ func TestRetainedUploadRejectsSourceMutationBeforeFinalFence(t *testing.T) {
 	}
 }
 
-func TestResolvedDryRunRejectsSourceMutationBeforeClientInjection(t *testing.T) {
+func TestResolvedDryRunRequiresExactClientInjectionAuthority(t *testing.T) {
 	t.Parallel()
-	for _, changed := range []bool{false, true} {
-		t.Run(map[bool]string{false: "stable", true: "same-size mutation"}[changed], func(t *testing.T) {
+	for _, changed := range []string{"unchanged", "source", "torrent", "destination"} {
+		t.Run(changed, func(t *testing.T) {
+			t.Parallel()
 			source, verified := sourceStabilityFixture(t)
 			torrentPath := filepath.Join(t.TempDir(), "prepared.torrent")
 			if err := os.WriteFile(torrentPath, []byte("prepared torrent"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			client := &dryRunClientService{}
+			watch, alternate := t.TempDir(), t.TempDir()
+			cfg := config.Config{TorrentClients: map[string]config.TorrentClientConfig{
+				"original": {Type: "watch", WatchFolder: watch},
+				"changed":  {Type: "watch", WatchFolder: alternate},
+			}}
+			cfg.ClientSetup.DefaultClient = "original"
 			execution := &workflowUploadExecution{
 				sourceManifest: &verified.Manifest,
 				plan: &workflowRetainedUploadPlanFake{preparations: []trackers.RetainedTrackerPreparation{{
 					Tracker: "ALPHA", TorrentPath: torrentPath,
 				}}},
-				clients:               client,
+				clients:               torrentclient.NewService(cfg, nil),
 				injectPreparedTorrent: true,
 				inputFingerprint:      api.WorkflowFingerprint(verified.Identity.Digest),
 				projections:           map[api.TrackerID]api.TrackerReleaseProjection{"ALPHA": {TrackerID: "ALPHA"}},
 				trackers:              []api.UploadPlanTracker{{TrackerID: "ALPHA"}},
 			}
-			if changed {
-				mutateVerifiedSource(t, source)
-			}
 			reporter := &sourceStabilityReporter{}
 			ctx := api.WithWorkflowExternalEffectReporter(t.Context(), reporter)
-			result, err := execution.ResolveAction(ctx, "ALPHA", api.RequiredActionResolveTrackerPreparation, true)
+			_, err := execution.ResolveAction(ctx, "ALPHA", api.RequiredActionResolveTrackerPreparation, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if changed {
-				if reporter.begins != 0 || len(client.injections) != 0 || result.ClientInjectionStatus != api.StageStatusFailed || result.Eligible ||
-					result.Status != api.StageStatusFailed || result.ClientFailureCode != api.OperationFailureStaleGeneration ||
-					len(result.Failures) != 1 || result.Failures[0].Failure.Recovery != api.OperationRecoveryReprepare {
-					t.Fatalf("changed source resolution: status=%s code=%s calls=%d begins=%d", result.ClientInjectionStatus, result.ClientFailureCode, len(client.injections), reporter.begins)
+			effect, pending := execution.DryRunInjectionEffect("ALPHA")
+			if !pending {
+				t.Fatal("expected resolved preparation to retain an injection")
+			}
+			switch changed {
+			case "source":
+				mutateVerifiedSource(t, source)
+			case "torrent":
+				if err := os.WriteFile(torrentPath, []byte("changed torrent"), 0o600); err != nil {
+					t.Fatal(err)
 				}
-			} else if reporter.begins != 1 || len(client.injections) != 1 || result.ClientInjectionStatus != api.StageStatusCompleted {
-				t.Fatalf("stable source resolution: status=%s calls=%d begins=%d", result.ClientInjectionStatus, len(client.injections), reporter.begins)
+			case "destination":
+				execution.clientSubject.ClientOverrides.Client = new("changed")
+			}
+			result, err := execution.CompleteDryRunInjection(ctx, "ALPHA", effect)
+			copied, readErr := os.ReadFile(filepath.Join(watch, filepath.Base(torrentPath)))
+			if _, err := os.Stat(filepath.Join(alternate, filepath.Base(torrentPath))); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("changed destination received a file: %v", err)
+			}
+			if changed == "unchanged" {
+				if err != nil || reporter.begins != 1 || readErr != nil || string(copied) != "prepared torrent" ||
+					result.ClientInjectionStatus != api.StageStatusCompleted {
+					t.Fatalf("exact authority did not deliver: status=%s begins=%d error=%v copy=%q / %v", result.ClientInjectionStatus, reporter.begins, err, copied, readErr)
+				}
+				return
+			}
+			if reporter.begins != 0 || !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("changed %s reached the client: begins=%d copy=%q / %v", changed, reporter.begins, copied, readErr)
+			}
+			if changed != "source" {
+				if err == nil {
+					t.Fatalf("changed %s did not request a fresh exact plan", changed)
+				}
+				return
+			}
+			if err != nil || result.ClientInjectionStatus != api.StageStatusFailed || result.Eligible ||
+				result.Status != api.StageStatusFailed || result.ClientFailureCode != api.OperationFailureStaleGeneration ||
+				len(result.Failures) != 1 || result.Failures[0].Failure.Recovery != api.OperationRecoveryReprepare {
+				t.Fatalf("changed source resolution: status=%s code=%s error=%v", result.ClientInjectionStatus, result.ClientFailureCode, err)
 			}
 		})
 	}
