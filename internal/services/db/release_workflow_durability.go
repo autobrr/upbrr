@@ -838,9 +838,9 @@ type workflowEffectScanner interface {
 	Scan(...any) error
 }
 
-// Select an unresolved receipt ahead of any terminal receipt so admission and
-// reconciliation agree on the same fence. Prefer a tied matching success. Drop the trailing Z from RFC3339Nano
-// timestamps so a shorter fractional-second prefix sorts before its extensions.
+// Unresolved receipts always fence the scope. Exact dry-run injection success
+// takes precedence over newer terminal receipts; other effects only break ties.
+// Drop the trailing Z from RFC3339Nano so shorter fractions sort first.
 func loadLatestReleaseWorkflowEffect(
 	ctx context.Context,
 	queryer workflowStateQueryer,
@@ -850,16 +850,17 @@ func loadLatestReleaseWorkflowEffect(
 	scopeID string,
 	fingerprint api.WorkflowFingerprint,
 ) (api.ReleaseWorkflowEffectRecord, error) {
+	preferExact := kind == string(api.WorkflowExternalEffectClientInjection) && strings.HasPrefix(scopeID, "dry-run:") && fingerprint != ""
 	return scanReleaseWorkflowEffect(queryer.QueryRowContext(ctx, `
 		SELECT owner_id, workflow_id, operation_id, effect_id, kind, scope_id,
 			semantic_fingerprint, status, started_at, updated_at, completed_at
 		FROM release_workflow_effects
 		WHERE owner_id = ? AND workflow_id = ? AND kind = ? AND scope_id = ?
-		ORDER BY (status IN (?, ?)) DESC, rtrim(started_at, 'Z') DESC,
-			(? <> '' AND status = ? AND semantic_fingerprint = ?) DESC, effect_id DESC
+		ORDER BY (status IN (?, ?)) DESC, (? AND status = ? AND semantic_fingerprint = ?) DESC,
+			rtrim(started_at, 'Z') DESC, (? <> '' AND status = ? AND semantic_fingerprint = ?) DESC, effect_id DESC
 		LIMIT 1
 	`, ownerID, workflowID, kind, scopeID, api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown,
-		fingerprint, api.WorkflowEffectStatusSucceeded, fingerprint))
+		preferExact, api.WorkflowEffectStatusSucceeded, fingerprint, fingerprint, api.WorkflowEffectStatusSucceeded, fingerprint))
 }
 
 func scanReleaseWorkflowEffect(scanner workflowEffectScanner) (api.ReleaseWorkflowEffectRecord, error) {

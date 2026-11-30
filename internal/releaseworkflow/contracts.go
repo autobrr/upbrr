@@ -619,8 +619,9 @@ type DurabilityRepository interface {
 	// for reconciliation; an error never admits another external attempt.
 	BeginEffect(context.Context, api.ReleaseWorkflowEffectRecord) (api.ReleaseWorkflowEffectRecord, bool, error)
 	CompleteEffect(context.Context, api.WorkflowEffectStatus, api.ReleaseWorkflowEffectRecord) error
-	// LoadLatestEffect prefers an unresolved scope fence, then the newest receipt.
-	// An exact successful fingerprint wins a tie between terminal receipts.
+	// LoadLatestEffect prefers an unresolved scope fence, then an exact dry-run client
+	// injection success, then the newest terminal receipt. Other effects only
+	// use exact success to break terminal timestamp ties.
 	LoadLatestEffect(
 		context.Context,
 		string,

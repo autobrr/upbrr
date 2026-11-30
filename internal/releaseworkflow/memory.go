@@ -745,7 +745,7 @@ func (r *MemoryRepository) BeginEffect(
 	return record, false, nil
 }
 
-// LoadLatestEffect reads the blocking receipt, or the latest terminal receipt, without changing authority.
+// LoadLatestEffect uses the same receipt precedence as admission, without changing authority.
 func (r *MemoryRepository) LoadLatestEffect(
 	ctx context.Context,
 	ownerID string,
@@ -774,12 +774,13 @@ func (r *MemoryRepository) latestEffect(
 ) (api.ReleaseWorkflowEffectRecord, bool) {
 	var latest api.ReleaseWorkflowEffectRecord
 	found := false
+	preferExact := kind == string(api.WorkflowExternalEffectClientInjection) && strings.HasPrefix(scopeID, "dry-run:")
 	for _, prior := range r.effects {
 		if prior.OwnerID != ownerID || prior.WorkflowID != workflowID || prior.Kind != kind ||
 			prior.ScopeID != scopeID {
 			continue
 		}
-		if !found || workflowEffectTakesPrecedence(prior, latest, fingerprint) {
+		if !found || workflowEffectTakesPrecedence(prior, latest, fingerprint, preferExact) {
 			latest = prior
 			found = true
 		}
@@ -790,24 +791,24 @@ func (r *MemoryRepository) latestEffect(
 	return latest, found
 }
 
-// An unresolved receipt fences its scope even when its timestamp or opaque ID
-// sorts before an older terminal receipt. A tied matching success precedes
-// other terminal receipts, matching the persistent store ordering.
-func workflowEffectTakesPrecedence(candidate, other api.ReleaseWorkflowEffectRecord, fingerprint api.WorkflowFingerprint) bool {
+// Unresolved receipts always fence the scope. For dry-run injection, an exact
+// success also outranks newer terminal receipts; other effects only break ties.
+func workflowEffectTakesPrecedence(candidate, other api.ReleaseWorkflowEffectRecord, fingerprint api.WorkflowFingerprint, preferExact bool) bool {
 	candidateUnresolved := candidate.Status == api.WorkflowEffectStatusStarted || candidate.Status == api.WorkflowEffectStatusUnknown
 	otherUnresolved := other.Status == api.WorkflowEffectStatusStarted || other.Status == api.WorkflowEffectStatusUnknown
 	if candidateUnresolved != otherUnresolved {
 		return candidateUnresolved
 	}
-	if !candidate.StartedAt.Equal(other.StartedAt) {
-		return candidate.StartedAt.After(other.StartedAt)
-	}
-	if fingerprint != "" {
+	sameTime := candidate.StartedAt.Equal(other.StartedAt)
+	if fingerprint != "" && (preferExact || sameTime) {
 		candidateMatches := candidate.Status == api.WorkflowEffectStatusSucceeded && candidate.SemanticFingerprint == fingerprint
 		otherMatches := other.Status == api.WorkflowEffectStatusSucceeded && other.SemanticFingerprint == fingerprint
 		if candidateMatches != otherMatches {
 			return candidateMatches
 		}
+	}
+	if !sameTime {
+		return candidate.StartedAt.After(other.StartedAt)
 	}
 	return candidate.EffectID > other.EffectID
 }

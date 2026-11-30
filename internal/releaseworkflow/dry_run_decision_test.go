@@ -433,7 +433,7 @@ func testSQLiteDryRunDecision(t *testing.T, boundary string) {
 }
 
 // Equal timestamps cannot let a known failure hide unresolved client authority.
-func TestDryRunEffectAdmissionKeepsTiedUnresolvedReceipt(t *testing.T) {
+func TestDryRunReceiptSelectionPreservesFenceAndExactSuccess(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"memory", "SQLite"} {
 		t.Run(name, func(t *testing.T) {
@@ -533,13 +533,27 @@ func TestDryRunEffectAdmissionKeepsTiedUnresolvedReceipt(t *testing.T) {
 				t.Fatalf("admission lost the tied matching success: %#v, reused=%t, %v", got, reused, err)
 			}
 			different.SemanticFingerprint = testFingerprint(t, "different identity")
+			different.StartedAt = now.Add(time.Second)
+			different.UpdatedAt = different.StartedAt
 			if _, reused, err := repo.BeginEffect(ctx, different); err != nil || reused {
 				t.Fatalf("unrelated success prevented fresh admission: reused=%t, %v", reused, err)
 			}
 			request := failed
 			request.OperationID, request.EffectID = "fourth-operation", "effect-fourth"
 			if got, _, err := repo.BeginEffect(ctx, request); !errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) || got.EffectID != different.EffectID {
-				t.Fatalf("tied success hid unresolved different authority: %#v, %v", got, err)
+				t.Fatalf("exact success hid unresolved different authority: %#v, %v", got, err)
+			}
+			different.CompletedAt = new(different.UpdatedAt)
+			if err := repo.CompleteEffect(ctx, api.WorkflowEffectStatusFailed, different); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err = repo.LoadLatestEffect(ctx, request.OwnerID, request.WorkflowID,
+				api.WorkflowExternalEffectClientInjection, request.ScopeID, request.SemanticFingerprint)
+			if err != nil || loaded.EffectID != retry.EffectID || loaded.Status != api.WorkflowEffectStatusSucceeded {
+				t.Errorf("recovery lost matching success behind later unrelated failure: %#v, %v", loaded, err)
+			}
+			if got, reused, err := repo.BeginEffect(ctx, request); err != nil || !reused || got.EffectID != retry.EffectID {
+				t.Errorf("admission lost matching success behind later unrelated failure: %#v, reused=%t, %v", got, reused, err)
 			}
 		})
 	}
