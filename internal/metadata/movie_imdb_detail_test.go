@@ -19,6 +19,7 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 		name          string
 		kind          string
 		alternate     float64
+		alternateKind string
 		tmdbOrigin    string
 		manual        bool
 		uncategorized bool
@@ -36,6 +37,20 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			name:          "episode before movie default",
 			kind:          "tvEpisode",
 			uncategorized: true,
+		},
+		{
+			name:          "confident movie after the default rejects an episode",
+			kind:          "tvEpisode",
+			uncategorized: true,
+			alternate:     0.90,
+			wantIMDb:      555001,
+		},
+		{
+			name:          "default does not promote an unverified alternate",
+			kind:          "tvEpisode",
+			uncategorized: true,
+			alternate:     0.90,
+			alternateKind: "tvEpisode",
 		},
 		{
 			name:          "movie before movie default",
@@ -86,6 +101,9 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 					kind := tc.kind
 					if id == "tt0555001" {
 						kind = "movie"
+						if tc.alternateKind != "" {
+							kind = tc.alternateKind
+						}
 					}
 					return imdb.Info{
 						IMDbID: id,
@@ -169,6 +187,9 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			}
 			if client.infoCalls == 0 || !tc.manual && client.searchCalls == 0 {
 				t.Fatalf("expected detail verification and automatic search when applicable; got %d detail and %d search calls", client.infoCalls, client.searchCalls)
+			}
+			if tc.uncategorized && tc.alternate > 0 && client.infoCalls != 2 {
+				t.Errorf("IMDb detail lookups = %d, want one for the episode and one for the alternate", client.infoCalls)
 			}
 			if result.Identity.Category != api.CanonicalCategoryMovie {
 				t.Errorf("category = %s, want movie", result.Identity.Category)

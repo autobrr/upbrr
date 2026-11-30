@@ -2153,7 +2153,19 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	if normalizeCategory(string(ids.Category)) == "" {
 		ids.Category = api.CanonicalCategoryMovie
 	}
-	rejectMovieIMDbEpisode()
+	if rejectMovieIMDbEpisode() && imdbClient != nil && lastIMDbSearch.IMDbID > 0 && !hasExplicitProviderAnchor {
+		// An uncategorized search did not filter by movie type. Verify the replacement before publishing it.
+		id := lastIMDbSearch.IMDbID
+		info, err := imdbClient.GetInfo(ctx, formatIMDbID(id), "", false)
+		if ctx.Err() != nil {
+			return preparationstate.State{}, fmt.Errorf("metadata: IMDb replacement canceled: %w", ctx.Err())
+		}
+		if err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == id && verifiedIMDbCategory(info.Type, ids.Category) {
+			applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, id, "imdb_search")
+			ids.Dependencies.IMDB = api.IdentityDependency{ID: id}
+			metadata.IMDB = mapIMDBMetadata(info)
+		}
+	}
 	ids = ids.WithProviderRetention(meta.ExternalIDOverrides)
 	if tmdb := metadata.TMDB; tmdb != nil && tmdb.RetrievedAKA != "" &&
 		(ids.MALID <= 0 || tmdb.MALID != ids.MALID || ids.Overrides.MAL == api.OverrideStateClear) {
