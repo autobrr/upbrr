@@ -7,9 +7,40 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/autobrr/upbrr/internal/config"
 	descsvc "github.com/autobrr/upbrr/internal/description"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
+
+func TestPrepareDescriptionUsesPreparedEpisodeHeading(t *testing.T) {
+	t.Parallel()
+	request := trackers.PreparationInput{
+		Meta: api.UploadSubject{
+			Identity:        api.ExternalIdentity{Category: api.CanonicalCategoryTV},
+			SeasonInt:       1,
+			EpisodeInt:      3,
+			EpisodeTitle:    "Prepared episode",
+			EpisodeOverview: "Episode-specific synopsis.",
+			ProviderMetadata: api.SourceScopedMetadata{TMDB: &api.TMDBMetadata{
+				Localized: map[string]api.TMDBLocalizedData{"pt-BR": {EpisodeTitle: "Provider episode"}},
+			}},
+		},
+		Runtime: trackers.PreparationRuntime{Description: config.DescriptionSettingsConfig{
+			Labels: map[string]string{"asc.episode": "Custom episode heading"},
+		}},
+		Assets: &trackers.DescriptionAssets{},
+	}
+	result, err := prepareDescription(t.Context(), request)
+	if err != nil || !strings.Contains(result.Description, "[b]Custom episode heading:[/b] Prepared episode") {
+		t.Fatalf("ASC production description = %q, err=%v", result.Description, err)
+	}
+	request.Meta.EpisodeTitle = ""
+	result, err = prepareDescription(t.Context(), request)
+	if err != nil || strings.Contains(result.Description, "Custom episode heading") || strings.Contains(result.Description, "Provider episode") {
+		t.Fatalf("ASC restored an explicitly cleared episode title: %q, err=%v", result.Description, err)
+	}
+}
 
 func TestBuildTechnicalSheetHomepageURL(t *testing.T) {
 	t.Parallel()
@@ -100,7 +131,7 @@ func TestBuildTechnicalSheetHomepageURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := buildTechnicalSheet(api.UploadSubject{}, &richMediaResponse{Homepage: tc.homepage})
+			got := buildTechnicalSheet(api.UploadSubject{}, &richMediaResponse{Homepage: tc.homepage}, nil)
 			if got != tc.want {
 				t.Fatalf("expected %q, got %q", tc.want, got)
 			}
@@ -112,7 +143,7 @@ func TestBuildTechnicalSheetHomepageURLRejectsEncodedDelimiterThroughRender(t *t
 	t.Parallel()
 
 	homepage := "https://example.com/movie%5D%5B/url%5D%5Burl=https://evil.test%5D"
-	sheet := buildTechnicalSheet(api.UploadSubject{}, &richMediaResponse{Homepage: homepage})
+	sheet := buildTechnicalSheet(api.UploadSubject{}, &richMediaResponse{Homepage: homepage}, nil)
 	if sheet != "" {
 		t.Fatalf("expected encoded delimiter homepage to be omitted, got %q", sheet)
 	}

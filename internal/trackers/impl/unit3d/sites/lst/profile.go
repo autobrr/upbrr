@@ -31,6 +31,8 @@ func Profile() unit3d.Profile {
 		Site: unit3d.SiteProfile{
 			APIKeyGuidance:           apiKeyGuidance(),
 			FinalizeDescription:      finalizeImportedScreenshotDescription,
+			KeepDescriptionHDR:       keepDescriptionHDR,
+			HDRVisibilityNote:        "LST hybrid releases retain the required HDR analysis.",
 			ProjectionQuestionnaire:  languageQuestionnaire,
 			ApplyAdditionalPayload:   additionalPayload,
 			SubmissionRequirements:   submissionRequirements,

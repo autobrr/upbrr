@@ -4,6 +4,7 @@
 package unit3d
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -24,6 +25,51 @@ func TestNormalizeDescriptionPreservesLiteralAndComparisonWhitespace(t *testing.
 		if got := normalizeDescription(input); got != want {
 			t.Errorf("normalized description = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestComposeDescriptionKeepsSignatureWhenMatchingIntroductionIsHidden(t *testing.T) {
+	const shared = "[i]Shared note[/i]"
+	cfg := config.Config{Description: config.DescriptionSettingsConfig{
+		CustomDescriptionHeader: shared,
+		CustomSignature:         shared,
+		ItemOptions:             map[string]config.DescriptionItemOptions{"custom_header": {Hidden: true}},
+	}}
+	got, err := ComposeDescription(t.Context(), api.DescriptionSubject{}, cfg, api.NopLogger{}, "Release notes", nil, nil)
+	if err != nil || got != "Release notes\n\n"+shared {
+		t.Fatalf("hidden introduction with matching signature = %q, err=%v", got, err)
+	}
+}
+
+func TestComposeDescriptionDeduplicatesAnalysisAgainstOtherSections(t *testing.T) {
+	const audio = "[spoiler=Audio Plots][code]Peak: -1 dB[/code][/spoiler]"
+	const audioWithPlot = "[spoiler=Audio Plots][img]https://images.example/plot.png[/img][code]Peak: -1 dB[/code][/spoiler]"
+	const hdr = "[spoiler=HDR plots]HDR statistics[/spoiler]"
+	for _, tc := range []struct{ name, audio, label string }{
+		{"exact match", audio, ""},
+		{"explicit native heading", audio, "Audio Plots"},
+		{"image resizing", audioWithPlot, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Description: config.DescriptionSettingsConfig{AudioPlotsLabel: tc.label}}
+			for _, plots := range []string{tc.audio, tc.audio + "\n\n" + hdr} {
+				meta := api.DescriptionSubject{DescriptionTemplate: plots}
+				got, err := ComposeDescription(t.Context(), meta, cfg, api.NopLogger{}, "Notes\n\n"+plots, nil, nil)
+				if err != nil || strings.Count(got, "Peak: -1 dB") != 1 || strings.Count(got, hdr) != strings.Count(plots, hdr) {
+					t.Fatalf("description must include one copy of the supplied analysis: %q, err=%v", got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestComposeDescriptionKeepsDistinctAnalysisSectionsWithIdenticalText(t *testing.T) {
+	const body = "[img]https://images.example/plot.png[/img][/spoiler]"
+	cfg := config.Config{Description: config.DescriptionSettingsConfig{AudioPlotsLabel: "Analysis", HDRPlotsLabel: "Analysis"}}
+	source := "[spoiler=Audio Plots]" + body + "\n\n[spoiler=HDR plots]" + body
+	got, err := ComposeDescription(t.Context(), api.DescriptionSubject{}, cfg, api.NopLogger{}, source, nil, nil)
+	if err != nil || strings.Count(got, "[spoiler=Analysis]") != 2 {
+		t.Fatalf("description must include both analysis sections: %q, err=%v", got, err)
 	}
 }
 
@@ -77,6 +123,18 @@ func TestBuildScreenshotTagUsesHostedThumbnailAndFullSizeLink(t *testing.T) {
 				t.Fatalf("screenshot tag = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestBuildScreenshotSectionAcceptsLargeRowSize(t *testing.T) {
+	t.Parallel()
+	images := []api.ScreenshotImage{
+		{ImgURL: "https://images.example.invalid/one.png"},
+		{ImgURL: "https://images.example.invalid/two.png"},
+	}
+	want := "[center]\n[img=350]https://images.example.invalid/one.png[/img] [img=350]https://images.example.invalid/two.png[/img]\n[/center]"
+	if got := buildScreenshotSection(images, 350, math.MaxInt); got != want {
+		t.Fatalf("oversized row rendered as %q, want %q", got, want)
 	}
 }
 
@@ -189,7 +247,7 @@ func TestDVDVOBMediaInfoBlockIncludesEveryDiscOnce(t *testing.T) {
 		},
 		DVDVOBMediaInfoText: "VOB INFO ONE",
 	}
-	block := DVDVOBMediaInfoBlock(meta)
+	block := dvdVOBMediaInfoBlock(meta, "")
 	if strings.Count(block, "VOB INFO ONE") != 1 || strings.Count(block, "VOB INFO TWO") != 1 {
 		t.Fatalf("DVD VOB block = %q", block)
 	}

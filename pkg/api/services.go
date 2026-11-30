@@ -1911,6 +1911,10 @@ type DescriptionSubject struct {
 	DescriptionTemplate                  string
 	DescriptionGroups                    []DescriptionBuilderGroup
 	EpisodeOverview                      string
+	EpisodeTitle                         string           `json:",omitempty"`
+	TVPack                               bool             `json:",omitempty"`
+	HDRFacts                             HDRFacts         `json:",omitzero"`
+	ReleaseFeatures                      []ReleaseFeature `json:",omitempty"`
 	Options                              UploadOptions
 	Release                              ReleaseInfo
 	SelectedBDMVPlaylists                []PlaylistInfo
@@ -1961,6 +1965,10 @@ func NewDescriptionSubject(subject UploadSubject) DescriptionSubject {
 		DescriptionTemplate:         subject.DescriptionTemplate,
 		DescriptionGroups:           CloneDescriptionBuilderGroups(subject.DescriptionGroups),
 		EpisodeOverview:             subject.EpisodeOverview,
+		EpisodeTitle:                subject.EpisodeTitle,
+		TVPack:                      subject.TVPack,
+		HDRFacts:                    subject.HDRFacts,
+		ReleaseFeatures:             subject.ReleaseFeatures,
 		Options:                     subject.Options,
 		Release:                     subject.Release,
 		SelectedBDMVPlaylists:       append([]PlaylistInfo(nil), subject.SelectedBDMVPlaylists...),
@@ -2511,6 +2519,7 @@ type TMDBMetadata struct {
 	IMDbMismatch        bool
 	MismatchedIMDbID    int
 	Localized           map[string]TMDBLocalizedData
+	PTBRSeasons         []TMDBSeasonSummary `json:",omitempty"`
 
 	// SpokenLanguages is the normalized automatic title-level dialogue-language set.
 	// It does not identify release tracks or override explicit corrections.
@@ -2537,6 +2546,16 @@ type TMDBLocalizedData struct {
 	Genres          string
 	ContentRating   string
 	Poster          string
+}
+
+// TMDBSeasonSummary is the localized season information used in tracker descriptions.
+type TMDBSeasonSummary struct {
+	Name         string
+	Overview     string
+	AirDate      string
+	Poster       string
+	SeasonNumber int
+	EpisodeCount *int
 }
 
 // ExtractTrackerLocalizedPTBR returns pt-BR provider data from a tracker-owned

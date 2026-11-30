@@ -17,6 +17,10 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+func keepDescriptionHDR(meta api.UploadSubject) bool {
+	return hybridAssetsRequired(meta.ReleaseFeatures, meta.HDRFacts)
+}
+
 func exceptionDescriptionAppendix(note string) string {
 	note = strings.TrimSpace(note)
 	if note == "" {
@@ -40,8 +44,7 @@ func validateFinalDescription(meta api.UploadSubject, description, mediaInfo, bd
 		if !dvdIFOFormat.MatchString(mediaInfo) {
 			return errors.New("LST: the MediaInfo parser requires the main DVD IFO report")
 		}
-		block := descriptionunit3d.DVDVOBMediaInfoBlock(api.NewDescriptionSubject(meta))
-		if block == "" || !strings.Contains(description, block) {
+		if !descriptionunit3d.ContainsDVDVOBMediaInfoBlock(description, api.NewDescriptionSubject(meta)) {
 			return errors.New("LST: include the main DVD VOB MediaInfo inside its description spoiler")
 		}
 	}

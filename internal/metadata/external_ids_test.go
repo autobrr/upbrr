@@ -28,6 +28,7 @@ import (
 	"github.com/autobrr/upbrr/internal/preparedrelease"
 	"github.com/autobrr/upbrr/internal/services/db"
 	"github.com/autobrr/upbrr/internal/trackers"
+	"github.com/autobrr/upbrr/internal/trackers/impl/standalone/asc"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -7534,6 +7535,126 @@ func TestResolveExternalIDsSelectedDemandsShareLocalizedFetchWhenTMDBMetadataIsN
 	}
 }
 
+func TestSelectedASCCollectsTVSeasonSummaries(t *testing.T) {
+	registry := trackers.NewRegistry()
+	if err := registry.Register(asc.New()); err != nil {
+		t.Fatal(err)
+	}
+	demands, err := trackers.CollectMetadataRequirements(registry, []api.TrackerID{"ASC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source := filepath.Join(t.TempDir(), "series.mkv")
+	for _, test := range []struct {
+		name       string
+		category   api.CanonicalCategory
+		cached     []api.TMDBSeasonSummary
+		wantsFetch bool
+	}{
+		{
+			name:       "TV with no matched tracker evidence",
+			category:   api.CanonicalCategoryTV,
+			wantsFetch: true,
+		},
+		{
+			name:     "TV with retained summaries",
+			category: api.CanonicalCategoryTV,
+			cached:   []api.TMDBSeasonSummary{{SeasonNumber: 1, Name: "Retained season"}},
+		},
+		{name: "movie", category: api.CanonicalCategoryMovie},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := &stubTMDB{
+				metadataErr: errors.New("no new title metadata expected"),
+				localizedData: map[string]any{
+					"name":     "Localized series title",
+					"overview": "Localized series overview",
+					"seasons": []any{
+						map[string]any{
+							"season_number": float64(1),
+							"name":          "First season",
+							"episode_count": float64(8),
+						},
+					},
+				},
+			}
+			service := newTestService(t, &fakeRepo{},
+				WithTrackerRegistry(registry),
+				WithTMDBClient(client),
+				WithIMDBClient(&stubIMDB{}),
+				WithTVDBClient(&stubTVDB{}),
+				WithTVmazeClient(&stubTVmaze{}),
+			)
+			localized := api.TMDBLocalizedData{
+				Title:           "Retained title",
+				Overview:        "Retained overview",
+				EpisodeOverview: "Retained episode",
+			}
+			meta := preparationstate.State{
+				SourcePath:           source,
+				StoredDataFresh:      true,
+				MetadataRequirements: demands,
+				Release: api.ReleaseInfo{
+					Title:    "Example",
+					Year:     2026,
+					Category: string(test.category),
+				},
+				Identity: api.ExternalIdentity{
+					SourcePath: source,
+					TMDBID:     42,
+					Category:   test.category,
+				},
+				ProviderMetadata: api.SourceScopedMetadata{
+					SourcePath: source,
+					TMDB: &api.TMDBMetadata{
+						TMDBID:      42,
+						Category:    string(test.category),
+						Genres:      "Drama",
+						PTBRSeasons: test.cached,
+						Localized:   map[string]api.TMDBLocalizedData{"pt-BR": localized},
+					},
+				},
+			}
+			if test.category == api.CanonicalCategoryTV {
+				meta.SeasonInt, meta.EpisodeInt = 1, 2
+			}
+			if ready := PreparedRequirementsSatisfied(demands, api.PreparedRelease{
+				Identity:         meta.Identity,
+				ProviderMetadata: meta.ProviderMetadata,
+			}, api.ReleaseFactInstructions{}); ready == test.wantsFetch {
+				t.Fatalf("prepared demands satisfied=%t, want %t", ready, !test.wantsFetch)
+			}
+			resolved, err := service.resolveExternalIdentity(t.Context(), meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			retained := resolved.ProviderMetadata.TMDB
+			if retained == nil || retained.Localized["pt-BR"] != localized {
+				t.Fatal("season-only preparation must preserve existing localized title precedence")
+			}
+			if !test.wantsFetch {
+				if len(client.localizedInputs) != 0 || !reflect.DeepEqual(retained.PTBRSeasons, test.cached) {
+					t.Fatalf("unexpected localized request or changed seasons: inputs=%+v seasons=%+v", client.localizedInputs, retained.PTBRSeasons)
+				}
+				return
+			}
+			if len(client.localizedInputs) != 1 || client.localizedInputs[0].DataType != "main" ||
+				client.localizedInputs[0].Language != "pt-BR" || client.localizedInputs[0].TMDBID != 42 {
+				t.Fatalf("expected one localized request for the selected series: %+v", client.localizedInputs)
+			}
+			want := []api.TMDBSeasonSummary{{
+				SeasonNumber: 1,
+				Name:         "First season",
+				EpisodeCount: new(8),
+			}}
+			if !reflect.DeepEqual(retained.PTBRSeasons, want) {
+				t.Fatalf("retained season summaries = %#v, want %#v", retained.PTBRSeasons, want)
+			}
+		})
+	}
+}
+
 func TestResolveExternalIDsRefreshesRetainedTMDBForSelectedDemands(t *testing.T) {
 	tmdbClient := &stubTMDB{metadata: tmdb.MetadataResult{
 		Title:            "Refreshed Example",
@@ -7854,6 +7975,16 @@ func TestResolveExternalIDsPreservesExistingLocalizedPTBRWhenEpisodeFetchFails(t
 				"genres": []any{
 					map[string]any{"name": "Drama"},
 				},
+				"seasons": []any{
+					map[string]any{
+						"season_number": float64(1),
+						"name":          "Primeira temporada",
+						"overview":      "Resumo da temporada",
+						"air_date":      "2026-03-14",
+						"poster_path":   "/example.png",
+						"episode_count": float64(8),
+					},
+				},
 			},
 		},
 	}
@@ -7906,6 +8037,17 @@ func TestResolveExternalIDsPreservesExistingLocalizedPTBRWhenEpisodeFetchFails(t
 	}
 	if got.Overview != existing.Overview || got.EpisodeOverview != existing.EpisodeOverview {
 		t.Fatalf("expected failed scoped fetch to preserve existing localized text, got %#v", got)
+	}
+	wantSeasons := []api.TMDBSeasonSummary{{
+		SeasonNumber: 1,
+		Name:         "Primeira temporada",
+		Overview:     "Resumo da temporada",
+		AirDate:      "2026-03-14",
+		Poster:       "https://image.tmdb.org/t/p/original/example.png",
+		EpisodeCount: new(8),
+	}}
+	if got := result.ProviderMetadata.TMDB.PTBRSeasons; !reflect.DeepEqual(got, wantSeasons) {
+		t.Fatalf("season summaries = %#v, want %#v", got, wantSeasons)
 	}
 }
 

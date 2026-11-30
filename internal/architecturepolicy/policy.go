@@ -189,6 +189,7 @@ var unit3DCallbackFiles = map[string]string{
 	"AdjustSearchParams":       "dupe.go",
 	"AdjustTitleSearchParams":  "dupe.go",
 	"BuildDescription":         "description.go",
+	"KeepDescriptionHDR":       "description.go",
 	"BuildName":                "name.go",
 	"CategoryIDs":              "taxonomy.go",
 	"FinalizeDescription":      "description.go",

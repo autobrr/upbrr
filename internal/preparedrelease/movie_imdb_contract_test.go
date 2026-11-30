@@ -28,7 +28,7 @@ func TestSavedMovieIMDbEpisodeRequiresReprepare(t *testing.T) {
 			}
 			stale := old.Release
 			if tc.block {
-				stale.Compatibility.ContractVersion = "prepared-release-v93-weak-imdb-provider-agreement"
+				stale.Compatibility.ContractVersion = "prepared-release-v94-localized-season-summaries"
 			}
 			stale.Identity.Category = api.CanonicalCategoryMovie
 			stale.Identity.IMDBID = 9876
