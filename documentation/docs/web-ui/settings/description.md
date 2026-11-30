@@ -5,7 +5,7 @@ description: Configure shared description artwork, screenshot layout, headers, e
 
 # Description settings
 
-Open **Descriptions** next to **Logging** in the workspace navigation to edit defaults without opening an input. Pick a configured tracker and a sample release to see how that tracker formats your draft. Samples use built-in content and do not fetch artwork, upload images, or contact the selected tracker.
+Open **Settings → Description** to edit shared description defaults. Open **Descriptions** next to **Logging** in the workspace navigation to edit tracker layouts without opening an input. Pick a configured tracker and a sample release to see how that tracker formats your draft. Samples use built-in content and do not fetch artwork, upload images, or contact the selected tracker.
 
 Drag section names or use the move buttons to reorder supported sections for the selected tracker. Use the controls shown for each item to change its heading, visibility, spacing, or supported markup. **Reset order** restores the selected tracker’s built-in order and keeps your heading and other edits.
 
@@ -41,7 +41,7 @@ Screenshot processing evidence belongs to the image and its saved hosted URL, no
 
 Header and signature values are tracker markup, commonly BBCode. Preview them before submission; malformed or unsupported markup is not made portable automatically.
 
-Set the shared **Audio plots heading** and **HDR plots heading** under **Global analysis headings**. Trackers that show separate **Audio analysis** and **HDR analysis** rows let you set heading overrides and move either section independently. A blank tracker override uses the shared heading. Clearing the shared heading restores the tracker’s built-in presentation wherever there is no override. Some trackers use the shared headings and keep the analysis with the description text.
+In **Settings → Description**, set the shared **Audio plots heading** and **HDR plots heading** under **Global analysis headings**, then select **Save**. In **Descriptions**, trackers that show separate **Audio analysis** and **HDR analysis** rows let you set heading overrides and move either section independently. A blank tracker override uses the shared heading. Clearing the shared heading restores the tracker’s built-in presentation wherever there is no override. Some trackers use the shared headings and keep the analysis with the description text.
 
 Audio generated through HDR analysis stays in **Audio Plots**. Analysis images leave ordinary screenshot slots available, and the **Screenshot section heading** and **Tone-mapped screenshot notice** still belong to the ordinary screenshot block. Picture-check thumbnails are selected on **HDR Analysis** and use tone mapping for inspection.
 

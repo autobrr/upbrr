@@ -103,10 +103,25 @@ test("description defaults preview reflects draft order and survives an embedded
       await route.continue();
     });
     await page.goto(app.url);
-    await page
-      .getByRole("navigation", { name: "Workspace" })
-      .getByRole("button", { name: "Descriptions", exact: true })
-      .click();
+    const navigation = page.getByRole("navigation", { name: "Workspace" });
+    const openDescriptionSettings = async () => {
+      await navigation.getByRole("button", { name: "Settings", exact: true }).click();
+      await page
+        .getByRole("navigation", { name: "Settings sections" })
+        .getByRole("button", { name: "Description", exact: true })
+        .click();
+    };
+    const headings = page.getByRole("region", { name: "Global analysis headings" });
+    const audioHeading = headings.getByRole("textbox", { name: "Audio plots heading" });
+    const hdrHeading = headings.getByRole("textbox", { name: "HDR plots heading" });
+    await openDescriptionSettings();
+    await expect(audioHeading).toHaveValue("");
+    await expect(hdrHeading).toHaveValue("");
+    await audioHeading.fill("Audio tracks");
+    await hdrHeading.fill("HDR measurements");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Settings saved and applied.", { exact: true })).toBeVisible();
+    await navigation.getByRole("button", { name: "Descriptions", exact: true }).click();
     const reload = page.getByRole("button", { name: "Reload", exact: true });
     await expect(page.getByRole("alert")).toContainText(
       "Could not load description preview trackers.",
@@ -118,22 +133,19 @@ test("description defaults preview reflects draft order and survives an embedded
     await reload.click();
     await expect(sample.getByText("Sample release notes.", { exact: false })).toBeVisible();
     await tracker.selectOption("AITHER");
+    await expect(headings).toHaveCount(0);
     const layout = page.getByRole("region", { name: "Description layout" });
     await expect(layout.getByRole("listitem").nth(0)).toContainText("Audio analysis");
     await expect(layout.getByRole("listitem").nth(1)).toContainText("HDR analysis");
     await expect
       .poll(async () => {
         const text = await sample.innerText();
-        const audio = text.indexOf("Audio Plots");
-        const hdr = text.indexOf("HDR plots");
+        const audio = text.indexOf("Audio tracks");
+        const hdr = text.indexOf("HDR measurements");
         return audio >= 0 && audio < hdr && hdr < text.indexOf("Sample release notes");
       })
       .toBe(true);
     await layout.getByRole("button", { name: "Reset order", exact: true }).click();
-    const headings = page.getByRole("region", { name: "Global analysis headings" });
-    const label = headings.getByRole("textbox", { name: "Audio plots heading" });
-    await label.fill("Audio tracks");
-    await headings.getByRole("textbox", { name: "HDR plots heading" }).fill("HDR measurements");
     await expect(sample.getByText("Audio tracks", { exact: true })).toBeVisible();
     const override = page.getByRole("textbox", { name: "Audio analysis heading override" });
     await expect(override).toHaveAttribute("placeholder", "Audio tracks");
@@ -210,7 +222,6 @@ test("description defaults preview reflects draft order and survives an embedded
 
     await page.reload();
     await tracker.selectOption("AITHER");
-    await expect(label).toHaveValue("Audio tracks");
     await expect(override).toHaveValue("Audio evidence");
     await app.stop();
     app = await startApp(workspace, { seed: false });
@@ -218,7 +229,6 @@ test("description defaults preview reflects draft order and survives an embedded
     localOrigins.add(new URL(app.url).origin);
     await page.goto(new URL("description-defaults", app.url).toString());
     await tracker.selectOption("AITHER");
-    await expect(label).toHaveValue("Audio tracks");
     await expect(override).toHaveValue("Audio evidence");
     await expectHDRFirst();
     await expect
@@ -230,6 +240,9 @@ test("description defaults preview reflects draft order and survives an embedded
       .toBe(true);
     await override.clear();
     await expect(sample.getByText("Audio tracks", { exact: true })).toBeVisible();
+    await openDescriptionSettings();
+    await expect(audioHeading).toHaveValue("Audio tracks");
+    await expect(hdrHeading).toHaveValue("HDR measurements");
     expect(outgoing).toEqual([]);
   } finally {
     await app?.stop();

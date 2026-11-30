@@ -995,10 +995,15 @@ export default function SettingsPage(props: Props) {
                         return null;
                       }
                       const meta = sectionFieldMeta[section.jsonKey] || {};
+                      // The API omits unset analysis headings.
+                      const fields =
+                        section.jsonKey === "Description"
+                          ? { AudioPlotsLabel: "", HDRPlotsLabel: "", ...sectionData }
+                          : (sectionData as ConfigMap);
                       return (
                         <SettingsFieldGroups
                           section={section.jsonKey}
-                          fields={Object.entries(sectionData as ConfigMap)
+                          fields={Object.entries(fields)
                             .filter(([key]) => !meta[key]?.advanced || advancedOpen)
                             .map(([key, value]) => [
                               key,

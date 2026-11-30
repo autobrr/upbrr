@@ -190,23 +190,6 @@ export default function DescriptionDefaultsPage({ settings, renderField }: Props
         ) : null}
       </section>
 
-      {draft ? (
-        <section className={pageStyle.panel} aria-label="Global analysis headings">
-          <h2 className="text-lg font-semibold">Global analysis headings</h2>
-          <p className="helper">Trackers that support these headings use them by default.</p>
-          {Object.values(analysisHeadingFields).map((field) => (
-            <div key={field}>
-              {renderField(
-                field,
-                draft[field] ?? "",
-                ["Description", field],
-                settings.sectionFieldMeta.Description?.[field],
-              )}
-            </div>
-          ))}
-        </section>
-      ) : null}
-
       {catalog.isError ? (
         <p role="alert" className={pageStyle.error}>
           Could not load description preview trackers.
