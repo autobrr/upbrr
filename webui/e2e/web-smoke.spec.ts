@@ -72,6 +72,184 @@ test("embedded web boots with dev auth, navigates core pages, and reports invali
   }
 });
 
+test("description defaults preview reflects draft order and survives an embedded app restart", async ({
+  page,
+}) => {
+  const workspace = await createE2EWorkspace();
+  let app: AppServer | undefined;
+  const outgoing: string[] = [];
+  const localOrigins = new Set<string>();
+  const unavailable = new Set(["ListDescriptionDefaultsTrackers", "PreviewDescriptionDefaults"]);
+  try {
+    const cfg = await readFile(workspace.configPath, "utf8");
+    await writeFile(
+      workspace.configPath,
+      cfg +
+        "\ndescription_settings:\n  tracker_section_orders:\n    AITHER: [audio_analysis, template]\n",
+    );
+    app = await startApp(workspace);
+    localOrigins.add(new URL(app.url).origin);
+    await page.route("**/*", async (route) => {
+      if (!localOrigins.has(new URL(route.request().url()).origin)) {
+        outgoing.push(route.request().url());
+        await route.abort();
+        return;
+      }
+      const endpoint = new URL(route.request().url()).pathname.split("/").at(-1) ?? "";
+      if (unavailable.delete(endpoint)) {
+        await route.fulfill({ status: 503, json: { error: "Unavailable" } });
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(app.url);
+    const navigation = page.getByRole("navigation", { name: "Workspace" });
+    const openDescriptionSettings = async () => {
+      await navigation.getByRole("button", { name: "Settings", exact: true }).click();
+      await page
+        .getByRole("navigation", { name: "Settings sections" })
+        .getByRole("button", { name: "Description", exact: true })
+        .click();
+    };
+    const headings = page.getByRole("region", { name: "Global analysis headings" });
+    const audioHeading = headings.getByRole("textbox", { name: "Audio plots heading" });
+    const hdrHeading = headings.getByRole("textbox", { name: "HDR plots heading" });
+    await openDescriptionSettings();
+    await expect(audioHeading).toHaveValue("");
+    await expect(hdrHeading).toHaveValue("");
+    await audioHeading.fill("Audio tracks");
+    await hdrHeading.fill("HDR measurements");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Settings saved and applied.", { exact: true })).toBeVisible();
+    await navigation.getByRole("button", { name: "Descriptions", exact: true }).click();
+    const reload = page.getByRole("button", { name: "Reload", exact: true });
+    await expect(page.getByRole("alert")).toContainText(
+      "Could not load description preview trackers.",
+    );
+    await reload.click();
+    const tracker = page.getByRole("combobox", { name: "Preview tracker" });
+    const sample = page.getByRole("region", { name: "Mock description" });
+    await expect(sample.getByRole("alert")).toBeVisible();
+    await reload.click();
+    await expect(sample.getByText("Sample release notes.", { exact: false })).toBeVisible();
+    await tracker.selectOption("AITHER");
+    await expect(headings).toHaveCount(0);
+    const layout = page.getByRole("region", { name: "Description layout" });
+    await expect(layout.getByRole("listitem").nth(0)).toContainText("Audio analysis");
+    await expect(layout.getByRole("listitem").nth(1)).toContainText("HDR analysis");
+    await expect
+      .poll(async () => {
+        const text = await sample.innerText();
+        const audio = text.indexOf("Audio tracks");
+        const hdr = text.indexOf("HDR measurements");
+        return audio >= 0 && audio < hdr && hdr < text.indexOf("Sample release notes");
+      })
+      .toBe(true);
+    await layout.getByRole("button", { name: "Reset order", exact: true }).click();
+    await expect(sample.getByText("Audio tracks", { exact: true })).toBeVisible();
+    const override = page.getByRole("textbox", { name: "Audio analysis heading override" });
+    await expect(override).toHaveAttribute("placeholder", "Audio tracks");
+    await override.fill("Audio evidence");
+    const audio = sample.getByText("Audio evidence", { exact: true });
+    const hdr = sample.getByText("HDR measurements", { exact: true });
+    await expect(audio).toBeVisible();
+    await expect(hdr).toBeVisible();
+    const expectHDRFirst = async () => {
+      await expect
+        .poll(async () => {
+          const text = await sample.innerText();
+          const hdrPosition = text.indexOf("HDR measurements");
+          return hdrPosition >= 0 && hdrPosition < text.indexOf("Audio evidence");
+        })
+        .toBe(true);
+    };
+    await page.getByRole("button", { name: "Move HDR analysis up" }).click();
+    await expectHDRFirst();
+    await page.getByRole("button", { name: "Move Imported or custom text up" }).click();
+    await expect
+      .poll(async () => {
+        const text = await sample.innerText();
+        const notes = text.indexOf("Sample release notes");
+        return notes >= 0 && notes < text.indexOf("The Lantern Coast");
+      })
+      .toBe(true);
+
+    const showAnalysis = page.getByRole("checkbox", { name: "Show audio analysis" });
+    await showAnalysis.uncheck();
+    await expect(sample.getByText("Sample release notes.", { exact: false })).toBeVisible();
+    await expect(audio).toHaveCount(0);
+    await expect(hdr).toBeVisible();
+    await showAnalysis.check();
+    await expect(audio).toBeVisible();
+
+    await tracker.selectOption("PTP");
+    await expect(sample).toContainText("Matroska");
+    await expect(sample.getByText("Audio tracks", { exact: true })).toBeVisible();
+    await expect(hdr).toBeVisible();
+    await expect(override).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Reset order", exact: true })).toBeDisabled();
+    const saved = page.waitForResponse((response) =>
+      response.url().endsWith("/api/app/SaveConfig"),
+    );
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    const result = await saved;
+    expect(result.ok()).toBe(true);
+    const payload = JSON.parse(result.request().postDataJSON().Payload) as {
+      Description: {
+        AudioPlotsLabel?: string;
+        HDRPlotsLabel?: string;
+        Labels?: Record<string, string>;
+        TrackerSectionOrders?: Record<string, string[]>;
+      };
+    };
+    expect(payload.Description).toMatchObject({
+      AudioPlotsLabel: "Audio tracks",
+      HDRPlotsLabel: "HDR measurements",
+      Labels: { "aither.audio_plots": "Audio evidence" },
+    });
+    expect(payload.Description.TrackerSectionOrders?.AITHER?.slice(0, 2)).toEqual([
+      "kept",
+      "template",
+    ]);
+
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(page.getByRole("region", { name: "Description settings controls" })).toContainText(
+      /saved|active/i,
+    );
+    expect(workspace.fake.counters.trackerUploads).toBe(0);
+    expect(workspace.fake.counters.imageUploads).toBe(0);
+    expect(outgoing).toEqual([]);
+
+    await page.reload();
+    await tracker.selectOption("AITHER");
+    await expect(override).toHaveValue("Audio evidence");
+    await app.stop();
+    app = await startApp(workspace, { seed: false });
+    // A pending event-stream reconnect may still target the stopped local app.
+    localOrigins.add(new URL(app.url).origin);
+    await page.goto(new URL("description-defaults", app.url).toString());
+    await tracker.selectOption("AITHER");
+    await expect(override).toHaveValue("Audio evidence");
+    await expectHDRFirst();
+    await expect
+      .poll(async () => {
+        const text = await sample.innerText();
+        const notes = text.indexOf("Sample release notes");
+        return notes >= 0 && notes < text.indexOf("The Lantern Coast");
+      })
+      .toBe(true);
+    await override.clear();
+    await expect(sample.getByText("Audio tracks", { exact: true })).toBeVisible();
+    await openDescriptionSettings();
+    await expect(audioHeading).toHaveValue("Audio tracks");
+    await expect(hdrHeading).toHaveValue("HDR measurements");
+    expect(outgoing).toEqual([]);
+  } finally {
+    await app?.stop();
+    await workspace.cleanup();
+  }
+});
+
 test("authenticated appearance is applied before login paint and stays in sync across tabs", async ({
   page,
   context,

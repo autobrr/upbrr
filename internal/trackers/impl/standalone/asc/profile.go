@@ -18,20 +18,25 @@ func Profile() standalone.Profile {
 		ConnectionProbe: trackers.ConnectionProbe{
 			UnverifiedReason: "This ASC integration uses the legacy tracker host. A protected read matching that session contract has not been verified. No credentials were sent.",
 		},
-		Name:                    "ASC",
-		BaseURL:                 baseURL,
-		DescriptionGroup:        "asc",
-		UploadContentMode:       trackers.UploadContentModeDescription,
-		LocalizedMetadataLocale: "pt-BR",
-		PrepareDescription:      prepareDescription,
-		PrepareUpload:           prepareUpload,
-		ProjectionQuestionnaire: projectionQuestionnaire,
-		ValidationPolicy:        validationPolicy(),
-		MetadataPolicy: &trackers.TrackerMetadataPolicy{Requirements: []trackers.MetadataRequirement{{
-			Scope:       trackers.MetadataScopeAny,
-			AnyOf:       []trackers.MetadataField{trackers.MetadataFieldGenres},
-			Disposition: api.RuleDispositionStrict,
-		}}},
+		Name:                      "ASC",
+		BaseURL:                   baseURL,
+		DescriptionGroup:          "asc",
+		UploadContentMode:         trackers.UploadContentModeDescription,
+		LocalizedMetadataLocale:   "pt-BR",
+		PrepareDescription:        prepareDescription,
+		DescriptionDefaultsLayout: descriptionDefaultsLayout,
+		DescriptionSample:         renderDescriptionSample,
+		PrepareUpload:             prepareUpload,
+		ProjectionQuestionnaire:   projectionQuestionnaire,
+		ValidationPolicy:          validationPolicy(),
+		MetadataPolicy: &trackers.TrackerMetadataPolicy{
+			CollectTMDBPTBRSeasons: true,
+			Requirements: []trackers.MetadataRequirement{{
+				Scope:       trackers.MetadataScopeAny,
+				AnyOf:       []trackers.MetadataField{trackers.MetadataFieldGenres},
+				Disposition: api.RuleDispositionStrict,
+			}},
+		},
 		ReleaseNamePolicy: trackers.NewReleaseNamePolicy("standalone/asc/v4", func(input trackers.ReleaseNameInput) (trackers.ResolvedReleaseNames, error) {
 			uploadName := resolveUploadTitle(input.Subject)
 			if input.RequestedName != nil {

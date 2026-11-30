@@ -1503,6 +1503,38 @@ func TestSavedDescriptionGroupPreservesGeneratedContent(t *testing.T) {
 	}
 }
 
+func TestManualLanguageNoteKeepsAnalysisLayoutEffective(t *testing.T) {
+	t.Parallel()
+	registry := MustNewRegistry()
+	meta := api.UploadSubject{
+		SourcePath:          filepath.Join(t.TempDir(), "Example.Release.2026.mkv"),
+		DescriptionTemplate: "Release notes",
+		ManualLanguages:     api.ManualLanguageFacts{Audio: []string{"English"}},
+		ExactMedia: &api.ExactMediaAssets{
+			ImageHostUploadSkipped: true,
+			AudioAnalysis:          &api.AudioAnalysisRef{ID: "audio", Revision: 1},
+			AudioTracks:            []api.AudioDescriptionTrack{{Ordinal: 1, Stats: "Peak -1 dB"}},
+		},
+	}
+	for _, hide := range []bool{false, true} {
+		cfg := config.Config{Description: config.DescriptionSettingsConfig{
+			AudioPlotsLabel: "Global audio heading",
+			Labels:          map[string]string{"aither.audio_plots": "Audio evidence"},
+			ItemOptions:     map[string]config.DescriptionItemOptions{"audio_analysis": {Hidden: hide}},
+		}}
+		service := trackers.NewServiceWithRegistry(cfg, api.NopLogger{}, descriptionPreviewPersistence{}, registry)
+		preview, err := service.BuildPreparation(t.Context(), api.NewDescriptionSubject(meta), []string{"AITHER"})
+		if err != nil || len(preview.ContentFailures) != 0 || len(preview.Descriptions) != 1 {
+			t.Fatalf("could not build the release description: %+v, err=%v", preview, err)
+		}
+		raw := preview.Descriptions[0].RawDescription
+		if !strings.Contains(raw, "Audio Language/s: English") ||
+			strings.Contains(raw, "[spoiler=Audio evidence]") == hide || strings.Contains(raw, "Peak -1 dB") == hide {
+			t.Fatalf("manual language note and analysis visibility disagree, hide=%t: %s", hide, raw)
+		}
+	}
+}
+
 func TestConnectionProbesRegisteredForVerifiedFamilies(t *testing.T) {
 	t.Parallel()
 	registry := MustNewRegistry()

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func TestWorkflowDescriptionReuseRejectsChangedDependencies(t *testing.T) {
 		{
 			name: "config",
 			mutate: func(fixture *workflowDescriptionReuseFixture) {
-				fixture.builder.config.Description.CustomSignature = "Changed signature"
+				fixture.builder.config.ScreenshotHandling.ToneMap = !fixture.builder.config.ScreenshotHandling.ToneMap
 			},
 		},
 		{
@@ -600,11 +601,29 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 		"description-renderer-v9-comparison-previews",
 		"description-renderer-v10-comparison-previews",
 		"description-renderer-v11-comparison-previews",
+		"section layout change",
+		"legacy compatibility",
+		"logo language change",
+		"legacy logo language change",
 	} {
 		for _, mode := range []string{"generated", "mixed", "final"} {
 			t.Run(renderer+"/"+mode, func(t *testing.T) {
 				f := newWorkflowDescriptionReuseFixture(t)
-				for i, name := range []api.TrackerID{"AITHER", "STC"} {
+				names := []api.TrackerID{"AITHER", "STC"}
+				layoutChange := renderer == "section layout change"
+				if layoutChange {
+					names[1] = "BLU"
+					f.builder.config.Description.CustomDescriptionHeader = "Configured header"
+				}
+				if renderer == "logo language change" || renderer == "legacy logo language change" {
+					f.builder.config.Description.LogoLanguage = "en"
+					f.resolver.subject.ProviderMetadata.TMDB = &api.TMDBMetadata{
+						Logo:                   "https://images.example.invalid/fallback.png",
+						LogoLanguagePreference: "en",
+						LogoLookupAttempted:    true,
+					}
+				}
+				for i, name := range names {
 					f.projections.Projections[i].TrackerID = name
 					f.projections.Projections[i].DescriptionGroup = "unit3d"
 					f.snapshot.Descriptions[i].TrackerIDs = []api.TrackerID{name}
@@ -623,12 +642,12 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 					})
 				}
 				if mode == "final" {
-					f.snapshot.Descriptions[1].Source = "Final STC text"
-					f.snapshot.Descriptions[1].Rendered = "<p>Final STC text</p>"
+					f.snapshot.Descriptions[1].Source = "Final " + string(names[1]) + " text"
+					f.snapshot.Descriptions[1].Rendered = "<p>" + f.snapshot.Descriptions[1].Source + "</p>"
 					f.instructions.Overrides = append(f.instructions.Overrides, api.DescriptionOverrideInput{
-						GroupKey:   "unit3d|stc",
-						TrackerIDs: []api.TrackerID{"STC"},
-						Source:     "Final STC text",
+						GroupKey:   "unit3d|" + strings.ToLower(string(names[1])),
+						TrackerIDs: names[1:],
+						Source:     f.snapshot.Descriptions[1].Source,
 						Final:      true,
 					})
 				}
@@ -636,8 +655,42 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 					t.Fatal(err)
 				}
 				// Older output must rebuild without discarding final edits.
-				f.repository.value.RendererVersion = renderer
+				previousLogo := f.resolver.subject.ProviderMetadata.TMDB
+				switch renderer {
+				case "section layout change":
+					f.builder.config.Description.CustomDescriptionHeader = "Revised introduction"
+					f.builder.config.Description.TrackerSectionOrders = map[string]config.DescriptionSectionOrder{
+						"BLU": {"custom_header", "template"},
+					}
+				case "legacy compatibility", "legacy logo language change":
+					if renderer == "legacy compatibility" {
+						f.builder.config.Description.CustomSignature = "Previous signature"
+					}
+					_, _, legacy, available, err := f.builder.reusableDescriptionInputs(
+						t.Context(), f.oldRelease, f.projections, f.oldMedia, f.oldPrivate, f.instructions,
+					)
+					if err != nil || !available || len(legacy) == 0 {
+						t.Fatalf("legacy compatibility unavailable: %v", err)
+					}
+					f.repository.value.CompatibilityFingerprint = legacy[len(legacy)-1]
+					f.repository.value.RendererVersion = "description-renderer-v13-disc-report-sections"
+					f.builder.legacyDefaults = new(f.builder.config.Description)
+					if renderer == "legacy compatibility" {
+						f.builder.config.Description.CustomSignature = "New signature"
+					} else {
+						f.builder.config.Description.LogoLanguage = "pt"
+					}
+				case "logo language change":
+					f.builder.config.Description.LogoLanguage = "pt"
+				default:
+					f.repository.value.RendererVersion = renderer
+				}
 				f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+				if previousLogo != nil {
+					retained := *previousLogo
+					retained.LogoLanguagePreference = "pt"
+					f.resolver.subject.ProviderMetadata.TMDB = &retained
+				}
 				f.resolver.useInputGroups = true
 				f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
 				current := f.instructions
@@ -654,6 +707,12 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 						}
 						if !final && (!strings.Contains(output.Source, "Template v1") || strings.Contains(output.Source, "saved beta source") || strings.Contains(output.Source, "saved alpha source")) {
 							t.Fatalf("generated text not refreshed: %+v", output)
+						}
+						if layoutChange && !final && tracker == "BLU" && !strings.HasPrefix(output.Source, "Revised introduction") {
+							t.Fatalf("generated text did not adopt the new layout: %+v", output)
+						}
+						if layoutChange && !final && tracker == "AITHER" && !strings.HasPrefix(output.Source, "Template v1") {
+							t.Fatalf("generated sibling text changed order: %+v", output)
 						}
 					}
 				}
@@ -872,14 +931,15 @@ func TestWorkflowDescriptionReuseMigratesExactLegacyFormatFingerprint(t *testing
 			if err := fixture.recordReusableDescriptions(t, fixture.oldRelease, fixture.oldMedia, fixture.oldPrivate, fixture.snapshot); err != nil {
 				t.Fatal(err)
 			}
-			_, currentFingerprint, legacyFingerprint, available, err := fixture.builder.reusableDescriptionInputs(
+			_, currentFingerprint, legacyFingerprints, available, err := fixture.builder.reusableDescriptionInputs(
 				t.Context(), fixture.oldRelease, fixture.projections, fixture.oldMedia, fixture.oldPrivate, fixture.instructions,
 			)
-			if err != nil || !available || currentFingerprint == legacyFingerprint || fixture.repository.value.CompatibilityFingerprint != currentFingerprint {
+			if err != nil || !available || len(legacyFingerprints) < 2 || slices.Contains(legacyFingerprints, currentFingerprint) ||
+				fixture.repository.value.CompatibilityFingerprint != currentFingerprint {
 				t.Fatalf("new record did not use format-independent compatibility: available=%v err=%v", available, err)
 			}
 			// Simulate a persisted pre-normalization record, retaining every other dependency.
-			fixture.repository.value.CompatibilityFingerprint = legacyFingerprint
+			fixture.repository.value.CompatibilityFingerprint = legacyFingerprints[0]
 			fixture.resolver.subject = reusableDescriptionSubjectForFixture(fixture.currentRelease, 2)
 			switch change {
 			case "truncated", "mixed", "conflicting labels":

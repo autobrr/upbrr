@@ -2831,6 +2831,7 @@ export type TMDBMetadata = Readonly<{
   OriginalLanguage: string;
   OriginalTitle: string;
   Overview: string;
+  PTBRSeasons?: readonly TMDBSeasonSummary[];
   Poster: string;
   ProductionCompanies: readonly TMDBCompany[];
   ProductionCountries: readonly TMDBCountry[];
@@ -2853,6 +2854,15 @@ export type TMDBNetwork = Readonly<{
   LogoPath: string;
   Name: string;
   OriginCountry: string;
+}>;
+
+export type TMDBSeasonSummary = Readonly<{
+  AirDate: string;
+  EpisodeCount?: number | null;
+  Name: string;
+  Overview: string;
+  Poster: string;
+  SeasonNumber: number;
 }>;
 
 export type TVDBEpisodeMetadata = Readonly<{

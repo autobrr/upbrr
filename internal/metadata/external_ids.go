@@ -2018,11 +2018,14 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 
 	needsPTBR := requiresTMDBLocalizedPTBRRefresh(meta.MetadataRequirements, ids.Category, meta, downstreamIDs, metadata) ||
 		s.registry.NeedsLocalizedMetadata(meta.EvidenceTrackers, "pt-BR") || s.registry.NeedsLocalizedMetadata(meta.MatchedEvidenceTrackers, "pt-BR")
+	isTV := strings.EqualFold(string(ids.Category), "TV")
+	const seasonSummaries = api.MetadataRequirementFieldTMDBPTBRSeasons
+	needsSeasonSummaries := isTV && requiresMetadataField(meta.MetadataRequirements, ids.Category, seasonSummaries) &&
+		!metadataRequirementFieldPresentForCollection(seasonSummaries, meta, downstreamIDs, metadata)
 
-	if tmdbClient != nil && needsPTBR && downstreamIDs.TMDBID != 0 {
+	if tmdbClient != nil && (needsPTBR || needsSeasonSummaries) && downstreamIDs.TMDBID != 0 {
 		var mainData, seasonData, episodeData map[string]any
 		var localizedErr error
-		isTV := strings.EqualFold(string(ids.Category), "TV")
 		mainInput := tmdb.LocalizedDataInput{
 			TMDBID:           downstreamIDs.TMDBID,
 			Category:         string(ids.Category),
@@ -2036,7 +2039,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			logger.Debugf("metadata: pt-BR main localized data fetch failed: %v", localizedErr)
 		}
 
-		if isTV && meta.SeasonInt > 0 {
+		if needsPTBR && isTV && meta.SeasonInt > 0 {
 			seasonInput := tmdb.LocalizedDataInput{
 				TMDBID:           downstreamIDs.TMDBID,
 				Season:           meta.SeasonInt,
@@ -2068,11 +2071,21 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			}
 		}
 
-		if mainData != nil || seasonData != nil || episodeData != nil {
-			localized := parseTMDBLocalizedData(mainData, seasonData, episodeData)
+		var seasons []api.TMDBSeasonSummary
+		if isTV {
+			seasons = parseTMDBSeasonSummaries(mainData)
+		}
+		mergeLocalization := needsPTBR && (mainData != nil || seasonData != nil || episodeData != nil)
+		if len(seasons) > 0 || mergeLocalization {
 			if metadata.TMDB == nil {
 				metadata.TMDB = &api.TMDBMetadata{TMDBID: downstreamIDs.TMDBID, Category: string(ids.Category)}
 			}
+			if len(seasons) > 0 {
+				metadata.TMDB.PTBRSeasons = seasons
+			}
+		}
+		if mergeLocalization {
+			localized := parseTMDBLocalizedData(mainData, seasonData, episodeData)
 			if metadata.TMDB.Localized == nil {
 				metadata.TMDB.Localized = make(map[string]api.TMDBLocalizedData)
 			}

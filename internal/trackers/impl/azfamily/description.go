@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/description"
 	"github.com/autobrr/upbrr/internal/trackers"
 )
@@ -19,12 +20,12 @@ var (
 	azLinkStripPattern = regexp.MustCompile(`https?://\S+|www\.\S+`)
 )
 
-func buildDescription(raw string) string {
+func buildDescription(raw string, defaults config.DescriptionSettingsConfig) string {
 	trimmed := trackers.StripDescriptionSignatures(raw)
 	if trimmed == "" {
 		return ""
 	}
-	trimmed, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(trimmed)
+	trimmed, analysisSections := description.SplitAnalysisSections(trimmed)
 	trimmed = azNFOStripPattern.ReplaceAllString(trimmed, "")
 	trimmed = azLinkStripPattern.ReplaceAllString(trimmed, "")
 	trimmed = azTagStripPattern.ReplaceAllString(trimmed, "")
@@ -39,10 +40,20 @@ func buildDescription(raw string) string {
 		cleaned = append(cleaned, value)
 	}
 	base := strings.Join(cleaned, "<br>\n")
-	if audioAnalysis == "" {
+	if len(analysisSections) == 0 {
 		return base
 	}
-	return strings.TrimSpace(strings.Join([]string{base, description.Render(audioAnalysis)}, "<br>\n"))
+	parts := []description.Section{{ID: "kept", Text: base}}
+	for _, section := range analysisSections {
+		text := description.RelabelAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		parts = append(parts, description.Section{ID: section.ID, Text: description.Render(text)})
+	}
+	result := strings.TrimSpace(description.FormatSectionsSeparated(parts, defaults, "<br>\n"))
+	if base == "" && result != "" {
+		// Retain the original separator behavior when analysis is the only item.
+		return "<br>\n" + result
+	}
+	return result
 }
 
 func buildDescriptionFromAssets(_ context.Context, req trackers.PreparationInput) string {
@@ -53,5 +64,24 @@ func buildDescriptionFromAssets(_ context.Context, req trackers.PreparationInput
 	if assets.Final {
 		return strings.TrimSpace(assets.Description)
 	}
-	return buildDescription(assets.Description)
+	return buildDescription(assets.Description, req.Runtime.Description)
+}
+
+// DescriptionLayout lists the movable groups the AZ HTML composer emits.
+func (*Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
+	return []trackers.DescriptionLayoutItem{
+		{ID: "kept", Label: "Imported or custom text"},
+		trackers.AudioPlotsLayoutItem(false),
+		trackers.HDRPlotsLayoutItem(false),
+	}
+}
+
+// RenderDescriptionSample uses the AZ HTML composer without supplying media or credentials.
+func (*Definition) RenderDescriptionSample(
+	_ context.Context,
+	sample trackers.DescriptionSample,
+	defaults config.DescriptionSettingsConfig,
+	_ config.TrackerConfig,
+) (string, error) {
+	return buildDescription(sample.Assets.Description, defaults), nil
 }
