@@ -96,6 +96,11 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 						sessionFresh.Store(false)
 						_, _ = w.Write([]byte("[]"))
 					}
+				case "/api/v2/app/webapiVersion":
+					if outcome == "already installed" || outcome == "refresh login failed" {
+						t.Error("unexpected version probe without an attempted add")
+					}
+					_, _ = w.Write([]byte("2.16.0"))
 				case "/api/v2/torrents/add":
 					if (outcome == "expired session" || outcome == "refresh login failed") && !sessionFresh.Load() {
 						w.WriteHeader(http.StatusForbidden)
