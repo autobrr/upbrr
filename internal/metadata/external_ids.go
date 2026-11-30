@@ -4026,6 +4026,20 @@ func (s *Service) applyTVEpisodeMetadata(
 	// episode or season text. Explicit clears cannot be restored by fallbacks.
 	if meta.DiscType != "" {
 		meta.TVPack = tvDiscSeasonPack(season, episode)
+		if meta.TVPack {
+			meta.EpisodeTitle, meta.EpisodeOverview, meta.EpisodeYear, meta.TVDBAiredDate = "", "", 0, ""
+			// Keeping TVDB retains the series and member list, not an old
+			// selected episode that naming or tracker descriptions can reuse.
+			if external != nil && external.TVDB != nil {
+				tv := *external.TVDB
+				tv.EpisodeSeason, tv.EpisodeNumber, tv.EpisodeSeasonKnown = 0, 0, false
+				tv.EpisodeName, tv.EpisodeNameEnglish = "", ""
+				tv.EpisodeOverview, tv.EpisodeOverviewEnglish = "", ""
+				tv.EpisodeAired, tv.EpisodeImage = "", ""
+				tv.HasEnglish = tvdbHasEnglishContent(&tv)
+				external.TVDB = &tv
+			}
+		}
 	}
 	episodeScoped := !meta.TVPack && !discEpisodeCleared
 

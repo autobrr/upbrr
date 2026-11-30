@@ -237,7 +237,11 @@ func applyReleaseNameValueOverrides(meta *preparationstate.State) {
 	if meta.DiscType != "" && meta.Identity.Category == api.CanonicalCategoryTV {
 		meta.TVPack = tvDiscSeasonPack(meta.SeasonInt, meta.EpisodeInt)
 		if !meta.TVPack {
-			meta.EpisodeCoverage = api.EpisodeCoverage{}
+			part, contradictory := seasonep.SourcePart(meta.SourcePath)
+			if contradictory {
+				part = ""
+			}
+			meta.EpisodeCoverage = api.EpisodeCoverage{Part: part}
 		}
 	}
 	// An explicit special is episode-scoped even when its source or corrections

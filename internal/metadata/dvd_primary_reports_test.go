@@ -16,6 +16,7 @@ import (
 	"github.com/autobrr/upbrr/internal/externalidentity"
 	"github.com/autobrr/upbrr/internal/metadata/mediainfo"
 	"github.com/autobrr/upbrr/internal/metadata/tmdb"
+	"github.com/autobrr/upbrr/internal/metadata/tvdb"
 	paths "github.com/autobrr/upbrr/internal/pathing/layout"
 	"github.com/autobrr/upbrr/internal/preparedrelease"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
@@ -23,6 +24,7 @@ import (
 	"github.com/autobrr/upbrr/internal/services/db/dbfixture"
 	"github.com/autobrr/upbrr/internal/sourcelayout"
 	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
+	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d/sites/rhd"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -232,7 +234,7 @@ func TestPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T) {
 		dated   bool
 	}{
 		{source: "Example.Series.PAL.DVD"},
-		{source: "Example.Series.S01.PAL.DVD"},
+		{source: "Example.Series.S01.Part.1.PAL.DVD"},
 		{source: "Example.Series.S01E03.PAL.DVD", episode: true},
 		{
 			source:  "Example.Series.2026.01.05.PAL.DVD",
@@ -262,10 +264,16 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 	repo := dbfixture.OpenMigrated(t, cfg.MainSettings.DBPath)
 	provider := &stubTMDB{
 		metadata:      tmdb.MetadataResult{Title: "Example Series", TMDBType: "TV"},
-		seasonDetails: tmdb.SeasonDetails{SeasonNumber: 1, Overview: "Season summary"},
+		seasonDetails: tmdb.SeasonDetails{
+SeasonNumber: 1,
+ Name: "Season Story",
+ Overview: "Season summary",
+},
 		episodeDetails: tmdb.EpisodeDetails{
 			SeasonNumber:  1,
 			EpisodeNumber: 3,
+			Name:          "The Third Chapter",
+			AirDate:       "2026-01-05",
 			Overview:      "Episode summary",
 		},
 	}
@@ -278,7 +286,19 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 		WithSceneDetector(stubSceneDetector{}),
 		WithIMDBClient(&stubIMDB{}),
 		WithTMDBClient(provider),
-		WithTVDBClient(&stubTVDB{}),
+		WithTVDBClient(&stubTVDB{
+			seriesMetadata: tvdb.SeriesMetadata{Name: "Example Series", OriginalLanguage: "eng"},
+			episodes: tvdb.EpisodesData{Episodes: []tvdb.Episode{{
+				ID: 555003,
+ SeasonNumber: 1,
+ SeasonKnown: true,
+ Number: 3,
+				Name: "The Third Chapter",
+ Overview: "Episode summary",
+ Aired: "2026-01-05",
+ Year: 2026,
+			}}},
+		}),
 		WithTVmazeClient(&stubTVmaze{}),
 	)
 	collector, err := preparedrelease.NewEvidenceCollector(service)
@@ -303,7 +323,11 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 		Search:     api.ClientSearchPolicy{Skip: true},
 		Instructions: api.ReleaseFactInstructions{
 			Category: new(api.CanonicalCategoryTV),
-			Identity: api.ExternalIDOverrides{TMDBID: new(555001)},
+			Identity: api.ExternalIDOverrides{
+TMDBID: new(555001),
+ TVDBID: new(555002),
+ KeepTVDB: new(true),
+},
 		},
 	}
 	if _, err := module.Prepare(t.Context(), input); err != nil {
@@ -339,9 +363,12 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 		if facts.Season != step.season || facts.Episode != step.episode || facts.Pack != step.pack {
 			t.Errorf("prepared season/episode/pack = %d/%d/%t, want %d/%d/%t", facts.Season, facts.Episode, facts.Pack, step.season, step.episode, step.pack)
 		}
-		wantOverview := "Episode summary"
+		wantTitle, wantOverview, wantYear := "The Third Chapter", "Episode summary", 2026
 		if step.pack {
-			wantOverview = "Season summary"
+			wantTitle, wantOverview, wantYear = "Season Story", "Season summary", 0
+		}
+		if facts.Title != wantTitle || facts.Year != wantYear {
+			t.Errorf("prepared title/year = %q/%d, want %q/%d", facts.Title, facts.Year, wantTitle, wantYear)
 		}
 		if facts.Overview != wantOverview {
 			t.Errorf("prepared overview = %q, want %q", facts.Overview, wantOverview)
@@ -357,6 +384,18 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 		if err != nil {
 			t.Fatal(err)
 		}
+		if step.pack {
+			tv := upload.ProviderMetadata.TVDB
+			if tv == nil || len(tv.Episodes) == 0 || tv.EpisodeNumber != 0 || tv.EpisodeName != "" || tv.EpisodeOverview != "" || tv.EpisodeAired != "" {
+				t.Errorf("pack must retain the TVDB member list but not selected episode evidence: %+v", tv)
+			}
+		}
+		if strings.Contains(source, ".Part.1.") {
+			name := rhd.Profile().Site.BuildName(upload, config.TrackerConfig{})
+			if facts.Coverage.Part != "Part.1" || !strings.Contains(name, "Part.1") {
+				t.Errorf("source part not preserved in prepared coverage or tracker name: %q/%q (pack=%t)", facts.Coverage.Part, name, step.pack)
+			}
+		}
 		subject := api.NewTrackerValidationSubject(upload, "AITHER")
 		failures, err := unit3d.New("AITHER").ValidationPolicy().Check(t.Context(), subject, service.logger)
 		if err != nil {
@@ -370,7 +409,7 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 		if i == 2 {
 			stale := reused.Release
 			stale.Episode.Pack = false
-			stale.Compatibility.ContractVersion = "prepared-release-v95-movie-imdb-episode-rejection"
+			stale.Compatibility.ContractVersion = "prepared-release-v96-tv-disc-pack-scope"
 			if err := repo.CommitPreparedRelease(t.Context(), stale); err != nil {
 				t.Fatal(err)
 			}
@@ -387,6 +426,17 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 			}
 			if !regenerated.Release.Episode.Pack || regenerated.Release.Episode.Episode != 0 {
 				t.Fatalf("regenerated pack scope: %+v", regenerated.Release.Episode)
+			}
+			if strings.Contains(source, ".Part.1.") {
+				manual := prepareCorrectionEvidence(t, module, input, api.ReleaseCorrectionUpdate{
+					Mode: api.ReleaseCorrectionUpdatePatch,
+					Patch: &api.ReleaseCorrectionPatch{Values: api.ReleaseCorrectionValues{
+						ReleaseName: api.ReleaseNameOverrides{EpisodeTitle: new("Owner's title")},
+					}},
+				})
+				if !manual.Release.Episode.Pack || manual.Release.Episode.Title != "Owner's title" {
+					t.Errorf("explicit title lost precedence in pack scope: %+v", manual.Release.Episode)
+				}
 			}
 		}
 	}
