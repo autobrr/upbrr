@@ -593,6 +593,17 @@ func TestResolveServicePrefersLongestAdjacentAlias(t *testing.T) {
 	assertResolvedService(t, `/releases/Example.Movie.2026.1080p.Apple.TV+.WEB-DL.DDP5.1.H.264-GRP.mkv`, "ATVP", "Apple TV+")
 }
 
+func TestResolveServiceFandangoAtHome(t *testing.T) {
+	t.Parallel()
+
+	for _, sourcePath := range []string{
+		`/releases/Example.Movie.2026.1080p.FNDG.WEB-DL.DDP5.1.H.264-GRP.mkv`,
+		`/releases/Example.Movie.2026.1080p.VUDU.WEB-DL.DDP5.1.H.264-GRP.mkv`,
+	} {
+		assertResolvedService(t, sourcePath, "FNDG", "Fandango at Home")
+	}
+}
+
 func assertResolvedService(t *testing.T, sourcePath, wantService, wantLongName string) {
 	t.Helper()
 
@@ -629,6 +640,16 @@ func TestResolveServiceValue(t *testing.T) {
 	service, _ = resolveServiceValue("MGM+")
 	if service != "MGMP" {
 		t.Fatalf("expected MGMP service, got %q", service)
+	}
+
+	for _, alias := range []string{"FNDG", "VUDU", "Vudu", "Fandango", "Fandango at Home"} {
+		service, longName := resolveServiceValue(alias)
+		if service != "FNDG" {
+			t.Fatalf("expected FNDG service for %q, got %q", alias, service)
+		}
+		if longName != "Fandango at Home" {
+			t.Fatalf("expected Fandango at Home long name for %q, got %q", alias, longName)
+		}
 	}
 }
 

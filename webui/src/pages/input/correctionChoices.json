@@ -7417,6 +7417,10 @@
       "label": "Filmio (FMIO)"
     },
     {
+      "value": "FNDG",
+      "label": "Fandango at Home (FNDG)"
+    },
+    {
       "value": "FOOD",
       "label": "Food Network (FOOD)"
     },
@@ -7955,10 +7959,6 @@
     {
       "value": "VRV",
       "label": "VRV"
-    },
-    {
-      "value": "VUDU",
-      "label": "VUDU"
     },
     {
       "value": "WME",
