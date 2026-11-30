@@ -263,12 +263,12 @@ func assertPreparedTVDiscSeasonAndEpisodeCorrections(t *testing.T, source string
 	cfg := config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "metadata.sqlite")}}
 	repo := dbfixture.OpenMigrated(t, cfg.MainSettings.DBPath)
 	provider := &stubTMDB{
-		metadata:      tmdb.MetadataResult{Title: "Example Series", TMDBType: "TV"},
+		metadata: tmdb.MetadataResult{Title: "Example Series", TMDBType: "TV"},
 		seasonDetails: tmdb.SeasonDetails{
-SeasonNumber: 1,
- Name: "Season Story",
- Overview: "Season summary",
-},
+			SeasonNumber: 1,
+			Name:         "Season Story",
+			Overview:     "Season summary",
+		},
 		episodeDetails: tmdb.EpisodeDetails{
 			SeasonNumber:  1,
 			EpisodeNumber: 3,
@@ -289,14 +289,14 @@ SeasonNumber: 1,
 		WithTVDBClient(&stubTVDB{
 			seriesMetadata: tvdb.SeriesMetadata{Name: "Example Series", OriginalLanguage: "eng"},
 			episodes: tvdb.EpisodesData{Episodes: []tvdb.Episode{{
-				ID: 555003,
- SeasonNumber: 1,
- SeasonKnown: true,
- Number: 3,
-				Name: "The Third Chapter",
- Overview: "Episode summary",
- Aired: "2026-01-05",
- Year: 2026,
+				ID:           555003,
+				SeasonNumber: 1,
+				SeasonKnown:  true,
+				Number:       3,
+				Name:         "The Third Chapter",
+				Overview:     "Episode summary",
+				Aired:        "2026-01-05",
+				Year:         2026,
 			}}},
 		}),
 		WithTVmazeClient(&stubTVmaze{}),
@@ -324,10 +324,10 @@ SeasonNumber: 1,
 		Instructions: api.ReleaseFactInstructions{
 			Category: new(api.CanonicalCategoryTV),
 			Identity: api.ExternalIDOverrides{
-TMDBID: new(555001),
- TVDBID: new(555002),
- KeepTVDB: new(true),
-},
+				TMDBID:   new(555001),
+				TVDBID:   new(555002),
+				KeepTVDB: new(true),
+			},
 		},
 	}
 	if _, err := module.Prepare(t.Context(), input); err != nil {
