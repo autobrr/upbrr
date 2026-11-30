@@ -46,11 +46,18 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			wantIMDb:      555001,
 		},
 		{
-			name:          "default does not promote an unverified alternate",
+			name:          "confirmed alternate episode is not offered",
 			kind:          "tvEpisode",
 			uncategorized: true,
 			alternate:     0.90,
 			alternateKind: "tvEpisode",
+		},
+		{
+			name:          "unverified alternate remains advisory",
+			kind:          "tvEpisode",
+			uncategorized: true,
+			alternate:     0.90,
+			alternateKind: " ",
 		},
 		{
 			name:          "movie before movie default",
@@ -201,10 +208,18 @@ func TestMovieIMDbAutomaticMatchVerifiesDetailType(t *testing.T) {
 			if tc.wantIMDb == 0 && got != nil || tc.wantIMDb != 0 && (got == nil || got.IMDBID != tc.wantIMDb) {
 				t.Errorf("IMDb metadata = %#v for wanted ID %d", got, tc.wantIMDb)
 			}
+			var alternateOffered bool
 			for _, candidate := range result.ExternalIdentityCandidates {
-				if tc.kind == "tvEpisode" && !tc.manual && candidate.Provider == api.IdentityProviderIMDB && candidate.ID == 9876 {
+				if candidate.Provider != api.IdentityProviderIMDB {
+					continue
+				}
+				if tc.kind == "tvEpisode" && !tc.manual && candidate.ID == 9876 {
 					t.Error("rejected episode remains available as an IMDb candidate")
 				}
+				alternateOffered = alternateOffered || candidate.ID == 555001
+			}
+			if tc.alternate > 0 && alternateOffered != (tc.alternateKind != "tvEpisode") {
+				t.Errorf("alternate offered = %v for IMDb detail type %q", alternateOffered, tc.alternateKind)
 			}
 		})
 	}

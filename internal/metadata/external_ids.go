@@ -423,18 +423,20 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	}
 	// Rejected detail IDs must not return through a sibling provider or stored identity.
 	rejectedMovieIMDbIDs := make(map[int]bool)
+	excludeMovieIMDbCandidate := func(id int) {
+		rejectedMovieIMDbIDs[id] = true
+		lastIMDbSearch = lastIMDbSearch.WithoutCandidates(rejectedMovieIMDbIDs)
+		candidates.IMDB = slices.DeleteFunc(candidates.IMDB, func(candidate api.ExternalIdentityCandidate) bool {
+			return candidate.ID == id
+		})
+	}
 	rejectMovieIMDbEpisode := func() bool {
 		if ids.Category != api.CanonicalCategoryMovie || ids.IMDBID == 0 || overrideIMDB || clearedIMDB ||
 			metadata.IMDB == nil || metadata.IMDB.IMDBID != ids.IMDBID ||
 			!strings.EqualFold(strings.TrimSpace(metadata.IMDB.Type), "tvEpisode") {
 			return false
 		}
-		rejectedID := ids.IMDBID
-		rejectedMovieIMDbIDs[rejectedID] = true
-		lastIMDbSearch = lastIMDbSearch.WithoutCandidates(rejectedMovieIMDbIDs)
-		candidates.IMDB = slices.DeleteFunc(candidates.IMDB, func(candidate api.ExternalIdentityCandidate) bool {
-			return candidate.ID == rejectedID
-		})
+		excludeMovieIMDbCandidate(ids.IMDBID)
 		markIMDbWithdrawal()
 		clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
 		ids.Dependencies.IMDB = api.IdentityDependency{}
@@ -2173,10 +2175,15 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		if ctx.Err() != nil {
 			return preparationstate.State{}, fmt.Errorf("metadata: IMDb replacement canceled: %w", ctx.Err())
 		}
-		if err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == id && verifiedIMDbCategory(info.Type, ids.Category) {
-			applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, id, "imdb_search")
-			ids.Dependencies.IMDB = api.IdentityDependency{ID: id}
-			metadata.IMDB = mapIMDBMetadata(info)
+		if err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == id {
+			switch {
+			case verifiedIMDbCategory(info.Type, ids.Category):
+				applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, id, "imdb_search")
+				ids.Dependencies.IMDB = api.IdentityDependency{ID: id}
+				metadata.IMDB = mapIMDBMetadata(info)
+			case strings.EqualFold(strings.TrimSpace(info.Type), "tvEpisode"):
+				excludeMovieIMDbCandidate(id)
+			}
 		}
 	}
 	ids = ids.WithProviderRetention(meta.ExternalIDOverrides)
