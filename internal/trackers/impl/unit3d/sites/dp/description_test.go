@@ -16,7 +16,7 @@ import (
 func TestDescriptionUsesFixedImageWidth(t *testing.T) {
 	d := unit3d.NewWithProfile(Profile())
 	const literal = "[code][img=25]https://img.example/literal.png[/img][/code]"
-	const comparison = "[comparison=Source, Encode]\nhttps://img.example/a.webp?x=a,b, https://img.example/b.png\n[/comparison]"
+	const comparison = "[comparison=Source, Encode]\nhttps://img.example/a.webp?x=a,b, https://img.example/b.png\nhttps://img.example/c.png?token=value,\nhttps://img.example/d.png\n[/comparison]"
 	sample := trackers.DescriptionSample{
 		Subject: api.UploadSubject{ProviderMetadata: api.SourceScopedMetadata{TMDB: &api.TMDBMetadata{Logo: "https://image.tmdb.org/t/p/original/logo.png"}}},
 		Assets: trackers.DescriptionAssets{
@@ -43,6 +43,7 @@ func TestDescriptionUsesFixedImageWidth(t *testing.T) {
 		"[img=350]https://image.tmdb.org/t/p/original/logo.png[/img]",
 		"[img=350]https://img.example/other.png[/img]",
 		"[url=https://img.example/a.webp?x=a,b][img=350]https://img.example/a.webp?x=a,b[/img][/url]",
+		"[url=https://img.example/c.png?token=value,][img=350]https://img.example/c.png?token=value,[/img][/url]",
 		literal,
 	} {
 		if !strings.Contains(got, want) {
