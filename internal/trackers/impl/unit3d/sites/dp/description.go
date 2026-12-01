@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/autobrr/upbrr/internal/bbcode/comparison"
 	"github.com/autobrr/upbrr/internal/description"
 )
 
@@ -34,7 +35,7 @@ func normalizeDescriptionImages(value string) string {
 func resizeComparison(block string) string {
 	parts := dpComparisonTag.FindStringSubmatch(block)
 	sources := strings.Split(parts[1], ",")
-	images := strings.Fields(parts[2])
+	images := strings.Fields(comparison.NormalizeURLSeparators(parts[2]))
 	if len(images) == 0 || len(images)%len(sources) != 0 {
 		return block
 	}

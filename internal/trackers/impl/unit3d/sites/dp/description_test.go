@@ -15,11 +15,8 @@ import (
 
 func TestDescriptionUsesFixedImageWidth(t *testing.T) {
 	d := unit3d.NewWithProfile(Profile())
-	if d.DescriptionGroup() == "" || d.DescriptionGroup() == "unit3d" {
-		t.Fatal("DP must not share the generic Unit3D gallery")
-	}
 	const literal = "[code][img=25]https://img.example/literal.png[/img][/code]"
-	const comparison = "[comparison=Source, Encode]\nhttps://img.example/a.webp?x=a,b\nhttps://img.example/b.png\n[/comparison]"
+	const comparison = "[comparison=Source, Encode]\nhttps://img.example/a.webp?x=a,b, https://img.example/b.png\n[/comparison]"
 	sample := trackers.DescriptionSample{
 		Subject: api.UploadSubject{ProviderMetadata: api.SourceScopedMetadata{TMDB: &api.TMDBMetadata{Logo: "https://image.tmdb.org/t/p/original/logo.png"}}},
 		Assets: trackers.DescriptionAssets{

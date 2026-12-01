@@ -1421,7 +1421,7 @@ func TestNewRegistryDeclaresDescriptionGroups(t *testing.T) {
 	for _, name := range registry.Names() {
 		descriptor, _ := registry.LookupDescriptor(name)
 		want := ""
-		if descriptor.Family == trackers.FamilyStandalone || slices.Contains([]string{"ACM", "OE", "SP"}, name) {
+		if descriptor.Family == trackers.FamilyStandalone || slices.Contains([]string{"ACM", "DP", "OE", "SP"}, name) {
 			want = strings.ToLower(name)
 		}
 		if descriptor.DescriptionGroup != want {

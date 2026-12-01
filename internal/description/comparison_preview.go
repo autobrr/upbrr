@@ -5,20 +5,18 @@ package description
 
 import (
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/frustra/bbcode"
+
+	"github.com/autobrr/upbrr/internal/bbcode/comparison"
 )
 
 type comparisonPreviewImage struct {
 	src  string
 	full string
 }
-
-// Without whitespace a comma belongs to the URL, including embedded query URLs.
-var comparisonURLSeparator = regexp.MustCompile(`(?i),(\s+)(https?://)`)
 
 // Native comparison tags provide source order explicitly. Keep incomplete or
 // invalid blocks in the ordinary renderer instead of shifting their columns.
@@ -62,7 +60,7 @@ func nativeComparisonImages(nodes []*bbcode.BBCodeNode, columns int) []compariso
 			if !ok {
 				return nil
 			}
-			images, ok = appendNativeComparisonURLs(images, comparisonURLSeparator.ReplaceAllString(value, "${1}${2}"))
+			images, ok = appendNativeComparisonURLs(images, comparison.NormalizeURLSeparators(value))
 			if !ok {
 				return nil
 			}
@@ -192,7 +190,7 @@ func comparisonRows(nodes []*bbcode.BBCodeNode, columns int, nativeURLs bool) []
 			if nativeURLs {
 				// Strip commas used as separators before splitting lines, but
 				// keep the delimiter's whitespace and its row boundaries.
-				value = comparisonURLSeparator.ReplaceAllString(value, "${1}${2}")
+				value = comparison.NormalizeURLSeparators(value)
 			}
 			for {
 				line, rest, newline := strings.Cut(value, "\n")

@@ -10,6 +10,14 @@ import (
 
 var comparisonTagPattern = regexp.MustCompile(`(?i)\[(?:spoiler(?:\s*=\s*[^\]]*)?|/spoiler|comparison(?:=[^\]]*)?|/comparison)\]`)
 
+var urlSeparator = regexp.MustCompile(`(?i),(\s+)(https?://)`)
+
+// NormalizeURLSeparators strips separator commas before the next URL but
+// preserves commas within a URL, including its query string.
+func NormalizeURLSeparators(value string) string {
+	return urlSeparator.ReplaceAllString(value, "${1}${2}")
+}
+
 // BlockRanges returns complete comparison BBCode blocks, including
 // nested spoiler and comparison tags, as half-open byte ranges in source order.
 func BlockRanges(value string) [][2]int {
