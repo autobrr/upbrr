@@ -420,15 +420,16 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 		opaque = opaque || strings.TrimSpace(subject.ReleaseName) != document.Render().Name
 	}
 	mandatory := policy.Mandatory != nil && (policy.MandatoryWhen == nil || policy.MandatoryWhen(subject, ""))
-	if opaque && mandatory && policy.MandatoryWhen != nil && policy.Opaque == OpaqueNameRebuild && document != nil {
+	if opaque && policy.MandatoryWhen != nil && policy.Opaque == OpaqueNameRebuild && document != nil {
 		probe := &NameEditor{document: document.Clone(), rule: binding.ID}
-		if err := applyTitleProvider(probe, subject, binding.TitleProvider); err != nil {
+		if err := applyTitleProvider(probe, subject, binding.TitleProvider); err == nil {
+			title, _ := probe.Component(api.NameRoleTitle)
+			probeSubject := subject
+			probeSubject.GeneratedName = probe.document
+			mandatory = policy.MandatoryWhen(probeSubject, title.Value)
+		} else if mandatory {
 			return ResolvedReleaseNames{}, err
 		}
-		title, _ := probe.Component(api.NameRoleTitle)
-		probeSubject := subject
-		probeSubject.GeneratedName = probe.document
-		mandatory = policy.MandatoryWhen(probeSubject, title.Value)
 	}
 	if opaque {
 		if !mandatory {

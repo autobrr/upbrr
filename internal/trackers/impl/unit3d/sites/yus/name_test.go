@@ -529,7 +529,8 @@ func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
 		want                string
 		rebuilt             bool
 		withoutLocale       bool
-		providerReplacesAKA bool
+		providerRecoversAKA bool
+		providerUnavailable bool
 	}{
 		{
 			name:  "anime",
@@ -556,10 +557,24 @@ func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
 			name:                "anime override with provider-replaced alternate",
 			anime:               true,
 			aka:                 "AKA IMDb Series",
-			providerReplacesAKA: true,
+			providerRecoversAKA: true,
 			override:            &opaque,
 			want:                "IMDb Series AKA Hoshi no Monogatari US 2026 S01E02 1080p WEB-DL H.265-GRP",
 			rebuilt:             true,
+		},
+		{
+			name:                "anime override with no generated alternate",
+			anime:               true,
+			providerRecoversAKA: true,
+			override:            &opaque,
+			want:                "IMDb Series AKA Hoshi no Monogatari US 2026 S01E02 1080p WEB-DL H.265-GRP",
+			rebuilt:             true,
+		},
+		{
+			name:                "retained opaque anime name without provider",
+			anime:               true,
+			providerUnavailable: true,
+			want:                opaque,
 		},
 		{
 			name:  "anime without alternate",
@@ -593,7 +608,7 @@ func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			title := "Series"
-			if tc.providerReplacesAKA {
+			if tc.providerRecoversAKA {
 				title = "Hoshi no Monogatari"
 			}
 			subject := yusSubject(t, api.ReleaseNameRequest{
@@ -610,15 +625,16 @@ func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
 				Tag:         "-GRP",
 			})
 			subject.Anime = tc.anime
-			subject.NamePresentation.OmitAlternateTitle = !tc.providerReplacesAKA
+			subject.NamePresentation.OmitAlternateTitle = !tc.providerRecoversAKA
 			for i := range subject.GeneratedName.Components {
 				c := &subject.GeneratedName.Components[i]
-				if c.Role == api.NameRoleAlternateTitle && !tc.providerReplacesAKA {
+				if c.Role == api.NameRoleAlternateTitle && !tc.providerRecoversAKA {
 					c.AvailableValue, c.Value, c.Present = c.Value, "", false
 					c.Manual = true
 				}
 			}
-			subject.ReleaseName = subject.GeneratedName.Render().Name
+			generatedBefore := subject.GeneratedName.Render().Name
+			subject.ReleaseName = generatedBefore
 			subject.Identity.IMDBID = 1
 			subject.ProviderMetadata = api.SourceScopedMetadata{
 				SourcePath: subject.SourcePath,
@@ -637,8 +653,12 @@ func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
 					},
 				},
 			}
-			if tc.providerReplacesAKA {
+			if tc.providerRecoversAKA {
 				subject.ProviderMetadata.IMDB.AKA = title
+			}
+			if tc.providerUnavailable {
+				subject.ProviderMetadata.IMDB = nil
+				subject.ReleaseName = opaque
 			}
 			prepared, failure := trackers.PrepareInputWithReleaseNamePolicy(trackers.PreparationInput{
 				Tracker:             "YUS",
@@ -659,7 +679,7 @@ func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
 			for _, decision := range reviewed.Projection.PolicyDecisions {
 				rebuilt = rebuilt || decision.Code == "release_name_override" && decision.Decision == "rebuilt"
 			}
-			if rebuilt != tc.rebuilt || subject.GeneratedName.Render().Name != subject.ReleaseName {
+			if rebuilt != tc.rebuilt || subject.GeneratedName.Render().Name != generatedBefore {
 				t.Fatal("opaque rebuild decision or preparation ownership changed")
 			}
 		})
