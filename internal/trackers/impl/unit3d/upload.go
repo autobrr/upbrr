@@ -484,6 +484,8 @@ func buildUploadDryRunUnit3D(
 			}
 			description = ""
 		}
+	} else if profile.NormalizeDescriptionImages != nil {
+		description = profile.NormalizeDescriptionImages(description)
 	}
 	description = ensureUnit3DDVDVOBDescription(description, req.Meta, req.Runtime.Description.VOBReportLabel)
 

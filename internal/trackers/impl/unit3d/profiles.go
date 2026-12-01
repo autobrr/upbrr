@@ -77,6 +77,9 @@ type SiteProfile struct {
 	SubmissionRequirements func(trackers.PreparationInput) (SubmissionRequirements, error)
 	// ValidateFinalDescription checks final rendered content and parser fields after defaults and overrides.
 	ValidateFinalDescription func(api.UploadSubject, string, string, string) error
+	// NormalizeDescriptionImages applies an idempotent site width policy to
+	// generated and explicitly saved markup.
+	NormalizeDescriptionImages func(string) string
 	// FinalizeDescription applies final site-owned description transformations.
 	FinalizeDescription func(description string, meta api.UploadSubject) string
 }

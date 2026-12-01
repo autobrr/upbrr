@@ -337,7 +337,7 @@ func TestDPSingleFileFolderDiagnosticPreparation(t *testing.T) {
 			RequestedUploadName: &meta.ReleaseName,
 			TrackerConfig:       config.TrackerConfig{APIKey: "synthetic-key"},
 			Logger:              api.NopLogger{},
-			Assets:              &trackers.DescriptionAssets{Description: "Synthetic description", Final: true},
+			Assets:              &trackers.DescriptionAssets{Description: "Synthetic description [url=https://img.example/view][img=800]https://img.example/saved.png[/img][/url]", Final: true},
 		}
 		projection, failure := registry.ProjectRelease(t.Context(), input, "input", "catalog", "config")
 		if failure != nil || (mode == api.WorkflowExecutionModeDebug && !projection.DiagnosticReady) ||
@@ -355,7 +355,7 @@ func TestDPSingleFileFolderDiagnosticPreparation(t *testing.T) {
 			}
 			continue
 		}
-		if failure != nil || plan.DryRun().Payload["description"] != "Synthetic description" {
+		if failure != nil || plan.DryRun().Payload["description"] != "Synthetic description [url=https://img.example/view][img=350]https://img.example/saved.png[/img][/url]" {
 			t.Fatalf("debug folder payload was not prepared: %v", failure)
 		}
 		if _, err := plan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {

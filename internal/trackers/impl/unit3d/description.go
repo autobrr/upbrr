@@ -52,7 +52,10 @@ func buildUnit3DDescription(
 		return "", fmt.Errorf("trackers: %w", err)
 	}
 	if profile.FinalizeDescription != nil {
-		return profile.FinalizeDescription(description, meta), nil
+		description = profile.FinalizeDescription(description, meta)
+	}
+	if profile.NormalizeDescriptionImages != nil {
+		description = profile.NormalizeDescriptionImages(description)
 	}
 	return description, nil
 }

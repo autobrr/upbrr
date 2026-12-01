@@ -12,10 +12,16 @@ func Profile() unit3d.Profile {
 	return unit3d.Profile{
 		Name:              "DP",
 		BaseURL:           "https://darkpeers.org",
+		DescriptionGroup:  "dp",
 		Rules:             Rules(),
 		ValidationPolicy:  validationPolicy(),
 		BannedGroups:      BannedGroups(),
 		ReleaseNamePolicy: namePolicy(),
-		Site:              unit3d.SiteProfile{AllowSeasonZeroEpisodes: true, ProjectionQuestionnaire: manualLanguageQuestionnaire},
+		Site: unit3d.SiteProfile{
+			AllowSeasonZeroEpisodes:        true,
+			ProjectionQuestionnaire:        manualLanguageQuestionnaire,
+			NormalizeDescriptionImages:     normalizeDescriptionImages,
+			UnavailableDescriptionControls: []string{"ThumbnailSize", "LogoSize"},
+		},
 	}
 }

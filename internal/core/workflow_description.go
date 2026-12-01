@@ -67,11 +67,16 @@ func (b workflowDescriptionBuilder) rendererVersion(projections api.TrackerRelea
 		return "", fmt.Errorf("workflow description settings fingerprint: %w", err)
 	}
 	version := workflowDescriptionRendererVersion + "-" + string(settings)
+	targets := workflowDescriptionTargets(projections.Projections)
+	if slices.ContainsFunc(targets, func(target api.TrackerReleaseProjection) bool {
+		return strings.EqualFold(string(target.TrackerID), "DP")
+	}) {
+		version += "-dp-images-350"
+	}
 	ptp, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, "PTP")
 	if ptp.ScreenshotBlankLineEnabled() {
 		return version, nil
 	}
-	targets := workflowDescriptionTargets(projections.Projections)
 	if slices.ContainsFunc(targets, func(target api.TrackerReleaseProjection) bool {
 		return strings.EqualFold(string(target.TrackerID), "PTP")
 	}) {

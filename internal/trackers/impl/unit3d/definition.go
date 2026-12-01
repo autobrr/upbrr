@@ -407,6 +407,8 @@ func (d *Definition) prepareDescription(ctx context.Context, req trackers.Prepar
 		if err != nil {
 			return trackers.DescriptionResult{}, err
 		}
+	} else if d.profile.Site.NormalizeDescriptionImages != nil {
+		description = d.profile.Site.NormalizeDescriptionImages(description)
 	}
 	if req.Intent == trackers.PreparationIntentDryRun && description != "" {
 		descriptionunit3d.SaveDescriptionDebug(api.NewDescriptionSubject(req.Meta), "unit3d", req.Runtime.DBPath, description, req.Logger)
