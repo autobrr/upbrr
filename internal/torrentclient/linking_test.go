@@ -109,7 +109,7 @@ func TestKeptSingleVideoFolderUsesFolderSavePathAndLinksOnlyVideo(t *testing.T) 
 	}
 	torrentPath := filepath.Join(root, "kept.torrent")
 	writeQbitTestTorrent(t, torrentPath, filepath.Base(folder), map[string]string{filepath.Base(video): video}, true)
-	plan, err := buildTorrentLinkPlan(t.Context(), torrentPath, subject)
+	plan, err := buildTorrentLinkPlan(t.Context(), torrentPath, subject, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

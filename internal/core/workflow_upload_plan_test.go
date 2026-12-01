@@ -432,7 +432,7 @@ func TestDryRunClientInjectionReportsAggregateTerminalProgress(t *testing.T) {
 		projection,
 		torrentPath,
 		2,
-		4,
+		4, "", "",
 	)
 	if err != nil {
 		t.Fatalf("inject dry-run client: %v", err)
@@ -481,7 +481,7 @@ func TestDryRunClientInjectionPreservesFailureRecovery(t *testing.T) {
 			}
 			status, message, code, err := injectWorkflowDryRunClient(
 				t.Context(), &dryRunClientService{injectErr: test.err}, api.ClientSubject{},
-				api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1,
+				api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1, "", "",
 			)
 			if err != nil || status != api.StageStatusFailed || code != test.code {
 				t.Fatalf("injection status=%s code=%s err=%v", status, code, err)
@@ -1516,7 +1516,7 @@ func TestWorkflowUploadExecutionInjectsExactRegisteredTrackerTorrent(t *testing.
 				plan: &workflowRetainedUploadPlanFake{results: []trackers.RetainedTrackerResult{{
 					Tracker: test.tracker,
 					Summary: api.UploadSummary{
-						AcceptedAt: acceptedAt,
+						AcceptedAt:         acceptedAt,
 						Uploaded:           1,
 						PendingPublication: test.pending,
 						UploadedTorrents: []api.UploadedTorrent{{

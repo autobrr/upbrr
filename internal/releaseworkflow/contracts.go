@@ -529,6 +529,14 @@ type RetainedUploadExecution interface {
 	Release() error
 }
 
+// ResolvedDryRunClientInjection keeps injection separate from answering an
+// upload preparation question. The caller must commit the exact answer before
+// completing injection, and must not substitute another artifact or destination.
+type ResolvedDryRunClientInjection interface {
+	DryRunInjectionEffect(api.TrackerID) (api.WorkflowExternalEffect, bool)
+	CompleteDryRunInjection(context.Context, api.TrackerID, api.WorkflowExternalEffect) (api.UploadPlanTracker, error)
+}
+
 // RegisteredArtifactAuthority retains private exact-torrent authority after a
 // successful tracker submission. It must never enter public workflow snapshots.
 type RegisteredArtifactAuthority struct {
@@ -611,6 +619,17 @@ type DurabilityRepository interface {
 	// for reconciliation; an error never admits another external attempt.
 	BeginEffect(context.Context, api.ReleaseWorkflowEffectRecord) (api.ReleaseWorkflowEffectRecord, bool, error)
 	CompleteEffect(context.Context, api.WorkflowEffectStatus, api.ReleaseWorkflowEffectRecord) error
+	// LoadLatestEffect prefers an unresolved scope fence, then an exact dry-run client
+	// injection success, then the newest terminal receipt. Other effects only
+	// use exact success to break terminal timestamp ties.
+	LoadLatestEffect(
+		context.Context,
+		string,
+		api.WorkflowID,
+		api.WorkflowExternalEffectKind,
+		string,
+		api.WorkflowFingerprint,
+	) (api.ReleaseWorkflowEffectRecord, error)
 	MarkOperationEffectsUnknown(context.Context, string, api.WorkflowID, api.WorkflowOperationID, time.Time) error
 	RecoverLegacyEffects(context.Context, string, api.WorkflowID, time.Time) ([]api.ReleaseWorkflowEffectRecord, error)
 	ListLegacyRecoveryWorkflowIDs(context.Context, string) ([]api.WorkflowID, error)
@@ -719,10 +738,20 @@ type State struct {
 	PendingAudioAnalysisWorkflowID api.WorkflowID
 	Descriptions                   map[api.DescriptionSetID]api.DescriptionSet
 	DryRuns                        map[api.UploadDryRunResultID]api.UploadDryRunResult
+	PendingDryRunInjection         *pendingDryRunInjection `json:",omitempty"`
 	UploadResults                  map[api.UploadResultID]api.UploadResult
 	Operations                     map[api.WorkflowOperationID]api.WorkflowOperationStatus
 	Receipts                       map[string]commandReceipt
 	Composite                      *compositeUploadSession
+}
+
+// pendingDryRunInjection binds one answered checkpoint to its exact effect.
+type pendingDryRunInjection struct {
+	Ref         api.UploadDryRunResultRef
+	TrackerID   api.TrackerID
+	OperationID api.WorkflowOperationID
+	ReceiptKey  string
+	Effect      api.WorkflowExternalEffect
 }
 
 type commandReceipt struct {

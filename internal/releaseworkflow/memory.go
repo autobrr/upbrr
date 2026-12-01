@@ -727,18 +727,7 @@ func (r *MemoryRepository) BeginEffect(
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var latest api.ReleaseWorkflowEffectRecord
-	found := false
-	for _, prior := range r.effects {
-		if prior.OwnerID != record.OwnerID || prior.WorkflowID != record.WorkflowID || prior.Kind != record.Kind ||
-			prior.ScopeID != record.ScopeID {
-			continue
-		}
-		if !found || prior.StartedAt.After(latest.StartedAt) {
-			latest = prior
-			found = true
-		}
-	}
+	latest, found := r.latestEffect(record.OwnerID, record.WorkflowID, record.Kind, record.ScopeID, record.SemanticFingerprint)
 	if found {
 		switch latest.Status {
 		case api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusUnknown:
@@ -754,6 +743,74 @@ func (r *MemoryRepository) BeginEffect(
 	record.Status = api.WorkflowEffectStatusStarted
 	r.effects[memoryEffectKey(record.OwnerID, record.WorkflowID, record.EffectID)] = record
 	return record, false, nil
+}
+
+// LoadLatestEffect uses the same receipt precedence as admission, without changing authority.
+func (r *MemoryRepository) LoadLatestEffect(
+	ctx context.Context,
+	ownerID string,
+	workflowID api.WorkflowID,
+	kind api.WorkflowExternalEffectKind,
+	scopeID string,
+	fingerprint api.WorkflowFingerprint,
+) (api.ReleaseWorkflowEffectRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return api.ReleaseWorkflowEffectRecord{}, fmt.Errorf("load workflow effect: %w", err)
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	record, found := r.latestEffect(ownerID, workflowID, string(kind), scopeID, fingerprint)
+	if !found {
+		return api.ReleaseWorkflowEffectRecord{}, ErrWorkflowNotFound
+	}
+	return record, nil
+}
+
+func (r *MemoryRepository) latestEffect(
+	ownerID string,
+	workflowID api.WorkflowID,
+	kind, scopeID string,
+	fingerprint api.WorkflowFingerprint,
+) (api.ReleaseWorkflowEffectRecord, bool) {
+	var latest api.ReleaseWorkflowEffectRecord
+	found := false
+	preferExact := kind == string(api.WorkflowExternalEffectClientInjection) && strings.HasPrefix(scopeID, "dry-run:")
+	for _, prior := range r.effects {
+		if prior.OwnerID != ownerID || prior.WorkflowID != workflowID || prior.Kind != kind ||
+			prior.ScopeID != scopeID {
+			continue
+		}
+		if !found || workflowEffectTakesPrecedence(prior, latest, fingerprint, preferExact) {
+			latest = prior
+			found = true
+		}
+	}
+	if latest.CompletedAt != nil {
+		latest.CompletedAt = new(*latest.CompletedAt)
+	}
+	return latest, found
+}
+
+// Unresolved receipts always fence the scope. For dry-run injection, an exact
+// success also outranks newer terminal receipts; other effects only break ties.
+func workflowEffectTakesPrecedence(candidate, other api.ReleaseWorkflowEffectRecord, fingerprint api.WorkflowFingerprint, preferExact bool) bool {
+	candidateUnresolved := candidate.Status == api.WorkflowEffectStatusStarted || candidate.Status == api.WorkflowEffectStatusUnknown
+	otherUnresolved := other.Status == api.WorkflowEffectStatusStarted || other.Status == api.WorkflowEffectStatusUnknown
+	if candidateUnresolved != otherUnresolved {
+		return candidateUnresolved
+	}
+	sameTime := candidate.StartedAt.Equal(other.StartedAt)
+	if fingerprint != "" && (preferExact || sameTime) {
+		candidateMatches := candidate.Status == api.WorkflowEffectStatusSucceeded && candidate.SemanticFingerprint == fingerprint
+		otherMatches := other.Status == api.WorkflowEffectStatusSucceeded && other.SemanticFingerprint == fingerprint
+		if candidateMatches != otherMatches {
+			return candidateMatches
+		}
+	}
+	if !sameTime {
+		return candidate.StartedAt.After(other.StartedAt)
+	}
+	return candidate.EffectID > other.EffectID
 }
 
 // CompleteEffect retains one known terminal in-memory receipt. Unknown legacy
@@ -914,19 +971,8 @@ func (r *MemoryRepository) resolveEffectUnknownLocked(
 	if ownerID == "" || workflowID == "" || kind == "" || scopeID == "" || now.IsZero() {
 		return api.ErrReleaseWorkflowEffectConflict
 	}
-	var latestKey string
-	var latest api.ReleaseWorkflowEffectRecord
-	for key, effect := range r.effects {
-		if effect.OwnerID != ownerID || effect.WorkflowID != workflowID || effect.Kind != string(kind) ||
-			effect.ScopeID != scopeID {
-			continue
-		}
-		if latestKey == "" || effect.StartedAt.After(latest.StartedAt) {
-			latestKey = key
-			latest = effect
-		}
-	}
-	if latestKey == "" {
+	latest, found := r.latestEffect(ownerID, workflowID, string(kind), scopeID, "")
+	if !found {
 		return api.ErrReleaseWorkflowEffectConflict
 	}
 	if (kind == api.WorkflowExternalEffectTrackerSubmission && len(expected) != 1) || len(expected) > 1 || (len(expected) == 1 &&
@@ -948,7 +994,7 @@ func (r *MemoryRepository) resolveEffectUnknownLocked(
 		latest.Status = api.WorkflowEffectStatusFailed
 		latest.UpdatedAt = now
 		latest.CompletedAt = &completed
-		r.effects[latestKey] = latest
+		r.effects[memoryEffectKey(ownerID, workflowID, latest.EffectID)] = latest
 		return nil
 	case api.WorkflowEffectStatusStarted, api.WorkflowEffectStatusSucceeded:
 		return api.ErrReleaseWorkflowEffectConflict

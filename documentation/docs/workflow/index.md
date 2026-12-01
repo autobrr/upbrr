@@ -289,7 +289,9 @@ Workflow client injection is skipped when no enabled client is selected. Tracker
 
 For a URL-only tracker result, a default watch-folder selection is also skipped when no URL-capable fallback is available. It does not record a successful client delivery. An explicit watch-folder override still reports that it cannot receive a URL-only result.
 
-If an explicit dry run pauses for a tracker preparation decision, answering it automatically continues client injection once preparation is ready. You do not need to choose **Run dry run** again. Further preparation decisions keep injection pending. Before injecting, upbrr rechecks the captured source manifest; a changed source blocks injection and requires re-preparation. The original **Skip client injection** choice still applies, and a live-upload review continues to defer injection until tracker registration.
+If an explicit dry run pauses for a tracker preparation decision, upbrr saves your answer before continuing client injection. You do not need to choose **Run dry run** again. Further decisions keep injection pending. If client injection was requested, upbrr checks the source even if no enabled destination is selected. Before injecting, it checks that the prepared torrent and destination still match. The original **Skip client injection** choice still applies, and a live-upload review continues to defer injection until tracker registration.
+
+If recovery can no longer use the exact prepared plan, follow the prompt to prepare again. A matching receipt for a completed injection prevents a repeat. If the client outcome is unknown, check the client before allowing another attempt.
 
 Completed dry-run receipts identify only enabled destinations, so editing a selected disabled client does not repeat delivery. Older receipts that included disabled destinations can permit another client action on a later explicit request after upgrading; watch-folder delivery can repeat. An unresolved attempt still blocks another injection.
 

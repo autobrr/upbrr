@@ -255,6 +255,19 @@ func (r *PersistentRepository) CompleteEffect(
 	return mapPersistentRepositoryError(r.durability.CompleteReleaseWorkflowEffect(ctx, status, record))
 }
 
+// LoadLatestEffect reads a receipt without changing external-effect authority.
+func (r *PersistentRepository) LoadLatestEffect(
+	ctx context.Context,
+	ownerID string,
+	workflowID api.WorkflowID,
+	kind api.WorkflowExternalEffectKind,
+	scopeID string,
+	fingerprint api.WorkflowFingerprint,
+) (api.ReleaseWorkflowEffectRecord, error) {
+	record, err := r.durability.LoadLatestReleaseWorkflowEffect(ctx, ownerID, workflowID, kind, scopeID, fingerprint)
+	return record, mapPersistentRepositoryError(err)
+}
+
 // MarkOperationEffectsUnknown fences started effects interrupted by restart.
 func (r *PersistentRepository) MarkOperationEffectsUnknown(
 	ctx context.Context,
