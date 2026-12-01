@@ -149,11 +149,17 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 	if meta.CompareSourceSizes {
 		meta.FindAllCandidates = true
 	}
+	if meta.RequireInfoHash && (meta.InfoHash == "" || meta.FindAllCandidates || namedSearchClient(meta.ClientOverrides) == "") {
+		return api.ClientSearchResult{}, internalerrors.ErrInvalidInput
+	}
 	if meta.InfoHash != "" && !meta.FindAllCandidates {
 		if selected, found, lookupErr := s.searchRequestedTorrent(ctx, meta); lookupErr != nil {
 			return api.ClientSearchResult{}, lookupErr
 		} else if found {
 			return selected, nil
+		}
+		if meta.RequireInfoHash {
+			return api.ClientSearchResult{}, internalerrors.ErrNotFound
 		}
 		if name := namedSearchClient(meta.ClientOverrides); name != "" {
 			s.logger.Errorf(
@@ -1505,10 +1511,7 @@ func (s *Service) selectValidTorrent(
 				}
 			}
 		}
-		if evidence.Status != api.TorrentSourceSizeUnavailable || torrentNameMatches(match.Name, meta) ||
-			torrentNameMatches(pathutil.Base(match.ContentPath), meta) {
-			selection.sizes = append(selection.sizes, evidence)
-		}
+		selection.sizes = append(selection.sizes, evidence)
 		return evidence.Status == api.TorrentSourceSizeMatched
 	}
 	considerClientMatch := func(match api.TorrentMatch, contentValidated bool) bool {
@@ -1742,9 +1745,7 @@ func (s *Service) selectValidTorrent(
 			continue
 		}
 
-		if !recordSizes(match, normalizedHash, data) {
-			continue
-		}
+		sizesMatch := recordSizes(match, normalizedHash, data)
 		validation := validateTorrentData(meta, normalizedHash, data)
 		if !validation.clientMatch {
 			if validation.reason != "" {
@@ -1757,7 +1758,7 @@ func (s *Service) selectValidTorrent(
 			s.logger.Tracef("clients: exported torrent infohash mismatch for %s", normalizedHash)
 			continue
 		}
-		if !considerClientMatch(match, validation.matchesSourceContent()) {
+		if !considerClientMatch(match, validation.matchesSourceContent()) || !sizesMatch {
 			continue
 		}
 		if err := forceRecheckValidated(normalizedHash); err != nil {

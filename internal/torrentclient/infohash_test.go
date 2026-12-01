@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -165,6 +166,20 @@ func TestInfoHashSelectsExactClientTorrentBeforeOrdinaryDiscovery(t *testing.T) 
 		order = nil
 		orderMu.Unlock()
 	}
+	_, err = NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t)).SearchPathedTorrents(t.Context(), api.ClientSubject{
+		InfoHash:        hash,
+		SourcePath:      source,
+		FileList:        []string{source},
+		RequireInfoHash: true,
+		ClientOverrides: api.ClientOverrides{Client: new("z-default"), ForceRecheck: new(true)},
+	})
+	orderMu.Lock()
+	if !errors.Is(err, internalerrors.ErrNotFound) || strings.Join(order, ",") != "default" {
+		t.Errorf("missing pinned torrent fell back to another search: order=%v err=%v", order, err)
+	}
+	order = nil
+	orderMu.Unlock()
+
 	recheckClient := newClient("recheck", true)
 	defer recheckClient.Close()
 	cfg.TorrentClients["z-default"] = config.TorrentClientConfig{Type: "qbit", URL: recheckClient.URL}
@@ -613,14 +628,15 @@ func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	newClient := func(hash string, data []byte) string {
+	newClient := func(hash, name, content, tracker string, data []byte) string {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/v2/torrents/search":
 				_ = json.NewEncoder(w).Encode([]qbittorrent.Torrent{{
 					Hash:        hash,
-					Name:        filepath.Base(source),
-					ContentPath: source,
+					Name:        name,
+					ContentPath: content,
+					Tracker:     tracker,
 				}})
 			case "/api/v2/torrents/properties":
 				_ = json.NewEncoder(w).Encode(qbittorrent.TorrentProperties{})
@@ -637,16 +653,17 @@ func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) 
 		MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(dir, "db.sqlite")},
 		ClientSetup:  config.ClientSetupConfig{DefaultClient: "matching", SearchClients: config.CSVList{"matching", "different"}},
 		TorrentClients: map[string]config.TorrentClientConfig{
-			"matching":  {Type: "qui", QuiProxyURL: newClient(matchingHash, matchingData)},
-			"different": {Type: "qui", QuiProxyURL: newClient(badHash, badData)},
+			"matching":  {Type: "qui", QuiProxyURL: newClient(matchingHash, filepath.Base(source), source, "", matchingData)},
+			"different": {Type: "qui", QuiProxyURL: newClient(badHash, filepath.Base(source), source, "https://blutopia.cc/announce/redacted", badData)},
 		},
 	}
-	clients := NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t))
-	result, err := clients.SearchPathedTorrents(t.Context(), api.ClientSubject{
+	subject := api.ClientSubject{
 		SourcePath:         source,
 		FileList:           []string{source},
 		CompareSourceSizes: true,
-	})
+	}
+	clients := NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t))
+	result, err := clients.SearchPathedTorrents(t.Context(), subject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,5 +687,18 @@ func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) 
 	}
 	if different.Differences[0] != want {
 		t.Fatalf("difference = %+v, want %+v", different.Differences[0], want)
+	}
+	if !slices.Contains(result.MatchedTrackers, "BLU") {
+		t.Fatalf("size mismatch lost existing-client duplicate evidence: %v", result.MatchedTrackers)
+	}
+
+	// A folder-hint hit is not proof of tracker presence without an export,
+	// but the missing export still makes the size search incomplete.
+	cfg.ClientSetup.SearchClients = config.CSVList{"matching", "different", "folder"}
+	cfg.TorrentClients["folder"] = config.TorrentClientConfig{Type: "qui", QuiProxyURL: newClient(badHash, topSubfolderSearchBase(source), dir, "https://passthepopcorn.me/announce/redacted", nil)}
+	clients = NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t))
+	incomplete, err := clients.SearchPathedTorrents(t.Context(), subject)
+	if err != nil || !incomplete.SourceSizeSearchIncomplete || slices.Contains(incomplete.MatchedTrackers, "PTP") {
+		t.Fatalf("folder export failure: incomplete=%t remaining matches=%v err=%v", incomplete.SourceSizeSearchIncomplete, incomplete.MatchedTrackers, err)
 	}
 }

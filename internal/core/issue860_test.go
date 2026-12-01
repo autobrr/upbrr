@@ -212,8 +212,8 @@ func (c *issue860Client) Inject(context.Context, api.ClientSubject, api.TorrentR
 func (c *issue860Client) SearchPathedTorrents(_ context.Context, subject api.ClientSubject) (api.ClientSearchResult, error) {
 	c.searches++
 	c.subject = subject
-	if !subject.FindAllCandidates {
-		panic("policy-driven search must request alternatives")
+	if !subject.FindAllCandidates && !subject.RequireInfoHash {
+		panic("policy-driven search must request alternatives unless rechecking the pinned torrent")
 	}
 	return c.result, c.err
 }

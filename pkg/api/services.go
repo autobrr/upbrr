@@ -2126,7 +2126,9 @@ type TorrentSubject struct {
 // URLs identify torrent artifacts and do not replace these source facts.
 type ClientSubject struct {
 	// InfoHash optionally selects one client torrent; exports still require source validation.
-	InfoHash        string
+	InfoHash string
+	// RequireInfoHash rejects a missing or unusable exact hash instead of falling back to ordinary search.
+	RequireInfoHash bool
 	SourcePath      string
 	FileList        []string
 	DiscType        string

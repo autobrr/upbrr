@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/clientdiscovery"
+	"github.com/autobrr/upbrr/internal/filesystem"
 	"github.com/autobrr/upbrr/internal/metadata/progress"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 	"github.com/autobrr/upbrr/pkg/api"
@@ -139,15 +140,23 @@ func (s *Service) HydrateClientEvidence(
 	ctx context.Context,
 	request preparationstate.Request,
 ) (preparationstate.ClientEvidenceSnapshot, error) {
-	files := make([]string, 0, len(request.Manifest.Entries))
-	for _, entry := range request.Manifest.Entries {
-		if entry.Type == api.SourceEntryTypeFile || entry.Type == api.SourceEntryTypePlaylist {
-			files = append(files, entry.Path)
-		}
-	}
 	discType := request.Layout.DiscType
 	if strings.TrimSpace(discType) == "" {
 		discType = request.Manifest.Classification.DiscType
+	}
+	var files []string
+	if discType == "" {
+		_, videos, err := filesystem.CollectVideoFiles(ctx, request.Manifest.SourcePath, false)
+		if err != nil {
+			return preparationstate.ClientEvidenceSnapshot{}, fmt.Errorf("metadata: hydrate client evidence video files: %w", err)
+		}
+		files = videos
+	} else {
+		for _, entry := range request.Manifest.Entries {
+			if entry.Type == api.SourceEntryTypeFile || entry.Type == api.SourceEntryTypePlaylist {
+				files = append(files, entry.Path)
+			}
+		}
 	}
 	evidence, err := s.discoverClientEvidence(ctx, request.Input, request.Manifest.SourcePath, files, discType)
 	if err != nil {

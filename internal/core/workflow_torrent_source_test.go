@@ -66,10 +66,22 @@ func TestWorkflowTorrentSourceConfirmationPinsCapturedExport(t *testing.T) {
 		t.Fatalf("initial scan selected %v or lost the conflict: %v", selected, err)
 	}
 	answer := &releaseworkflow.TorrentSourceChoice{Value: conflict.Options[0].Value, Fingerprint: conflict.Fingerprint}
+	subject.ForceRecheck = true
 	selected, _, err = builder.inspectWorkflowTorrentSource(ctx, policy, subject, nil, answer)
 	if err != nil || selected == nil || *selected != match {
 		t.Fatalf("explicit confirmation selected %v, %v; want captured %v", selected, err, match)
 	}
+	if clients.searches != 3 || !clients.subject.RequireInfoHash || clients.subject.InfoHash != match.InfoHash ||
+		clients.subject.ClientOverrides.Client == nil || *clients.subject.ClientOverrides.Client != match.Client ||
+		clients.subject.ClientOverrides.ForceRecheck == nil || !*clients.subject.ClientOverrides.ForceRecheck {
+		t.Fatalf("selected export was not rechecked on its exact client: searches=%d subject=%+v", clients.searches, clients.subject)
+	}
+	subject.TorrentOverrides.Rehash = new(true)
+	selected, _, err = builder.inspectWorkflowTorrentSource(ctx, policy, subject, nil, nil)
+	if selected != nil || !errors.As(err, &conflict) || len(conflict.Options) != 1 || conflict.Options[0].Value != api.TorrentSourceConflictCancel {
+		t.Fatalf("rehash conflict was skipped or offered reuse: selected=%v err=%v", selected, err)
+	}
+	subject.TorrentOverrides.Rehash = nil
 	// A replacement export with the same reported client/hash is not approval
 	// for different bytes, including a changed metainfo envelope.
 	clients.result.TorrentCandidates[0].ContentSHA256 = "changed"

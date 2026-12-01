@@ -277,6 +277,33 @@ func TestHydrateClientEvidenceSearchesManifestFilesOnce(t *testing.T) {
 	}
 }
 
+func TestHydrateClientEvidenceRetainsVideoOnlyInventory(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	video := filepath.Join(root, "release.mkv")
+	excluded := []string{filepath.Join(root, "sample.mkv"), filepath.Join(root, "release.nfo")}
+	for _, path := range append([]string{video}, excluded...) {
+		if err := os.WriteFile(path, []byte("synthetic"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &metadataClientRecorder{}
+	service := &Service{clients: clientdiscovery.New(client, api.NopLogger{})}
+	_, err := service.HydrateClientEvidence(t.Context(), preparationstate.Request{
+		Manifest: api.SourceManifest{
+			SourcePath: root,
+			Entries: []api.SourceManifestEntry{
+				{Path: video, Type: api.SourceEntryTypeFile},
+				{Path: excluded[0], Type: api.SourceEntryTypeFile},
+				{Path: excluded[1], Type: api.SourceEntryTypeFile},
+			},
+		},
+	})
+	if err != nil || client.calls != 1 || !slices.Equal(client.input.FileList, []string{video}) || !client.input.CompareSourceSizes {
+		t.Fatalf("hydration searched %d times with files %v and size comparison %t: %v", client.calls, client.input.FileList, client.input.CompareSourceSizes, err)
+	}
+}
+
 type pipelineClientRecorder struct {
 	calls int
 }

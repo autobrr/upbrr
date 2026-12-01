@@ -25,10 +25,10 @@ func (b workflowUploadPlanBuilder) inspectWorkflowTorrentSource(
 	ctx context.Context, policy api.ClientSearchPolicy, subject api.TorrentSubject,
 	retained *api.TorrentSourceSizeScan, choice *releaseworkflow.TorrentSourceChoice,
 ) (*api.ClientTorrentCandidate, *clientdiscovery.Evidence, error) {
-	if b.clients == nil || strings.EqualFold(filepath.Ext(subject.SourcePath), ".torrent") ||
-		subject.TorrentOverrides.Rehash != nil && *subject.TorrentOverrides.Rehash {
+	if b.clients == nil || strings.EqualFold(filepath.Ext(subject.SourcePath), ".torrent") {
 		return nil, nil, nil
 	}
+	discovery := clientdiscovery.New(b.clients, api.NopLogger{})
 	var found clientdiscovery.Evidence
 	if retained != nil && choice == nil && !subject.ForceRecheck {
 		age := time.Since(retained.ScannedAt)
@@ -50,7 +50,7 @@ func (b workflowUploadPlanBuilder) inspectWorkflowTorrentSource(
 	if found.SourceSizeInventory == "" {
 		// Upload-time reuse can search even when preparation discovery was skipped.
 		policy.Skip = false
-		fresh, err := clientdiscovery.New(b.clients, api.NopLogger{}).Discover(ctx, clientdiscovery.SearchInput{
+		fresh, err := discovery.Discover(ctx, clientdiscovery.SearchInput{
 			SourcePath:         subject.SourcePath,
 			FileList:           subject.FileList,
 			DiscType:           subject.DiscType,
@@ -81,9 +81,10 @@ func (b workflowUploadPlanBuilder) inspectWorkflowTorrentSource(
 		Conflict: api.TorrentSourceConflict{Candidates: evidence, SearchIncomplete: found.SourceSizeSearchIncomplete},
 	}
 	options := make(map[string]api.ClientTorrentCandidate)
+	forcedRehash := subject.TorrentOverrides.Rehash != nil && *subject.TorrentOverrides.Rehash
 	if policyCheck, ok := b.torrents.(interface {
 		ReusableClientSource(context.Context, api.TorrentSubject, api.ClientTorrentCandidate) (bool, error)
-	}); ok {
+	}); ok && !forcedRehash {
 		for _, item := range evidence {
 			if item.Status != api.TorrentSourceSizeMatched {
 				continue
@@ -126,6 +127,27 @@ func (b workflowUploadPlanBuilder) inspectWorkflowTorrentSource(
 	conflict.Fingerprint = fingerprint
 	if choice != nil && choice.Fingerprint == conflict.Fingerprint {
 		if selected, ok := options[choice.Value]; ok {
+			if subject.ForceRecheck {
+				rechecked, err := discovery.Discover(ctx, clientdiscovery.SearchInput{
+					SourcePath:      subject.SourcePath,
+					FileList:        subject.FileList,
+					DiscType:        subject.DiscType,
+					KeepFolder:      subject.KeepFolder,
+					Policy:          api.ClientSearchPolicy{InfoHash: selected.InfoHash, Client: &selected.Client},
+					ForceRecheck:    new(true),
+					RequireInfoHash: true,
+				})
+				if err != nil {
+					return nil, nil, fmt.Errorf("recheck selected client torrent: %w", err)
+				}
+				for _, candidate := range rechecked.TorrentCandidates {
+					if strings.EqualFold(candidate.InfoHash, selected.InfoHash) && candidate.ContentSHA256 == selected.ContentSHA256 {
+						selected.Path = candidate.Path
+						return &selected, &found, nil
+					}
+				}
+				return nil, nil, errors.New("rechecked client torrent changed; prepare the input again")
+			}
 			return &selected, &found, nil
 		}
 	}

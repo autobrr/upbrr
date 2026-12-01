@@ -37,6 +37,8 @@ type SearchInput struct {
 	// FindAllCandidates requests additional exports after existing artifacts fail policy.
 	FindAllCandidates  bool
 	CompareSourceSizes bool
+	// RequireInfoHash prevents a pinned client lookup from falling back to ordinary search.
+	RequireInfoHash bool
 }
 
 // Disposition identifies whether a discovery request searched, was explicitly
@@ -130,6 +132,7 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 	started := time.Now()
 	result, err := m.clients.SearchPathedTorrents(ctx, api.ClientSubject{
 		InfoHash:           input.Policy.InfoHash,
+		RequireInfoHash:    input.RequireInfoHash,
 		SourcePath:         strings.TrimSpace(input.SourcePath),
 		FileList:           append([]string(nil), input.FileList...),
 		DiscType:           strings.TrimSpace(input.DiscType),
@@ -145,7 +148,7 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 		return Evidence{}, fmt.Errorf("client discovery: search canceled: %w", ctxErr)
 	}
 	if err != nil {
-		if errors.Is(err, internalerrors.ErrClientRecheckFailed) {
+		if input.RequireInfoHash || errors.Is(err, internalerrors.ErrClientRecheckFailed) {
 			return Evidence{}, fmt.Errorf("client discovery: %w", err)
 		}
 		logger.Debugf("client discovery: decision=degrade reason=search_failed")

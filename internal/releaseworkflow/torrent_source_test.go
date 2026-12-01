@@ -96,3 +96,62 @@ func TestCompositeTorrentSourceConflictRequiresAnExplicitChoice(t *testing.T) {
 		})
 	}
 }
+
+func TestCancelTorrentSourceConflictDuringFailedUploadRetry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	module, repository, uploads := newCompositeUploadTestModule(t)
+	uploads.failed = map[api.TrackerID]bool{"ALPHA": true}
+	started, err := module.StartUpload(ctx, testOwnerID, compositeUploadTestRequest(false, api.ReleaseWorkflowUploadModeUpload, "retry-source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := waitCompositeUploadTestOperation(t, module, started)
+	failed := approveCompositeUploadTrackers(t, module, approval, []api.TrackerID{"ALPHA"}, "approve-retry-source")
+	if failed.UploadResult == nil || failed.UploadResult.Status != api.StageStatusFailed {
+		t.Fatalf("expected retained failed upload, got %+v", failed.UploadResult)
+	}
+	uploads.torrentConflict = &TorrentSourceConflictError{
+		Fingerprint: testFingerprint(t, "retry-conflict"),
+		Conflict: api.TorrentSourceConflict{Candidates: []api.TorrentSourceSizeEvidence{{
+			Client:   "client",
+			Name:     "Example",
+			InfoHash: "old",
+			Status:   api.TorrentSourceSizeMismatched,
+			Differences: []api.TorrentSourceSizeDifference{{
+				Path:         "Example.mkv",
+				LocalBytes:   3,
+				TorrentBytes: 4,
+			}},
+		}}},
+		Options: []api.RequiredActionOption{{Value: api.TorrentSourceConflictCancel, Label: "Cancel"}},
+	}
+	blocked := executeCommand(t, module, RetryFailedUploadsCommand{
+		WorkflowID:       failed.Workflow.ID,
+		ExpectedRevision: failed.Workflow.Revision,
+		IdempotencyKey:   "retry-source-conflict",
+		Retry:            api.FailedTrackerRetryRef{Result: *failed.Workflow.UploadResult, TrackerIDs: []api.TrackerID{"ALPHA"}},
+	})
+	index := slices.IndexFunc(blocked.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+		return action.Kind == api.RequiredActionSelectTorrentSource
+	})
+	if index < 0 || blocked.Workflow.Status != api.WorkflowStatusBlocked {
+		t.Fatalf("retry did not pause on conflict: %+v", blocked.Workflow)
+	}
+	action := blocked.Workflow.RequiredActions[index]
+	canceled := executeCommand(t, module, ResolveActionCommand{
+		WorkflowID:       blocked.Workflow.ID,
+		ExpectedRevision: blocked.Workflow.Revision,
+		IdempotencyKey:   "cancel-retry-source",
+		Answer: api.RequiredActionAnswer{
+			ActionID:         action.ID,
+			WorkflowRevision: action.WorkflowRevision,
+			SelectedValues:   []string{api.TorrentSourceConflictCancel},
+		},
+	})
+	retained, err := repository.Load(ctx, testOwnerID, failed.Workflow.ID)
+	if err != nil || canceled.Workflow.Status != api.WorkflowStatusCanceled || canceled.Workflow.UploadResult != nil ||
+		retained.UploadResults[failed.UploadResult.ID].Status != api.StageStatusFailed {
+		t.Fatalf("retry cancellation damaged upload history: status=%s current=%v err=%v", canceled.Workflow.Status, canceled.Workflow.UploadResult, err)
+	}
+}

@@ -78,10 +78,9 @@ func (m *Module) resolveTorrentSourceAction(
 		return CommandResult{}, fmt.Errorf("%w: torrent source choice is not available", ErrInvalidTransition)
 	}
 	if value == api.TorrentSourceConflictCancel {
-		priorUpload := state.Workflow.UploadResult
-		result, err := m.cancelWorkflow(ctx, ownerID, state)
-		state.Workflow.UploadResult = priorUpload
-		return result, err
+		// Cancellation clears the current result reference with its dependencies.
+		// The prior immutable upload result remains in state.UploadResults.
+		return m.cancelWorkflow(ctx, ownerID, state)
 	}
 	decision.Choice.Value = value
 	state.Workflow.RequiredActions = slices.Delete(state.Workflow.RequiredActions, index, index+1)
