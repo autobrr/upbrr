@@ -52,7 +52,7 @@ type StructuredNamePolicy struct {
 	Authority []NameAuthority
 	Opaque    OpaqueNameMode
 	// MandatoryWhen optionally scopes mandatory naming. Before replacing an opaque
-	// name, it receives the provider-resolved primary title when available.
+	// name, it receives the provider-resolved document and primary title when available.
 	MandatoryWhen func(api.UploadSubject, string) bool
 	// Separator is empty for spaces, or "." for dotted tracker names.
 	Separator string
@@ -426,7 +426,9 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 			return ResolvedReleaseNames{}, err
 		}
 		title, _ := probe.Component(api.NameRoleTitle)
-		mandatory = policy.MandatoryWhen(subject, title.Value)
+		probeSubject := subject
+		probeSubject.GeneratedName = probe.document
+		mandatory = policy.MandatoryWhen(probeSubject, title.Value)
 	}
 	if opaque {
 		if !mandatory {

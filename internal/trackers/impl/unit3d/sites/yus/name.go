@@ -49,10 +49,17 @@ func requireYUSAnimeAKA(editor *trackers.NameEditor, meta api.UploadSubject, _ c
 		return fmt.Errorf("include YUS anime AKA: %w", err)
 	}
 	if !alternate.Present {
-		if locale, ok := editor.Component(api.NameRoleLocale); ok && locale.Present {
-			if err := editor.MoveBefore(api.NameRoleAlternateTitle, api.NameRoleLocale); err != nil {
-				return fmt.Errorf("move YUS anime AKA before locale: %w", err)
+		anchor := api.NameRoleLocale
+		if locale, _ := editor.Component(anchor); !locale.Present {
+			_, tvdb := trackers.CurrentTVDBNameDisambiguation(editor, meta)
+			year, _ := editor.Component(api.NameRoleYear)
+			if unit3d.Category(meta) != "TV" || !tvdb || !year.Present {
+				return nil
 			}
+			anchor = api.NameRoleYear
+		}
+		if err := editor.MoveBefore(api.NameRoleAlternateTitle, anchor); err != nil {
+			return fmt.Errorf("move YUS anime AKA before %s: %w", anchor, err)
 		}
 	}
 	return nil

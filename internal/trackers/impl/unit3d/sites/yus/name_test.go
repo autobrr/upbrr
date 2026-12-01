@@ -522,76 +522,98 @@ func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
 	policy := unit3d.NewWithProfile(Profile()).ReleaseNamePolicy()
 	opaque := "Catalog Upload-GRP"
 	for _, tc := range []struct {
-		name     string
-		anime    bool
-		aka      string
-		override *string
-		want     string
-		rebuilt  bool
+		name                string
+		anime               bool
+		aka                 string
+		override            *string
+		want                string
+		rebuilt             bool
+		withoutLocale       bool
+		providerReplacesAKA bool
 	}{
 		{
-name: "anime",
- anime: true,
- aka: "AKA Alternate",
- want: "IMDb Series AKA Alternate US 2026 S01E02 1080p WEB-DL H.265-GRP",
-},
+			name:  "anime",
+			anime: true,
+			aka:   "AKA Alternate",
+			want:  "IMDb Series AKA Alternate US 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
 		{
-name: "anime override",
- anime: true,
- aka: "AKA Alternate",
- override: &opaque,
- want: "IMDb Series AKA Alternate US 2026 S01E02 1080p WEB-DL H.265-GRP",
- rebuilt: true,
-},
+			name:     "anime override",
+			anime:    true,
+			aka:      "AKA Alternate",
+			override: &opaque,
+			want:     "IMDb Series AKA Alternate US 2026 S01E02 1080p WEB-DL H.265-GRP",
+			rebuilt:  true,
+		},
 		{
-name: "anime without alternate",
- anime: true,
- want: "IMDb Series US 2026 S01E02 1080p WEB-DL H.265-GRP",
-},
+			name:          "alternate before TVDB year without locale",
+			anime:         true,
+			aka:           "AKA Alternate",
+			withoutLocale: true,
+			want:          "IMDb Series AKA Alternate 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
 		{
-name: "anime override without distinct alternate",
- anime: true,
- aka: "AKA IMDb Series",
- override: &opaque,
- want: opaque,
-},
+			name:                "anime override with provider-replaced alternate",
+			anime:               true,
+			aka:                 "AKA IMDb Series",
+			providerReplacesAKA: true,
+			override:            &opaque,
+			want:                "IMDb Series AKA Hoshi no Monogatari US 2026 S01E02 1080p WEB-DL H.265-GRP",
+			rebuilt:             true,
+		},
 		{
-name: "anime override without alternate",
- anime: true,
- override: &opaque,
- want: opaque,
-},
+			name:  "anime without alternate",
+			anime: true,
+			want:  "IMDb Series US 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
 		{
-name: "non-anime",
- aka: "AKA Alternate",
- want: "IMDb Series US 2026 S01E02 1080p WEB-DL H.265-GRP",
-},
+			name:     "anime override without distinct alternate",
+			anime:    true,
+			aka:      "AKA IMDb Series",
+			override: &opaque,
+			want:     opaque,
+		},
 		{
-name: "non-anime override",
- aka: "AKA Alternate",
- override: &opaque,
- want: opaque,
-},
+			name:     "anime override without alternate",
+			anime:    true,
+			override: &opaque,
+			want:     opaque,
+		},
+		{
+			name: "non-anime",
+			aka:  "AKA Alternate",
+			want: "IMDb Series US 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
+		{
+			name:     "non-anime override",
+			aka:      "AKA Alternate",
+			override: &opaque,
+			want:     opaque,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			title := "Series"
+			if tc.providerReplacesAKA {
+				title = "Hoshi no Monogatari"
+			}
 			subject := yusSubject(t, api.ReleaseNameRequest{
-				Category: "TV",
- Type: "WEBDL",
- Title: "Series",
- Year: 2026,
- SearchYear: "2026",
-				AltTitle: tc.aka,
- Season: "S01",
- Episode: "E02",
- Resolution: "1080p",
- VideoEncode: "H.265",
- Tag: "-GRP",
+				Category:    "TV",
+				Type:        "WEBDL",
+				Title:       title,
+				Year:        2026,
+				SearchYear:  "2026",
+				AltTitle:    tc.aka,
+				Season:      "S01",
+				Episode:     "E02",
+				Resolution:  "1080p",
+				VideoEncode: "H.265",
+				Tag:         "-GRP",
 			})
 			subject.Anime = tc.anime
-			subject.NamePresentation.OmitAlternateTitle = true
+			subject.NamePresentation.OmitAlternateTitle = !tc.providerReplacesAKA
 			for i := range subject.GeneratedName.Components {
 				c := &subject.GeneratedName.Components[i]
-				if c.Role == api.NameRoleAlternateTitle {
+				if c.Role == api.NameRoleAlternateTitle && !tc.providerReplacesAKA {
 					c.AvailableValue, c.Value, c.Present = c.Value, "", false
 					c.Manual = true
 				}
@@ -600,25 +622,28 @@ name: "non-anime override",
 			subject.Identity.IMDBID = 1
 			subject.ProviderMetadata = api.SourceScopedMetadata{
 				SourcePath: subject.SourcePath,
- Generation: 1,
-				IMDB: &api.IMDBMetadata{IMDBID: 1, Title: "IMDb Series"},
+				Generation: 1,
+				IMDB:       &api.IMDBMetadata{IMDBID: 1, Title: "IMDb Series"},
 				TVDB: &api.TVDBMetadata{
-TVDBID: 1,
- NameEnglish: "TVDB Series",
- NameDisambiguation: api.TVDBNameDisambiguation{
-					CanonicalName: "TVDB Series",
- Status: api.MetadataEvidenceStatusComplete,
- Source: "tvdb-name/v1",
-					IncludeYear: true,
- IncludeLocale: true,
- Locale: "US",
+					TVDBID:      1,
+					NameEnglish: "TVDB Series",
+					NameDisambiguation: api.TVDBNameDisambiguation{
+						CanonicalName: "TVDB Series",
+						Status:        api.MetadataEvidenceStatusComplete,
+						Source:        "tvdb-name/v1",
+						IncludeYear:   true,
+						IncludeLocale: !tc.withoutLocale,
+						Locale:        "US",
+					},
 				},
-},
+			}
+			if tc.providerReplacesAKA {
+				subject.ProviderMetadata.IMDB.AKA = title
 			}
 			prepared, failure := trackers.PrepareInputWithReleaseNamePolicy(trackers.PreparationInput{
-				Tracker: "YUS",
- Meta: subject,
- RequestedUploadName: tc.override,
+				Tracker:             "YUS",
+				Meta:                subject,
+				RequestedUploadName: tc.override,
 			}, policy)
 			if failure != nil {
 				t.Fatal(failure)
