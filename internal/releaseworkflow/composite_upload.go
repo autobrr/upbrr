@@ -2111,6 +2111,8 @@ func compositeUploadResult(result CommandResult) *api.WorkflowOperationResult {
 
 func compositeUploadFeedbackActionKind(kind api.ReleaseWorkflowUploadFeedbackKind) api.RequiredActionKind {
 	switch kind {
+	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection:
+		return api.RequiredActionSelectTorrentSource
 	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection:
 		return api.RequiredActionSelectPlaylist
 	case api.ReleaseWorkflowUploadFeedbackMetadataSelection:
@@ -2148,6 +2150,8 @@ func compositeUploadFeedbackActionKind(kind api.ReleaseWorkflowUploadFeedbackKin
 func normalizedCompositeFeedback(feedback api.ReleaseWorkflowUploadFeedback) compositeUploadFeedbackResponse {
 	response := compositeUploadFeedbackResponse{Kind: feedback.Response.Kind}
 	switch feedback.Response.Kind {
+	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection:
+		response.SelectedValues = []string{feedback.Response.TorrentSourceSelection.Selection}
 	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection:
 		response.SelectedValues = cloneTrimmedStrings(feedback.Response.PlaylistSelection.Selected)
 		response.UseAll = feedback.Response.PlaylistSelection.UseAll
@@ -2246,6 +2250,9 @@ func (m *Module) SubmitUploadFeedback(
 		if state.Composite == nil {
 			return CommandResult{}, fmt.Errorf("%w: composite upload session is unavailable", ErrInvalidTransition)
 		}
+		if state.Workflow.Status == api.WorkflowStatusCanceled {
+			return m.Current(ctx, ownerID, workflowID)
+		}
 		compositeReceipt, retained := state.Composite.FeedbackReceipts[feedback.IdempotencyKey]
 		if !retained {
 			return m.Current(ctx, ownerID, workflowID)
@@ -2300,6 +2307,9 @@ func (m *Module) SubmitUploadFeedback(
 	result, err := m.execute(ctx, ownerID, feedbackCommand)
 	if err != nil {
 		return CommandResult{}, err
+	}
+	if result.Workflow.Status == api.WorkflowStatusCanceled {
+		return m.Current(ctx, ownerID, workflowID)
 	}
 	state, err = m.repository.Load(ctx, ownerID, workflowID)
 	if err != nil {
@@ -2430,6 +2440,25 @@ func (m *Module) applyCompositeUploadFeedback(
 		resolvedByCommand = true
 	}
 	switch command.Response.Kind {
+	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection:
+		if action.Kind != api.RequiredActionSelectTorrentSource {
+			return CommandResult{}, fmt.Errorf("%w: torrent source feedback does not match action", ErrInvalidTransition)
+		}
+		resolved, err := m.resolveAction(ctx, ownerID, state, nextRevision, now, ResolveActionCommand{
+			WorkflowID:       command.WorkflowID,
+			ExpectedRevision: command.ExpectedRevision,
+			Answer: api.RequiredActionAnswer{
+				ActionID:         action.ID,
+				WorkflowRevision: command.ExpectedRevision,
+				SelectedValues:   command.Response.SelectedValues,
+			},
+			IdempotencyKey: command.IdempotencyKey,
+		})
+		if err != nil {
+			return CommandResult{}, err
+		}
+		result = resolved
+		resolvedByCommand = true
 	case api.ReleaseWorkflowUploadFeedbackComparisonApproval:
 		if !command.Response.Confirmed || state.Workflow.Media == nil {
 			return CommandResult{}, fmt.Errorf("%w: comparison approval requires retained media and explicit confirmation", ErrInvalidTransition)

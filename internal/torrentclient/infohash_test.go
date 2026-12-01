@@ -588,3 +588,87 @@ func TestInfoHashPolicyRetryFindsOrdinaryAlternatives(t *testing.T) {
 		t.Fatal("ordinary discovery ignored the selected client's failure")
 	}
 }
+
+func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "Example.Release.2026.mkv")
+	matchingHash, matchingData := createTestTorrent(t, dir, filepath.Base(source), 22)
+	artifact, err := metainfo.Load(bytes.NewReader(matchingData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := artifact.UnmarshalInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	localBytes := info.Length
+	info.Length++
+	artifact.InfoBytes, err = bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badHash := artifact.HashInfoBytes().String()
+	badData, err := bencode.Marshal(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newClient := func(hash string, data []byte) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2/torrents/search":
+				_ = json.NewEncoder(w).Encode([]qbittorrent.Torrent{{
+					Hash:        hash,
+					Name:        filepath.Base(source),
+					ContentPath: source,
+				}})
+			case "/api/v2/torrents/properties":
+				_ = json.NewEncoder(w).Encode(qbittorrent.TorrentProperties{})
+			case "/api/v2/torrents/export":
+				_, _ = w.Write(data)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	cfg := config.Config{
+		MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(dir, "db.sqlite")},
+		ClientSetup:  config.ClientSetupConfig{DefaultClient: "matching", SearchClients: config.CSVList{"matching", "different"}},
+		TorrentClients: map[string]config.TorrentClientConfig{
+			"matching":  {Type: "qui", QuiProxyURL: newClient(matchingHash, matchingData)},
+			"different": {Type: "qui", QuiProxyURL: newClient(badHash, badData)},
+		},
+	}
+	clients := NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t))
+	result, err := clients.SearchPathedTorrents(t.Context(), api.ClientSubject{
+		SourcePath:         source,
+		FileList:           []string{source},
+		CompareSourceSizes: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.TorrentCandidates) != 1 || result.TorrentCandidates[0].InfoHash != matchingHash ||
+		result.TorrentCandidates[0].Client != "matching" || result.SourceSizeSearchIncomplete {
+		t.Fatalf("reusable candidates = %+v, search incomplete = %t", result.TorrentCandidates, result.SourceSizeSearchIncomplete)
+	}
+	byClient := make(map[string]api.TorrentSourceSizeEvidence)
+	for _, evidence := range result.TorrentSourceSizes {
+		byClient[evidence.Client] = evidence
+	}
+	matching, different := byClient["matching"], byClient["different"]
+	if len(byClient) != 2 || matching.InfoHash != matchingHash || matching.Status != api.TorrentSourceSizeMatched ||
+		different.InfoHash != badHash || different.Status != api.TorrentSourceSizeMismatched || len(different.Differences) != 1 {
+		t.Fatalf("expected both client outcomes, got %+v", result.TorrentSourceSizes)
+	}
+	want := api.TorrentSourceSizeDifference{
+		Path:         filepath.Base(source),
+		LocalBytes:   localBytes,
+		TorrentBytes: localBytes + 1,
+	}
+	if different.Differences[0] != want {
+		t.Fatalf("difference = %+v, want %+v", different.Differences[0], want)
+	}
+}

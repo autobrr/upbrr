@@ -9,8 +9,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
 	"github.com/autobrr/upbrr/internal/logging"
@@ -33,7 +35,8 @@ type SearchInput struct {
 	// ForceRecheck forwards an explicit hash-recheck choice to the selected client.
 	ForceRecheck *bool
 	// FindAllCandidates requests additional exports after existing artifacts fail policy.
-	FindAllCandidates bool
+	FindAllCandidates  bool
+	CompareSourceSizes bool
 }
 
 // Disposition identifies whether a discovery request searched, was explicitly
@@ -56,7 +59,11 @@ type Evidence struct {
 	// TorrentPath is the reusable local metainfo path returned by the client search.
 	TorrentPath string
 	// TorrentCandidates carries captured alternatives with their own infohashes.
-	TorrentCandidates []api.ClientTorrentCandidate
+	TorrentCandidates          []api.ClientTorrentCandidate
+	SourceSizeInventory        api.WorkflowFingerprint
+	SourceSizeScannedAt        time.Time
+	TorrentSourceSizes         []api.TorrentSourceSizeEvidence
+	SourceSizeSearchIncomplete bool
 	// TorrentDataVerified reports that TorrentPath belongs to a complete client
 	// record whose content path exactly matched the searched source.
 	TorrentDataVerified bool
@@ -120,13 +127,15 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 	}
 
 	logger.Debugf("client discovery: decision=start files=%d disc=%t", len(input.FileList), strings.TrimSpace(input.DiscType) != "")
+	started := time.Now()
 	result, err := m.clients.SearchPathedTorrents(ctx, api.ClientSubject{
-		InfoHash:          input.Policy.InfoHash,
-		SourcePath:        strings.TrimSpace(input.SourcePath),
-		FileList:          append([]string(nil), input.FileList...),
-		DiscType:          strings.TrimSpace(input.DiscType),
-		KeepFolder:        input.KeepFolder,
-		FindAllCandidates: input.FindAllCandidates,
+		InfoHash:           input.Policy.InfoHash,
+		SourcePath:         strings.TrimSpace(input.SourcePath),
+		FileList:           append([]string(nil), input.FileList...),
+		DiscType:           strings.TrimSpace(input.DiscType),
+		KeepFolder:         input.KeepFolder,
+		FindAllCandidates:  input.FindAllCandidates,
+		CompareSourceSizes: input.CompareSourceSizes,
 		ClientOverrides: api.ClientOverrides{
 			Client:       cloneString(input.Policy.Client),
 			ForceRecheck: cloneBool(input.ForceRecheck),
@@ -147,6 +156,9 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 		evidence.TorrentDataVerified = false
 	}
 	evidence.Disposition = DispositionSearched
+	if input.CompareSourceSizes && evidence.SourceSizeInventory != "" {
+		evidence.SourceSizeScannedAt = started
+	}
 	logger.Debugf(
 		"client discovery: decision=complete matched=%t trackers=%d ids=%d reusable_torrent=%t",
 		evidence.FoundTrackerMatch,
@@ -160,17 +172,24 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 // normalizeEvidence detaches slices and maps from the client result and applies
 // the canonical tracker-name and whitespace normalization used by all callers.
 func normalizeEvidence(value api.ClientSearchResult) Evidence {
+	sizes := slices.Clone(value.TorrentSourceSizes)
+	for i := range sizes {
+		sizes[i].Differences = slices.Clone(sizes[i].Differences)
+	}
 	return Evidence{
-		InfoHash:            strings.TrimSpace(value.InfoHash),
-		TorrentPath:         strings.TrimSpace(value.TorrentPath),
-		TorrentCandidates:   append([]api.ClientTorrentCandidate(nil), value.TorrentCandidates...),
-		TorrentDataVerified: value.TorrentDataVerified,
-		TrackerIDs:          normalizeTrackerIDs(value.TrackerIDs),
-		FoundTrackerMatch:   value.FoundTrackerMatch,
-		TorrentComments:     cloneTorrentMatches(value.TorrentComments),
-		PieceSizeConstraint: strings.TrimSpace(value.PieceSizeConstraint),
-		FoundPreferredPiece: strings.TrimSpace(value.FoundPreferredPiece),
-		MatchedTrackers:     normalizeTrackers(value.MatchedTrackers),
+		SourceSizeInventory:        value.SourceSizeInventory,
+		TorrentSourceSizes:         sizes,
+		SourceSizeSearchIncomplete: value.SourceSizeSearchIncomplete,
+		InfoHash:                   strings.TrimSpace(value.InfoHash),
+		TorrentPath:                strings.TrimSpace(value.TorrentPath),
+		TorrentCandidates:          append([]api.ClientTorrentCandidate(nil), value.TorrentCandidates...),
+		TorrentDataVerified:        value.TorrentDataVerified,
+		TrackerIDs:                 normalizeTrackerIDs(value.TrackerIDs),
+		FoundTrackerMatch:          value.FoundTrackerMatch,
+		TorrentComments:            cloneTorrentMatches(value.TorrentComments),
+		PieceSizeConstraint:        strings.TrimSpace(value.PieceSizeConstraint),
+		FoundPreferredPiece:        strings.TrimSpace(value.FoundPreferredPiece),
+		MatchedTrackers:            normalizeTrackers(value.MatchedTrackers),
 	}
 }
 

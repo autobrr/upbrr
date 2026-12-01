@@ -44,6 +44,8 @@ export function WorkflowRequiredActions({
   onScreenshotsPage = false,
   deferredMediaActions,
   onConfirm,
+  onSelectTorrentSource,
+  torrentSourceBusy = false,
   onNavigate,
 }: Readonly<{
   continuation?: WorkflowContinuation | null;
@@ -51,6 +53,8 @@ export function WorkflowRequiredActions({
   deferredMediaActions?: readonly RequiredAction[];
   onConfirm: (action: RequiredAction, confirmed?: boolean) => void;
   onNavigate: (route: ReleaseRoute) => void;
+  onSelectTorrentSource?: (action: RequiredAction, selection: string) => void;
+  torrentSourceBusy?: boolean;
 }>) {
   const actions = (continuation?.requiredActions || []).filter(
     (action) =>
@@ -100,7 +104,47 @@ export function WorkflowRequiredActions({
               <p className="text-muted-foreground text-xs">
                 Action: {action.kind.replaceAll("_", " ")}
               </p>
-              {action.kind === "authorize_rules" ? (
+              {action.kind === "select_torrent_source" && action.torrentSourceConflict ? (
+                <>
+                  <ul className="grid gap-2 break-words text-sm">
+                    {action.torrentSourceConflict.candidates.map((candidate) => (
+                      <li key={JSON.stringify([candidate.client, candidate.infoHash])}>
+                        <strong>{candidate.name}</strong> on {candidate.client} (
+                        {candidate.infoHash}): {candidate.status}
+                        {candidate.differences?.length ? (
+                          <ul className="ml-4 list-disc">
+                            {candidate.differences.map((size) => (
+                              <li key={size.path}>
+                                {size.path}: local {size.localBytes} B; torrent {size.torrentBytes}{" "}
+                                B (difference {size.torrentBytes - size.localBytes} B)
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                  {action.torrentSourceConflict.searchIncomplete && (
+                    <p>Some clients or torrents could not be checked.</p>
+                  )}
+                  <p className="text-muted-foreground text-sm">
+                    Selecting a source does not upload. Retry the previous step after selecting.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {action.options?.map((option) => (
+                      <button
+                        className="ghost"
+                        disabled={torrentSourceBusy || !onSelectTorrentSource}
+                        key={option.value}
+                        type="button"
+                        onClick={() => onSelectTorrentSource?.(action, option.value)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : action.kind === "authorize_rules" ? (
                 <div>
                   <button className="ghost" type="button" onClick={() => onConfirm(action, true)}>
                     Continue upload

@@ -807,6 +807,7 @@ type uploadPlanBuilderFake struct {
 	failed            map[api.TrackerID]bool
 	preparationFailed map[api.TrackerID]bool
 	clientRetries     int
+	torrentConflict   *TorrentSourceConflictError
 }
 
 func (f *uploadPlanBuilderFake) Fingerprint(
@@ -846,6 +847,10 @@ func (f *uploadPlanBuilderFake) Build(
 	f.builds++
 	f.options = append(f.options, options)
 	f.contexts = append(f.contexts, ctx)
+	if conflict := f.torrentConflict; conflict != nil && (options.TorrentSourceChoice == nil ||
+		options.TorrentSourceChoice.Value != "confirmed-source" || options.TorrentSourceChoice.Fingerprint != conflict.Fingerprint) {
+		return api.UploadPlan{}, nil, conflict
+	}
 	fingerprint, err := f.Fingerprint(ctx, projections, dupes, media, descriptions, options)
 	if err != nil {
 		return api.UploadPlan{}, nil, err

@@ -279,4 +279,6 @@ Use **Dry Run** on the Upload page and disable client injection for the first te
 
 When a dry run requests a preparation decision, answer it to continue that same dry run automatically. Client injection remains pending until preparation is ready; no second **Run dry run** click is needed. The original skip-client-injection choice remains in effect.
 
+A torrent source size conflict is separate from tracker preparation. Compare the selected files' reported sizes and choose an eligible existing torrent or cancel. If none is eligible, cancel and check your input and client torrents. Selecting one does not start the upload or inject into your client. Retry the dry run or upload yourself after choosing.
+
 See [Upload workflow](../workflow/index.md) for stage ownership and review boundaries.

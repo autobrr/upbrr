@@ -235,7 +235,7 @@ func TestWorkflowAlternativeSearchForwardsExplicitRecheck(t *testing.T) {
 		ForceRecheck:          true,
 		TorrentOverrides:      api.TorrentOverrides{NoHash: new(true)},
 	}
-	_, err := builder.prepareWorkflowTorrent(t.Context(), subject, input)
+	_, err := builder.prepareWorkflowTorrent(t.Context(), subject, input, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestWorkflowAlternativeSearchForwardsExplicitRecheck(t *testing.T) {
 	}
 	builder.torrents = torrent.NewService(api.NopLogger{}, t.TempDir()) // force a fresh alternative search, rather than a retained compatible base.
 	clients.err = internalerrors.ErrClientRecheckFailed
-	_, err = builder.prepareWorkflowTorrent(t.Context(), subject, input)
+	_, err = builder.prepareWorkflowTorrent(t.Context(), subject, input, nil)
 	if !errors.Is(err, internalerrors.ErrClientRecheckFailed) {
 		t.Fatalf("alternative search hid explicit recheck failure: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestWorkflowSearchesWhenAdjacentArtifactFailsPolicy(t *testing.T) {
 		SourceSize:       11,
 		Trackers:         []string{"PTP"},
 		TorrentOverrides: api.TorrentOverrides{NoHash: new(true)},
-	})
+	}, nil)
 	if err != nil || clients.searches != 1 || result.InfoHash != candidates[1].InfoHash {
 		t.Fatalf("alternative not selected: searches=%d result=%+v err=%v", clients.searches, result, err)
 	}
@@ -353,7 +353,7 @@ func TestWorkflowSearchesFurtherOnlyWhenPolicyRequiresIt(t *testing.T) {
 			result, err := builder.prepareWorkflowTorrent(ctx, api.UploadSubject{
 				ClientSearchPerformed: !test.skipSearch,
 				ClientSearchPolicy:    policy,
-			}, input)
+			}, input, nil)
 			if err != nil || result.Path == "" || clients.searches != test.wantSearches || (pieceWork.Load() > 0) != test.wantHashing {
 				t.Fatalf("result=%+v searches=%d pieces=%d err=%v", result, clients.searches, pieceWork.Load(), err)
 			}
@@ -379,12 +379,12 @@ func TestWorkflowNoHashSkipsOnlyIncompatibleTrackerPolicies(t *testing.T) {
 		ClientTorrentInfoHash: candidates[0].InfoHash,
 		TorrentOverrides:      api.TorrentOverrides{NoHash: new(true)},
 	}
-	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input)
+	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input, nil)
 	if err != nil || result.InfoHash != candidates[0].InfoHash || len(result.SkippedTrackers) != 1 || result.SkippedTrackers[0] != "PTP" || len(result.RehashedTrackers) != 0 {
 		t.Fatalf("nohash did not preserve compatible lanes: hash=%s skipped=%v rehashed=%v err=%v", result.InfoHash, result.SkippedTrackers, result.RehashedTrackers, err)
 	}
 	input.Trackers = []string{"PTP"}
-	result, err = builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input)
+	result, err = builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input, nil)
 	if err != nil || result.Path != candidates[0].Path || result.InfoHash != candidates[0].InfoHash || len(result.SkippedTrackers) != 1 || result.SkippedTrackers[0] != "PTP" || len(result.RehashedTrackers) != 0 {
 		t.Fatalf("source-valid policy skip failed: artifact=%t skipped=%v err=%v", result.Path != "", result.SkippedTrackers, err)
 	}
@@ -392,7 +392,7 @@ func TestWorkflowNoHashSkipsOnlyIncompatibleTrackerPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	input.ForceRecheck = true
-	if _, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input); err == nil {
+	if _, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input, nil); err == nil {
 		t.Fatal("all-policy skip ignored mismatched media during explicit recheck")
 	}
 }
@@ -509,7 +509,7 @@ func TestWorkflowSearchesExactFileBeforeConvertingWrapper(t *testing.T) {
 		ClientTorrentCandidates: []api.ClientTorrentCandidate{{Path: wrapper, InfoHash: wrappedMeta.HashInfoBytes().String()}},
 		TorrentOverrides:        api.TorrentOverrides{NoHash: new(true)},
 	}
-	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{ClientSearchPerformed: true}, input)
+	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{ClientSearchPerformed: true}, input, nil)
 	if err != nil || result.InfoHash != exactMeta.HashInfoBytes().String() || clients.searches != 1 {
 		t.Fatalf("exact alternative should precede wrapper conversion: result=%+v searches=%d err=%v", result, clients.searches, err)
 	}
@@ -576,7 +576,7 @@ func TestWorkflowSelectsPreferredDiscoveredWrapperWithoutSearching(t *testing.T)
 		Trackers:                []string{"EXAMPLE"},
 		ClientTorrentCandidates: candidates,
 		TorrentOverrides:        api.TorrentOverrides{NoHash: new(true)},
-	})
+	}, nil)
 	if err != nil || clients.searches != 0 || pieceWork.Load() != 0 {
 		t.Fatalf("known candidates should require no search or hashing: searches=%d pieces=%d err=%v", clients.searches, pieceWork.Load(), err)
 	}

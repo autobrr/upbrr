@@ -4445,6 +4445,60 @@ describe("useReleaseSession", () => {
     },
   );
 
+  it("settles a torrent source conflict without continuing to dry run or upload", async () => {
+    const workflowID = "workflow-torrent-source";
+    window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);
+    const action = {
+      createdAt: "2026-07-20T00:00:00Z",
+      id: "torrent-source-action",
+      kind: "select_torrent_source" as const,
+      prompt: "Check the torrent source sizes.",
+      status: "pending" as const,
+      workflowRevision: 7,
+      options: [{ label: "Use matching source", value: "matching-source" }],
+    };
+    const base = workflowCurrent(workflowID, 7);
+    const retained: ReleaseWorkflowCurrent = {
+      ...base,
+      workflow: { ...base.workflow, status: "blocked", requiredActions: [action] },
+      continuation: { ...base.continuation, requiredActions: [action] },
+    };
+    const continueWorkflow = vi.fn(async () => workflowCurrent(workflowID, 8));
+    const { result, unmount } = renderHook(useReleaseSession, {
+      wrapper: wrapperFor(
+        portsFor({
+          resumeWorkflowID: workflowID,
+          workflow: workflowPorts({ current: async () => retained, continue: continueWorkflow }),
+        }),
+      ),
+    });
+    await waitFor(() => expect(result.current.workflow.view.status).toBe("ready"));
+    await act(async () => {
+      await result.current.workflow.selectTorrentSource(
+        { ...action, workflowRevision: 6 },
+        "matching-source",
+      );
+    });
+    expect(continueWorkflow).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(await result.current.workflow.selectTorrentSource(action, "matching-source")).toBe(
+        true,
+      );
+    });
+    expect(continueWorkflow).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        authority: { workflowId: workflowID, expectedRevision: 7 },
+        goal: "descriptions_ready",
+        answers: [
+          { actionId: action.id, workflowRevision: 7, selectedValues: ["matching-source"] },
+        ],
+      }),
+      expect.any(AbortSignal),
+    );
+    unmount();
+    window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
+  });
+
   it("submits a release-wide modified-source refusal once", async () => {
     const workflowID = "workflow-modified-release";
     window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);

@@ -441,9 +441,10 @@ func validateReleaseWorkflowUploadExternalIDs(ids ReleaseWorkflowUploadExternalI
 type ReleaseWorkflowUploadFeedbackKind string
 
 const (
-	ReleaseWorkflowUploadFeedbackPlaylistSelection  ReleaseWorkflowUploadFeedbackKind = "playlistSelection"
-	ReleaseWorkflowUploadFeedbackMetadataSelection  ReleaseWorkflowUploadFeedbackKind = "metadataSelection"
-	ReleaseWorkflowUploadFeedbackRescanConfirmation ReleaseWorkflowUploadFeedbackKind = "rescanConfirmation"
+	ReleaseWorkflowUploadFeedbackTorrentSourceSelection ReleaseWorkflowUploadFeedbackKind = "torrentSourceSelection"
+	ReleaseWorkflowUploadFeedbackPlaylistSelection      ReleaseWorkflowUploadFeedbackKind = "playlistSelection"
+	ReleaseWorkflowUploadFeedbackMetadataSelection      ReleaseWorkflowUploadFeedbackKind = "metadataSelection"
+	ReleaseWorkflowUploadFeedbackRescanConfirmation     ReleaseWorkflowUploadFeedbackKind = "rescanConfirmation"
 	// Deprecated: tracker authentication must be resolved outside upload workflows.
 	ReleaseWorkflowUploadFeedbackTrackerAuthentication ReleaseWorkflowUploadFeedbackKind = "trackerAuthentication"
 	// Deprecated: tracker two-factor authentication must be resolved outside upload workflows.
@@ -477,23 +478,29 @@ type ReleaseWorkflowUploadFeedback struct {
 // ReleaseWorkflowUploadFeedbackResponse is a strict discriminated response
 // object with exactly one member matching Kind.
 type ReleaseWorkflowUploadFeedbackResponse struct {
-	Kind                  ReleaseWorkflowUploadFeedbackKind           `json:"kind"`
-	PlaylistSelection     *ReleaseWorkflowUploadPlaylistSelection     `json:"playlistSelection,omitempty"`
-	MetadataSelection     *ReleaseWorkflowUploadMetadataSelection     `json:"metadataSelection,omitempty"`
-	RescanConfirmation    *ReleaseWorkflowUploadConfirmation          `json:"rescanConfirmation,omitempty"`
-	TrackerAuthentication *ReleaseWorkflowUploadTrackerAuthentication `json:"trackerAuthentication,omitempty"`
-	TwoFactor             *ReleaseWorkflowUploadTwoFactor             `json:"twoFactor,omitempty"`
-	TrackerInput          *ReleaseWorkflowUploadTrackerInput          `json:"trackerInput,omitempty"`
-	Questionnaire         *ReleaseWorkflowUploadQuestionnaire         `json:"questionnaire,omitempty"`
-	RuleAuthorization     *ReleaseWorkflowUploadConfirmation          `json:"ruleAuthorization,omitempty"`
-	TrackerPreparation    *ReleaseWorkflowUploadConfirmation          `json:"trackerPreparation,omitempty"`
-	DuplicateReview       *ReleaseWorkflowUploadDuplicateReview       `json:"duplicateReview,omitempty"`
-	TrackerApproval       *ReleaseWorkflowUploadTrackerApproval       `json:"trackerApproval,omitempty"`
-	ComparisonApproval    *ReleaseWorkflowUploadComparisonApproval    `json:"comparisonApproval,omitempty"`
+	Kind                   ReleaseWorkflowUploadFeedbackKind            `json:"kind"`
+	TorrentSourceSelection *ReleaseWorkflowUploadTorrentSourceSelection `json:"torrentSourceSelection,omitempty"`
+	PlaylistSelection      *ReleaseWorkflowUploadPlaylistSelection      `json:"playlistSelection,omitempty"`
+	MetadataSelection      *ReleaseWorkflowUploadMetadataSelection      `json:"metadataSelection,omitempty"`
+	RescanConfirmation     *ReleaseWorkflowUploadConfirmation           `json:"rescanConfirmation,omitempty"`
+	TrackerAuthentication  *ReleaseWorkflowUploadTrackerAuthentication  `json:"trackerAuthentication,omitempty"`
+	TwoFactor              *ReleaseWorkflowUploadTwoFactor              `json:"twoFactor,omitempty"`
+	TrackerInput           *ReleaseWorkflowUploadTrackerInput           `json:"trackerInput,omitempty"`
+	Questionnaire          *ReleaseWorkflowUploadQuestionnaire          `json:"questionnaire,omitempty"`
+	RuleAuthorization      *ReleaseWorkflowUploadConfirmation           `json:"ruleAuthorization,omitempty"`
+	TrackerPreparation     *ReleaseWorkflowUploadConfirmation           `json:"trackerPreparation,omitempty"`
+	DuplicateReview        *ReleaseWorkflowUploadDuplicateReview        `json:"duplicateReview,omitempty"`
+	TrackerApproval        *ReleaseWorkflowUploadTrackerApproval        `json:"trackerApproval,omitempty"`
+	ComparisonApproval     *ReleaseWorkflowUploadComparisonApproval     `json:"comparisonApproval,omitempty"`
 	// Deprecated: retained for v1 decoding compatibility.
 	UploadApproval *ReleaseWorkflowUploadApproval       `json:"uploadApproval,omitempty"`
 	Reprepare      *ReleaseWorkflowUploadReprepare      `json:"reprepare,omitempty"`
 	Reconciliation *ReleaseWorkflowUploadReconciliation `json:"reconciliation,omitempty"`
+}
+
+// ReleaseWorkflowUploadTorrentSourceSelection selects one offered source or cancels.
+type ReleaseWorkflowUploadTorrentSourceSelection struct {
+	Selection string `json:"selection"`
 }
 
 // ReleaseWorkflowUploadPlaylistSelection replaces retained playlist selection.
@@ -600,6 +607,7 @@ func (f ReleaseWorkflowUploadFeedback) Validate() error {
 		kind    ReleaseWorkflowUploadFeedbackKind
 		present bool
 	}{
+		{ReleaseWorkflowUploadFeedbackTorrentSourceSelection, f.Response.TorrentSourceSelection != nil},
 		{ReleaseWorkflowUploadFeedbackPlaylistSelection, f.Response.PlaylistSelection != nil},
 		{ReleaseWorkflowUploadFeedbackMetadataSelection, f.Response.MetadataSelection != nil},
 		{ReleaseWorkflowUploadFeedbackRescanConfirmation, f.Response.RescanConfirmation != nil},
@@ -628,6 +636,11 @@ func (f ReleaseWorkflowUploadFeedback) Validate() error {
 		return errors.New("feedback response requires exactly one member matching kind")
 	}
 	switch f.Response.Kind {
+	case ReleaseWorkflowUploadFeedbackTorrentSourceSelection:
+		selection := f.Response.TorrentSourceSelection.Selection
+		if selection == "" || strings.TrimSpace(selection) != selection {
+			return errors.New("torrent source feedback requires one exact selection")
+		}
 	case ReleaseWorkflowUploadFeedbackComparisonApproval:
 		if !f.Response.ComparisonApproval.Confirmed || f.Response.ComparisonApproval.ExpectedFingerprint == "" {
 			return errors.New("comparison review requires explicit confirmation of the retained fingerprint")

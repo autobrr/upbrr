@@ -131,37 +131,39 @@ func (b workflowUploadPlanBuilder) Fingerprint(
 		options.NoSeed = true
 	}
 	fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
-		ProjectionSet    api.TrackerReleaseProjectionSetRef
-		Projection       api.WorkflowFingerprint
-		ProjectionPolicy api.WorkflowFingerprint
-		ExecutionMode    api.WorkflowExecutionMode
-		Dupes            api.DupeAssessmentRef
-		DupeInput        api.WorkflowFingerprint
-		Media            api.MediaArtifactSetRef
-		MediaCapture     api.WorkflowFingerprint
-		Descriptions     api.DescriptionSetRef
-		Description      api.WorkflowFingerprint
-		NoSeed           bool
-		RehashCooldown   int
-		TrackerIDs       []api.TrackerID
-		TrackerApproval  *api.TrackerApprovalSnapshotRef
-		Authority        api.WorkflowFingerprint
+		ProjectionSet       api.TrackerReleaseProjectionSetRef
+		Projection          api.WorkflowFingerprint
+		ProjectionPolicy    api.WorkflowFingerprint
+		ExecutionMode       api.WorkflowExecutionMode
+		Dupes               api.DupeAssessmentRef
+		DupeInput           api.WorkflowFingerprint
+		Media               api.MediaArtifactSetRef
+		MediaCapture        api.WorkflowFingerprint
+		Descriptions        api.DescriptionSetRef
+		Description         api.WorkflowFingerprint
+		NoSeed              bool
+		RehashCooldown      int
+		TrackerIDs          []api.TrackerID
+		TrackerApproval     *api.TrackerApprovalSnapshotRef
+		Authority           api.WorkflowFingerprint
+		TorrentSourceChoice *releaseworkflow.TorrentSourceChoice `json:",omitempty"`
 	}{
-		ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
-		Projection:       projections.InputFingerprint,
-		ProjectionPolicy: projections.PolicyFingerprint,
-		ExecutionMode:    api.NormalizeWorkflowExecutionMode(projections.ExecutionMode),
-		Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
-		DupeInput:        dupes.InputFingerprint,
-		Media:            api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
-		MediaCapture:     media.CaptureFingerprint,
-		Descriptions:     api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
-		Description:      descriptions.InputFingerprint,
-		NoSeed:           options.NoSeed,
-		RehashCooldown:   b.config.TorrentCreation.RehashCooldown,
-		TrackerIDs:       append([]api.TrackerID(nil), options.TrackerIDs...),
-		TrackerApproval:  options.TrackerApproval,
-		Authority:        options.AuthorityFingerprint,
+		ProjectionSet:       api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
+		Projection:          projections.InputFingerprint,
+		ProjectionPolicy:    projections.PolicyFingerprint,
+		ExecutionMode:       api.NormalizeWorkflowExecutionMode(projections.ExecutionMode),
+		Dupes:               api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
+		DupeInput:           dupes.InputFingerprint,
+		Media:               api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
+		MediaCapture:        media.CaptureFingerprint,
+		Descriptions:        api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
+		Description:         descriptions.InputFingerprint,
+		NoSeed:              options.NoSeed,
+		RehashCooldown:      b.config.TorrentCreation.RehashCooldown,
+		TrackerIDs:          append([]api.TrackerID(nil), options.TrackerIDs...),
+		TrackerApproval:     options.TrackerApproval,
+		Authority:           options.AuthorityFingerprint,
+		TorrentSourceChoice: options.TorrentSourceChoice,
 	})
 	if err != nil {
 		return "", fmt.Errorf("workflow upload plan fingerprint: %w", err)
@@ -356,7 +358,18 @@ func (b workflowUploadPlanBuilder) Build(
 	var pendingTorrent api.TorrentPublication
 	var pendingTorrentScopes []string
 	if len(eligible) > 0 && b.torrents != nil {
-		torrentResult, err := b.prepareWorkflowTorrent(ctx, subject, torrentSubject)
+		selected, sourceScan, err := b.inspectWorkflowTorrentSource(
+			ctx,
+			subject.ClientSearchPolicy,
+			torrentSubject,
+			subject.ClientSourceSizeScan,
+			options.TorrentSourceChoice,
+		)
+		if err != nil {
+			return api.UploadPlan{}, nil, err
+		}
+		torrentSubject.ConfirmedClientTorrent = selected
+		torrentResult, err := b.prepareWorkflowTorrent(ctx, subject, torrentSubject, sourceScan)
 		if err != nil {
 			return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: prepare torrent: %w", err)
 		}
@@ -384,6 +397,9 @@ func (b workflowUploadPlanBuilder) Build(
 				if _, ok := skipped[projection.TrackerID]; ok {
 					trackerStatuses[projection.TrackerID] = api.StageStatusSkipped
 					trackerReasons[projection.TrackerID] = "Tracker skipped because its torrent would require rehashing."
+					if selected != nil {
+						trackerReasons[projection.TrackerID] = "The selected existing torrent cannot satisfy this tracker's torrent requirements without rehashing."
+					}
 					continue
 				}
 				remaining = append(remaining, projection)
@@ -616,6 +632,7 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 	ctx context.Context,
 	subject api.UploadSubject,
 	input api.TorrentSubject,
+	sourceScan *clientdiscovery.Evidence,
 ) (result api.TorrentResult, err error) {
 	var mu sync.Mutex
 	openScopes := make(map[string]struct{})
@@ -657,7 +674,12 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 	}()
 
 	forcedRehash := input.TorrentOverrides.Rehash != nil && *input.TorrentOverrides.Rehash
-	if b.clients != nil && !forcedRehash {
+	if sourceScan != nil && !input.ForceRecheck {
+		// Use the same compared snapshots for reuse instead of admitting a
+		// second, uninspected set from the client after a clean comparison.
+		input.ClientTorrentCandidates = append(slices.Clone(input.ClientTorrentCandidates), sourceScan.TorrentCandidates...)
+	}
+	if b.clients != nil && !forcedRehash && input.ConfirmedClientTorrent == nil && (sourceScan == nil || input.ForceRecheck) {
 		probe := input
 		probe.TorrentOverrides.NoHash = new(true)
 		probe.SkipIfRehashTrackers = nil
@@ -701,6 +723,16 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 			return api.TorrentResult{}, fmt.Errorf("workflow torrent search: %w", searchErr)
 		}
 		if searchErr == nil {
+			if sourceScan != nil {
+				// An explicit client recheck can take time. Only retain exports
+				// with the same identity as a candidate that passed the scan.
+				found.TorrentCandidates = slices.DeleteFunc(found.TorrentCandidates, func(newCandidate api.ClientTorrentCandidate) bool {
+					return !slices.ContainsFunc(sourceScan.TorrentCandidates, func(scanned api.ClientTorrentCandidate) bool {
+						return strings.EqualFold(newCandidate.InfoHash, scanned.InfoHash) &&
+							newCandidate.ContentSHA256 == scanned.ContentSHA256
+					})
+				})
+			}
 			input.ClientTorrentCandidates = append(input.ClientTorrentCandidates, found.TorrentCandidates...)
 		}
 	}

@@ -90,6 +90,7 @@ type validatedTorrentSelection struct {
 	foundPreferred      string
 	matches             []api.TorrentMatch
 	candidates          []api.ClientTorrentCandidate
+	sizes               []api.TorrentSourceSizeEvidence
 }
 
 // torrentDataValidation classifies exported torrent metadata separately for
@@ -145,6 +146,9 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 		return api.ClientSearchResult{}, internalerrors.ErrInvalidInput
 	}
 	meta.InfoHash = normalizeQbitHash(meta.InfoHash)
+	if meta.CompareSourceSizes {
+		meta.FindAllCandidates = true
+	}
 	if meta.InfoHash != "" && !meta.FindAllCandidates {
 		if selected, found, lookupErr := s.searchRequestedTorrent(ctx, meta); lookupErr != nil {
 			return api.ClientSearchResult{}, lookupErr
@@ -172,6 +176,22 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 	meta.InfoHash = ""
 
 	result = api.ClientSearchResult{PieceSizeConstraint: "16MiB"}
+	var inventory *torrent.SubmissionContentInventory
+	if meta.CompareSourceSizes {
+		local, fingerprint, err := torrent.ResolveSourceSizeInventory(api.TorrentSubject{
+			SourcePath: meta.SourcePath,
+			FileList:   meta.FileList,
+			DiscType:   meta.DiscType,
+			KeepFolder: meta.KeepFolder,
+		})
+		if err != nil {
+			return api.ClientSearchResult{}, fmt.Errorf("clients: source size inventory: %w", err)
+		}
+		if fingerprint != "" {
+			result.SourceSizeInventory = fingerprint
+			inventory = &local
+		}
+	}
 	s.logger.Tracef("clients: pathed search start source=%s constraints=%q", meta.SourcePath, "16MiB")
 
 	if len(clients) == 0 {
@@ -208,10 +228,11 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 			continue
 		}
 
-		clientResult, matches, err := s.searchQbitClient(ctx, name, clientCfg, meta)
+		clientResult, matches, err := s.searchQbitClient(ctx, name, clientCfg, meta, inventory)
 		if err != nil {
-			if infoHashRetry && ctx.Err() == nil && !errors.Is(err, internalerrors.ErrClientRecheckFailed) {
-				s.logger.Debugf("clients: requested infohash retry unavailable client=%s", name)
+			if (infoHashRetry || meta.CompareSourceSizes) && ctx.Err() == nil && !errors.Is(err, internalerrors.ErrClientRecheckFailed) {
+				result.SourceSizeSearchIncomplete = result.SourceSizeSearchIncomplete || meta.CompareSourceSizes
+				s.logger.Debugf("clients: candidate search unavailable client=%s", name)
 				continue
 			}
 			return api.ClientSearchResult{}, err
@@ -223,6 +244,11 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 			clientResult.FoundTrackerMatch,
 			clientResult.FoundPreferredPiece,
 		)
+		result.TorrentSourceSizes = append(result.TorrentSourceSizes, clientResult.TorrentSourceSizes...)
+		result.SourceSizeSearchIncomplete = result.SourceSizeSearchIncomplete ||
+			slices.ContainsFunc(clientResult.TorrentSourceSizes, func(item api.TorrentSourceSizeEvidence) bool {
+				return item.Status == api.TorrentSourceSizeUnavailable
+			})
 		if len(matches) == 0 {
 			s.logger.Debugf("clients: no torrent matches found in %s", name)
 			continue
@@ -286,7 +312,7 @@ func (s *Service) searchRequestedTorrent(ctx context.Context, meta api.ClientSub
 		if clientType != "qbit" && clientType != "qbittorrent" && clientType != "qui" {
 			continue
 		}
-		selected, matches, err := s.searchQbitClient(ctx, name, clientCfg, meta)
+		selected, matches, err := s.searchQbitClient(ctx, name, clientCfg, meta, nil)
 		if ctx.Err() != nil {
 			return api.ClientSearchResult{}, false, fmt.Errorf("clients: requested infohash lookup canceled: %w", ctx.Err())
 		}
@@ -481,6 +507,7 @@ func (s *Service) searchQbitClient(
 	name string,
 	clientCfg config.TorrentClientConfig,
 	meta api.ClientSubject,
+	inventory *torrent.SubmissionContentInventory,
 ) (searchResult api.ClientSearchResult, matchesResult []api.TorrentMatch, err error) {
 	defer func() { err = safeClientError(err, clientCfg.QbitHost()) }()
 	searchTerms := buildSearchTerms(meta)
@@ -655,9 +682,17 @@ func (s *Service) searchQbitClient(
 	if !useProxy {
 		clientEndpoint = clientCfg.QbitHost()
 	}
-	selection, err := s.selectValidTorrent(ctx, meta, matches, dataVerifiedByHash, qbitClient, httpClient, clientEndpoint, useProxy)
+	selection, err := s.selectValidTorrent(ctx, meta, matches, dataVerifiedByHash, qbitClient, httpClient, clientEndpoint, useProxy, inventory)
 	if err != nil {
 		return api.ClientSearchResult{}, nil, err
+	}
+	if meta.CompareSourceSizes {
+		for i := range selection.sizes {
+			selection.sizes[i].Client = name
+		}
+		for i := range selection.candidates {
+			selection.candidates[i].Client = name
+		}
 	}
 	sortMatchingTorrents(selection.matches, priorityOrder)
 	s.logger.Tracef("clients: %s validated %d of %d matched torrents", name, len(selection.matches), len(matches))
@@ -676,6 +711,7 @@ func (s *Service) searchQbitClient(
 		MatchedTrackers:     matchedTrackers,
 		TorrentPath:         selection.torrentPath,
 		TorrentCandidates:   selection.candidates,
+		TorrentSourceSizes:  selection.sizes,
 		TorrentDataVerified: selection.torrentDataVerified,
 	}
 
@@ -1447,10 +1483,33 @@ func (s *Service) selectValidTorrent(
 	httpClient *http.Client,
 	clientEndpoint string,
 	useProxy bool,
+	inventory *torrent.SubmissionContentInventory,
 ) (validatedTorrentSelection, error) {
 	selection := validatedTorrentSelection{}
 	if len(matches) == 0 {
 		return selection, nil
+	}
+	recordSizes := func(match api.TorrentMatch, hash string, data []byte) (matched bool) {
+		if inventory == nil || len(inventory.Files) == 0 {
+			return true
+		}
+		evidence := api.TorrentSourceSizeEvidence{
+			Name:     redaction.RedactValue(match.Name, nil),
+			InfoHash: hash,
+			Status:   api.TorrentSourceSizeUnavailable,
+		}
+		if len(data) > 0 {
+			if artifact, err := metainfo.Load(bytes.NewReader(data)); err == nil && strings.EqualFold(artifact.HashInfoBytes().String(), hash) {
+				if info, err := artifact.UnmarshalInfo(); err == nil {
+					evidence.Status, evidence.Differences = torrent.CompareSourceFileSizes(*inventory, info)
+				}
+			}
+		}
+		if evidence.Status != api.TorrentSourceSizeUnavailable || torrentNameMatches(match.Name, meta) ||
+			torrentNameMatches(pathutil.Base(match.ContentPath), meta) {
+			selection.sizes = append(selection.sizes, evidence)
+		}
+		return evidence.Status == api.TorrentSourceSizeMatched
 	}
 	considerClientMatch := func(match api.TorrentMatch, contentValidated bool) bool {
 		// Folder-only hints identify a container, not the selected file. They
@@ -1630,7 +1689,7 @@ func (s *Service) selectValidTorrent(
 			continue
 		}
 
-		if info, err := os.Stat(outputPath); err == nil && !info.IsDir() {
+		if info, err := os.Stat(outputPath); !meta.CompareSourceSizes && err == nil && !info.IsDir() {
 			data, err := os.ReadFile(outputPath)
 			if err == nil {
 				validation := validateTorrentData(meta, normalizedHash, data)
@@ -1671,16 +1730,21 @@ func (s *Service) selectValidTorrent(
 
 		data, err := exportTorrent(ctx, qbitClient, httpClient, clientEndpoint, normalizedHash, useProxy)
 		if err != nil {
+			recordSizes(match, normalizedHash, nil)
 			s.logger.Debugf("clients: export torrent failed for %s: %v", normalizedHash, safeClientError(err, clientEndpoint))
 			considerClientMatch(match, false)
 			continue
 		}
 		if len(data) == 0 {
+			recordSizes(match, normalizedHash, nil)
 			s.logger.Debugf("clients: empty torrent export for %s", normalizedHash)
 			considerClientMatch(match, false)
 			continue
 		}
 
+		if !recordSizes(match, normalizedHash, data) {
+			continue
+		}
 		validation := validateTorrentData(meta, normalizedHash, data)
 		if !validation.clientMatch {
 			if validation.reason != "" {

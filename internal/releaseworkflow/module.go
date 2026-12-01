@@ -3515,7 +3515,8 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 				return false
 			}
 			return workflow.UploadResult == nil && workflow.Media == nil
-		case api.RequiredActionSelectPlaylist,
+		case api.RequiredActionSelectTorrentSource,
+			api.RequiredActionSelectPlaylist,
 			api.RequiredActionSelectMetadata,
 			api.RequiredActionConfirmRescan,
 			api.RequiredActionConfirmCorrections,
@@ -4152,6 +4153,7 @@ func (m *Module) cancelWorkflow(ctx context.Context, ownerID string, state *Stat
 	case api.WorkflowStatusDraft, api.WorkflowStatusActive, api.WorkflowStatusBlocked, api.WorkflowStatusFailed:
 	}
 	state.Workflow.Release = nil
+	state.TorrentSourceDecision = nil
 	state.Workflow.InputReadiness = nil
 	state.Workflow.TrackerCatalog = nil
 	state.Workflow.TrackerRuntime = nil
@@ -8104,6 +8106,10 @@ func (m *Module) prepareUploads(
 	options.TrackerIDs = targets.TrackerIDs()
 	options.TrackerApproval = targets.TrackerApproval()
 	options.AuthorityFingerprint = targets.authority
+	if selection := state.TorrentSourceDecision; selection != nil && selection.Choice.Value != "" &&
+		workflow.Release != nil && selection.Release == *workflow.Release {
+		options.TorrentSourceChoice = &selection.Choice
+	}
 	inputFingerprint, err := m.uploadPlanBuilder.Fingerprint(ctx, projections, dupes, media, descriptions, options)
 	if err != nil {
 		return preparedUploads{}, fmt.Errorf("release workflow fingerprint upload execution: %w", err)
@@ -8223,7 +8229,7 @@ func (m *Module) dryRunUploads(
 		now,
 	)
 	if err != nil {
-		return CommandResult{}, err
+		return m.blockForTorrentSourceConflict(state, nextRevision, now, err)
 	}
 	retained := false
 	defer func() {
@@ -8647,7 +8653,7 @@ func (m *Module) executeUploads(
 	}
 	prepared, err := m.preparedUploadsForExecution(ctx, ownerID, state, command.NoSeed, command.TrackerIDs, now)
 	if err != nil {
-		return CommandResult{}, err
+		return m.blockForTorrentSourceConflict(state, nextRevision, now, err)
 	}
 	defer func() { _ = prepared.Release() }()
 	skipUnattendedUploadTrackers(&prepared.plan, command)
@@ -8783,7 +8789,7 @@ func (m *Module) retryFailedUploads(
 	}
 	prepared, err := m.prepareUploads(ctx, ownerID, state, UploadPlanBuildOptions{NoSeed: command.NoSeed, TrackerIDs: targets}, now)
 	if err != nil {
-		return CommandResult{}, err
+		return m.blockForTorrentSourceConflict(state, nextRevision, now, err)
 	}
 	defer func() { _ = prepared.execution.Release() }()
 	retried, executionErr := prepared.execution.Execute(ctx, prepared.trackerIDs)
@@ -9421,6 +9427,10 @@ func (m *Module) resolveAction(
 		return CommandResult{}, fmt.Errorf("%w: required action is stale or unknown", ErrInvalidTransition)
 	}
 	action := state.Workflow.RequiredActions[index]
+	if action.Kind == api.RequiredActionSelectTorrentSource {
+		return m.resolveTorrentSourceAction(ctx, ownerID, state, index, command.Answer)
+	}
+
 	if action.Kind == api.RequiredActionReprepare {
 		return CommandResult{}, fmt.Errorf("%w: reprepare action must be completed by preparing the release", ErrInvalidTransition)
 	}

@@ -265,6 +265,8 @@ const (
 type RequiredActionKind string
 
 const (
+	// RequiredActionSelectTorrentSource requests explicit reuse or cancellation after a size mismatch.
+	RequiredActionSelectTorrentSource RequiredActionKind = "select_torrent_source"
 	// RequiredActionSelectPlaylist requests a disc playlist choice.
 	RequiredActionSelectPlaylist RequiredActionKind = "select_playlist"
 	// RequiredActionSelectMetadata requests a metadata candidate choice.
@@ -325,6 +327,7 @@ type RequiredActionOption struct {
 
 // RequiredAction is a transport-safe backend-defined manual action.
 type RequiredAction struct {
+	TorrentSourceConflict *TorrentSourceConflict `json:"torrentSourceConflict,omitempty"`
 	// ReleaseRule identifies a shared release-policy confirmation, never a tracker waiver.
 	ReleaseRule            string                     `json:"releaseRule,omitempty"`
 	CorrectionConfirmation *CorrectionConfirmation    `json:"correctionConfirmation,omitempty"`

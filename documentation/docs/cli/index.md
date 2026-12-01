@@ -645,6 +645,8 @@ Preparation selects the best compatible artifact among discovered torrents for e
 
 Ordinary torrent reuse checks the metainfo, requested file layout and applicable limits without reading every media byte. This does not prove that same-sized media bytes match the piece hashes. Use `--force-recheck` to request a piece check, or `--rehash` to create a fresh torrent. A reusable artifact may need a metadata-only layout change; `--nohash` permits that but fails if new pieces are required.
 
+If a torrent in the configured client search scope disagrees with the selected source files' sizes, upbrr stops before choosing or generating a torrent. Compare the reported file sizes and choose an eligible existing torrent or cancel. If none is eligible, cancel and check your input and client torrents. Strict unattended runs report the conflict without choosing a source.
+
 Reuse currently supports v1 torrents; v2 and hybrid v1/v2 torrents require a new torrent, so `--nohash` cannot use them.
 
 ## `serve`

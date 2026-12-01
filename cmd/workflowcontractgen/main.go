@@ -1275,6 +1275,7 @@ func newSchemaBuilder() *schemaBuilder {
 			reflect.TypeFor[api.ReleaseWorkflowPreparedReleaseMode]():  stringValues("allow", "require"),
 			reflect.TypeFor[api.ReleaseWorkflowDuplicateDisposition](): stringValues("ask", "block", "upload"),
 			reflect.TypeFor[api.ReleaseWorkflowUploadFeedbackKind](): stringValues(
+				"torrentSourceSelection",
 				"playlistSelection",
 				"metadataSelection",
 				"rescanConfirmation",
@@ -1291,7 +1292,8 @@ func newSchemaBuilder() *schemaBuilder {
 				"reprepare",
 				"reconciliation",
 			),
-			reflect.TypeFor[api.WorkflowStatus](): stringValues("draft", "active", "blocked", "completed", "canceled", "failed"),
+			reflect.TypeFor[api.TorrentSourceSizeStatus](): stringValues("matched", "mismatched", "unavailable"),
+			reflect.TypeFor[api.WorkflowStatus]():          stringValues("draft", "active", "blocked", "completed", "canceled", "failed"),
 			reflect.TypeFor[api.StageStatus](): stringValues(
 				"pending",
 				"queued",

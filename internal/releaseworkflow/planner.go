@@ -709,7 +709,8 @@ func continuationIntentResolvesAction(intent api.WorkflowIntent, current Command
 	case api.RequiredActionAnswerQuestionnaire:
 		instruction, ok := intent.ProjectionInstructions[action.TrackerID]
 		return ok && len(instruction.Questionnaire) > 0
-	case api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan,
+	case api.RequiredActionSelectTorrentSource,
+		api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan,
 		api.RequiredActionConfirmCorrections,
 		legacyTrackerAuthActionKind, legacyTrackerTwoFactorActionKind, api.RequiredActionAuthorizeRules,
 		api.RequiredActionResolveTrackerPreparation,
@@ -1441,7 +1442,8 @@ func continuationUnattendedSkipsTrackerAction(intent api.WorkflowIntent, action 
 		api.RequiredActionAuthorizeRules,
 		api.RequiredActionResolveTrackerPreparation:
 		return true
-	case api.RequiredActionSelectPlaylist,
+	case api.RequiredActionSelectTorrentSource,
+		api.RequiredActionSelectPlaylist,
 		api.RequiredActionSelectMetadata,
 		api.RequiredActionConfirmRescan,
 		api.RequiredActionConfirmCorrections,

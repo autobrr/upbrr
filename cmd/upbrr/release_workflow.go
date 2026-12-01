@@ -1717,8 +1717,13 @@ func (s *cliWorkflowSession) collectContinuationActionAnswers(
 			// Desired intent or exact upload approval resolves these actions.
 		case api.RequiredActionApproveTrackers:
 			return nil, false, errors.New("upbrr: post-dupe tracker approval requires the composite upload flow")
-		case api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan, api.RequiredActionReprepare,
-			api.RequiredActionConfirmCorrections, api.RequiredActionReviewComparisons:
+		case api.RequiredActionSelectTorrentSource,
+			api.RequiredActionSelectPlaylist,
+			api.RequiredActionSelectMetadata,
+			api.RequiredActionConfirmRescan,
+			api.RequiredActionReprepare,
+			api.RequiredActionConfirmCorrections,
+			api.RequiredActionReviewComparisons:
 			return nil, false, fmt.Errorf("upbrr: release workflow requires action %s: %s", action.Kind, action.Prompt)
 		}
 	}

@@ -2334,7 +2334,7 @@ export type ReleaseWorkflowUploadFeedback = Readonly<{
   response: ReleaseWorkflowUploadFeedbackResponse;
 }>;
 
-export type ReleaseWorkflowUploadFeedbackKind = "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "comparisonApproval" | "uploadApproval" | "reprepare" | "reconciliation";
+export type ReleaseWorkflowUploadFeedbackKind = "torrentSourceSelection" | "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "comparisonApproval" | "uploadApproval" | "reprepare" | "reconciliation";
 
 export type ReleaseWorkflowUploadFeedbackResponse = Readonly<{
   comparisonApproval?: ReleaseWorkflowUploadComparisonApproval | null;
@@ -2347,6 +2347,7 @@ export type ReleaseWorkflowUploadFeedbackResponse = Readonly<{
   reprepare?: ReleaseWorkflowUploadReprepare | null;
   rescanConfirmation?: ReleaseWorkflowUploadConfirmation | null;
   ruleAuthorization?: ReleaseWorkflowUploadConfirmation | null;
+  torrentSourceSelection?: ReleaseWorkflowUploadTorrentSourceSelection | null;
   trackerApproval?: ReleaseWorkflowUploadTrackerApproval | null;
   trackerAuthentication?: ReleaseWorkflowUploadTrackerAuthentication | null;
   trackerInput?: ReleaseWorkflowUploadTrackerInput | null;
@@ -2486,6 +2487,10 @@ export type ReleaseWorkflowUploadTorrent = Readonly<{
   rehash?: boolean | null;
 }>;
 
+export type ReleaseWorkflowUploadTorrentSourceSelection = Readonly<{
+  selection: string;
+}>;
+
 export type ReleaseWorkflowUploadTrackerApproval = Readonly<{
   confirmed: boolean;
   trackerIds: readonly TrackerID[];
@@ -2577,6 +2582,7 @@ export type RequiredAction = Readonly<{
   prompt: string;
   releaseRule?: string;
   status: RequiredActionStatus;
+  torrentSourceConflict?: TorrentSourceConflict | null;
   trackerId?: TrackerID;
   workflowRevision: WorkflowRevision;
 }>;
@@ -2973,6 +2979,27 @@ export type TorrentOverrides = Readonly<{
   NoHash?: boolean | null;
   Rehash?: boolean | null;
 }>;
+
+export type TorrentSourceConflict = Readonly<{
+  candidates: readonly TorrentSourceSizeEvidence[];
+  searchIncomplete?: boolean;
+}>;
+
+export type TorrentSourceSizeDifference = Readonly<{
+  localBytes: number;
+  path: string;
+  torrentBytes: number;
+}>;
+
+export type TorrentSourceSizeEvidence = Readonly<{
+  client: string;
+  differences?: readonly TorrentSourceSizeDifference[];
+  infoHash: string;
+  name: string;
+  status: TorrentSourceSizeStatus;
+}>;
+
+export type TorrentSourceSizeStatus = "matched" | "mismatched" | "unavailable";
 
 export type TrackAudioOrigin = string;
 

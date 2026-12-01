@@ -900,7 +900,7 @@ func TestSearchQbitClientCancelsDuringNativeList(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		_, _, err := svc.searchQbitClient(ctx, "qbit", config.TorrentClientConfig{Type: "qbit", URL: server.URL},
-			api.ClientSubject{SourcePath: sourcePath})
+			api.ClientSubject{SourcePath: sourcePath}, nil)
 		result <- err
 	}()
 

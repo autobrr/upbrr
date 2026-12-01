@@ -51,6 +51,46 @@ describe("WorkflowRequiredActions", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  it("shows file-by-file torrent conflicts and only offers eligible choices", () => {
+    const select = vi.fn();
+    const conflict = action({
+      kind: "select_torrent_source",
+      trackerId: undefined,
+      prompt: "Check the torrent source sizes.",
+      options: [
+        { value: "matching-source", label: "Use matching source" },
+        { value: "cancel", label: "Cancel" },
+      ],
+      torrentSourceConflict: {
+        searchIncomplete: true,
+        candidates: [
+          { name: "Matching source", client: "One", infoHash: "good", status: "matched" },
+          {
+            name: "Conflicting source",
+            client: "Two",
+            infoHash: "bad",
+            status: "mismatched",
+            differences: [{ path: "Movie.mkv", localBytes: 100, torrentBytes: 125 }],
+          },
+        ],
+      },
+    });
+    render(
+      <WorkflowRequiredActions
+        continuation={continuation([conflict])}
+        onConfirm={vi.fn()}
+        onNavigate={vi.fn()}
+        onSelectTorrentSource={select}
+      />,
+    );
+    expect(screen.getByText(/Movie.mkv: local 100 B; torrent 125 B/)).toBeVisible();
+    expect(screen.getByText(/Some clients or torrents could not be checked/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Use conflicting source" })).toBeNull();
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Use matching source" }));
+    expect(select).toHaveBeenCalledWith(conflict, "matching-source");
+  });
+
   it("shows comparison review on its page without a redundant link and keeps other actions", () => {
     render(
       <WorkflowRequiredActions

@@ -86,6 +86,11 @@ func (s *cliWorkflowSession) completeComposite(
 		debug,
 	)
 	for range 64 {
+		if s.current.Workflow.Status == api.WorkflowStatusCanceled {
+			fmt.Fprintln(s.streams.out, "Upload canceled.")
+			return 0, nil
+		}
+		action := firstPendingCLICompositeAction(s.current.Continuation.RequiredActions)
 		if s.current.Workflow.AllSelectedTrackersAlreadyUploaded() {
 			fmt.Fprintln(s.streams.out, "Already uploaded to all selected trackers.")
 			return 0, nil
@@ -95,7 +100,7 @@ func (s *cliWorkflowSession) completeComposite(
 			printCLIWorkflowDryRun(s.streams.out, *s.current.DryRun, s.intent.noSeed, s.current.Projections, s.core.LiveTestEnabled())
 			return 0, nil
 		}
-		if !s.submissionSuppressed && s.current.UploadResult != nil {
+		if !s.submissionSuppressed && s.current.UploadResult != nil && (action == nil || action.Kind != api.RequiredActionSelectTorrentSource) {
 			return printCLIWorkflowUploadResult(s.streams.out, s.current.UploadResult)
 		}
 		if operation := s.current.Operation; operation != nil && operation.Status == api.StageStatusCompleted &&
@@ -108,7 +113,6 @@ func (s *cliWorkflowSession) completeComposite(
 			return 0, nil
 		}
 
-		action := firstPendingCLICompositeAction(s.current.Continuation.RequiredActions)
 		if action == nil {
 			return 0, cliWorkflowContinuationError(s.current, s.intent.interaction)
 		}
@@ -275,6 +279,9 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		}
 		return feedback, false, fmt.Errorf("upbrr: release media blocked (interaction=%s): %s", s.intent.interaction, action.Prompt)
 	}
+	if action.Kind == api.RequiredActionSelectTorrentSource {
+		printCLITorrentSourceConflict(s.streams.out, action.TorrentSourceConflict)
+	}
 	if s.intent.interaction == api.InteractionModeUnattended &&
 		action.Kind != api.RequiredActionAuthorizeRules && action.Kind != api.RequiredActionResolveTrackerPreparation &&
 		action.Kind != api.RequiredActionApproveTrackers {
@@ -288,6 +295,15 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 	s.bindAction(ctx, action, action.Prompt)
 
 	switch action.Kind {
+	case api.RequiredActionSelectTorrentSource:
+		selected, err := selectCLICompositeOption(reader, s.streams.out, action, "Torrent source")
+		if err != nil {
+			return feedback, false, err
+		}
+		feedback.Response = api.ReleaseWorkflowUploadFeedbackResponse{
+			Kind:                   api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection,
+			TorrentSourceSelection: &api.ReleaseWorkflowUploadTorrentSourceSelection{Selection: selected},
+		}
 	case api.RequiredActionConfirmCorrections:
 		return feedback, false, errors.New("upbrr: saved input corrections require --confirm-input or --reset-input before upload")
 	case legacyTrackerAuthActionKind, legacyTrackerTwoFactorActionKind:
@@ -486,7 +502,8 @@ func compositeCLIConfirmationFeedback(
 		feedback.Response.RescanConfirmation = confirmation
 	case api.ReleaseWorkflowUploadFeedbackReprepare:
 		feedback.Response.Reprepare = &api.ReleaseWorkflowUploadReprepare{Confirmed: true}
-	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection,
+	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection,
+		api.ReleaseWorkflowUploadFeedbackPlaylistSelection,
 		api.ReleaseWorkflowUploadFeedbackMetadataSelection,
 		legacyTrackerAuthFeedbackKind,
 		legacyTrackerTwoFactorFeedbackKind,
@@ -651,6 +668,26 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 	return feedback, false, nil
 }
 
+// printCLITorrentSourceConflict reports selected-file evidence even when no prompt is allowed.
+func printCLITorrentSourceConflict(output io.Writer, conflict *api.TorrentSourceConflict) {
+	if conflict == nil {
+		return
+	}
+	terminalLine := func(text string) string { return strings.Join(strings.Fields(safeTerminalText(text)), " ") }
+	fmt.Fprintln(output, "Torrent source size conflict:")
+	for _, candidate := range conflict.Candidates {
+		fmt.Fprintf(output, "  %s on %s (%s): %s\n",
+			terminalLine(candidate.Name), terminalLine(candidate.Client), terminalLine(candidate.InfoHash), candidate.Status)
+		for _, size := range candidate.Differences {
+			fmt.Fprintf(output, "    %s: local %d B; torrent %d B (difference %+d B)\n",
+				terminalLine(size.Path), size.LocalBytes, size.TorrentBytes, size.TorrentBytes-size.LocalBytes)
+		}
+	}
+	if conflict.SearchIncomplete {
+		fmt.Fprintln(output, "Some clients or torrents could not be checked.")
+	}
+}
+
 func selectCLICompositeOption(
 	reader *bufio.Reader,
 	output io.Writer,
@@ -662,7 +699,7 @@ func selectCLICompositeOption(
 	}
 	options := make([]cliPromptOption, len(action.Options))
 	for index, option := range action.Options {
-		options[index] = cliPromptOption{Label: option.Label, Value: strconv.Itoa(index + 1)}
+		options[index] = cliPromptOption{Label: strings.Join(strings.Fields(safeTerminalText(option.Label)), " "), Value: strconv.Itoa(index + 1)}
 	}
 	answer, err := askCLIField(reader, output, cliPrompt{
 		Kind:     cliPromptSelect,

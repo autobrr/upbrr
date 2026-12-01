@@ -280,6 +280,10 @@ function AppShell() {
           onConfirm={(action, confirmed) =>
             void releaseSession.workflow.confirmAction(action, confirmed)
           }
+          onSelectTorrentSource={(action, selection) =>
+            void releaseSession.workflow.selectTorrentSource(action, selection)
+          }
+          torrentSourceBusy={releaseSession.workflow.view.status === "running"}
           onNavigate={(route) => openReleaseTab(releaseRouteTabs[route], route)}
         />
         <Outlet />
