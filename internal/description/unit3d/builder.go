@@ -27,7 +27,6 @@ const uaSignatureLink = "https://github.com/autobrr/upbrr"
 const dvdVOBMediaInfoHeader = "[spoiler=VOB MediaInfo][code]"
 const dvdVOBMediaInfoFooter = "[/code][/spoiler]"
 
-var collapseNewlines = regexp.MustCompile(`\n{3,}`)
 var bbcodeImageTag = regexp.MustCompile(`(?is)\[img(?:=[^\]]*)?\](.*?)\[/img\]`)
 
 var unit3DBotSignatureTag = regexp.MustCompile(
@@ -254,7 +253,7 @@ func ComposeDescription(
 		logger.Tracef("trackers: unit3d desc part=signature")
 	}
 
-	description := normalizeDescription(description.FormatSections(parts, appConfig.Description))
+	description := strings.TrimSpace(description.FormatSections(parts, appConfig.Description))
 	if strings.TrimSpace(description) == "" {
 		return "", nil
 	}
@@ -456,7 +455,7 @@ func StripScreenshotBlocks(value string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return normalizeDescription(comparison.MapOutsideBlocks(trimmed, stripScreenshotBlocksFragment))
+	return strings.TrimSpace(comparison.MapOutsideBlocks(trimmed, stripScreenshotBlocksFragment))
 }
 
 // PrepareSiteText keeps complete comparison blocks unchanged while applying
@@ -483,7 +482,7 @@ func stripUnit3DNFOBlocks(value string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return normalizeDescription(comparison.MapOutsideBlocks(trimmed, func(fragment string) string {
+	return strings.TrimSpace(comparison.MapOutsideBlocks(trimmed, func(fragment string) string {
 		return unit3DNFOBlockTag.ReplaceAllString(fragment, "")
 	}))
 }
@@ -700,20 +699,7 @@ func AppendDVDVOBMediaInfoBlock(description string, meta api.DescriptionSubject,
 	if strings.Contains(trimmedDescription, dvdVOBMediaInfoHeader) && strings.Contains(trimmedDescription, vobText) {
 		return trimmedDescription
 	}
-	return normalizeDescription(trimmedDescription + "\n\n" + block)
-}
-
-func normalizeDescription(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return ""
-	}
-	cleaned := description.MapOutsideLiteralBlocks(trimmed, func(value string) string {
-		return comparison.MapOutsideBlocks(value, func(fragment string) string {
-			return collapseNewlines.ReplaceAllString(fragment, "\n\n")
-		})
-	})
-	return strings.TrimSpace(cleaned)
+	return strings.TrimSpace(trimmedDescription + "\n\n" + block)
 }
 
 func finalizeUnit3DDescription(value string) string {
@@ -757,9 +743,9 @@ func finalizeUnit3DDescription(value string) string {
 		for _, tag := range []string{"[user]", "[/user]", "[hr]", "[/hr]", "[ul]", "[/ul]", "[ol]", "[/ol]"} {
 			fragment = strings.ReplaceAll(fragment, tag, "")
 		}
-		return collapseNewlines.ReplaceAllString(fragment, "\n\n")
+		return fragment
 	})
-	return normalizeDescription(value)
+	return strings.TrimSpace(value)
 }
 
 // SaveDescriptionDebug best-effort writes a tracker description diagnostic

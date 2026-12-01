@@ -31,15 +31,10 @@ func buildDescription(raw string, defaults config.DescriptionSettingsConfig) str
 	trimmed = azTagStripPattern.ReplaceAllString(trimmed, "")
 	escaped := html.EscapeString(strings.TrimSpace(trimmed))
 	lines := strings.Split(escaped, "\n")
-	cleaned := make([]string, 0, len(lines))
-	for _, line := range lines {
-		value := strings.TrimSpace(line)
-		if value == "" {
-			continue
-		}
-		cleaned = append(cleaned, value)
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
 	}
-	base := strings.Join(cleaned, "<br>\n")
+	base := strings.Join(lines, "<br>\n")
 	if len(analysisSections) == 0 {
 		return base
 	}

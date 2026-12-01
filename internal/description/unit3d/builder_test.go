@@ -12,7 +12,7 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func TestNormalizeDescriptionPreservesLiteralAndComparisonWhitespace(t *testing.T) {
+func TestUnit3DFinalizationPreservesLiteralAndComparisonWhitespace(t *testing.T) {
 	t.Parallel()
 	for _, block := range []string{
 		"[code]first\n\n\n  indented line[/code]",
@@ -21,8 +21,8 @@ func TestNormalizeDescriptionPreservesLiteralAndComparisonWhitespace(t *testing.
 		"[comparison=Source,Encode][code]first\n\n\n  indented line[/code][/comparison]",
 	} {
 		input := " \nBefore\n\n\n" + block + "\n\n\nAfter\n "
-		want := "Before\n\n" + block + "\n\nAfter"
-		if got := normalizeDescription(input); got != want {
+		want := "Before\n\n\n" + block + "\n\n\nAfter"
+		if got := finalizeUnit3DDescription(input); got != want {
 			t.Errorf("normalized description = %q, want %q", got, want)
 		}
 	}

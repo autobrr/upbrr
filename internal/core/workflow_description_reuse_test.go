@@ -601,6 +601,7 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 		"description-renderer-v9-comparison-previews",
 		"description-renderer-v10-comparison-previews",
 		"description-renderer-v11-comparison-previews",
+		"description-renderer-v18-split-analysis",
 		"section layout change",
 		"legacy compatibility",
 		"logo language change",
@@ -1013,7 +1014,7 @@ func TestWorkflowDescriptionReuseRefreshesPTPScreenshotSpacingAndKeepsEdits(t *t
 				Source:     "Final AITHER text",
 				Final:      true,
 			}}
-			const edit = "Manual PTP text"
+			const edit = "Manual PTP paragraph.\n\n\nSecond manual paragraph."
 			if mode != "generated" {
 				f.instructions.Overrides = append(f.instructions.Overrides, api.DescriptionOverrideInput{
 					GroupKey:   "ptp",
