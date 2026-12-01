@@ -8,13 +8,62 @@ import (
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
 func namePolicy() trackers.ReleaseNamePolicyBinding {
-	return trackers.StructuredReleaseNamePolicy("unit3d/yus/v13", trackers.StructuredNamePolicy{Defaults: applyYUSNameDefaults})
+	return trackers.StructuredReleaseNamePolicy("unit3d/yus/v14", trackers.StructuredNamePolicy{
+		Defaults:      applyYUSNameDefaults,
+		MandatoryWhen: yusAnimeHasDistinctAKA,
+		Mandatory:     requireYUSAnimeAKA,
+		Authority: []trackers.NameAuthority{
+			{Role: api.NameRoleAlternateTitle, Aspect: trackers.NamePresence},
+			{Role: api.NameRoleAlternateTitle, Aspect: trackers.NameOrder},
+		},
+		Opaque: trackers.OpaqueNameRebuild,
+	})
+}
+
+// yusAnimeHasDistinctAKA avoids replacing an opaque name when there is no alternate to restore.
+func yusAnimeHasDistinctAKA(meta api.UploadSubject, primary string) bool {
+	if !meta.Anime || meta.GeneratedName == nil {
+		return false
+	}
+	alternate, _ := meta.GeneratedName.Component(api.NameRoleAlternateTitle)
+	aka := yusAKA(alternate)
+	return metautil.TitleIdentityKey(aka) != "" && !metautil.SameAnimeTitle(primary, aka, meta.Release.Year)
+}
+
+// requireYUSAnimeAKA restores prepared alternate-title evidence without adding a duplicate title.
+func requireYUSAnimeAKA(editor *trackers.NameEditor, meta api.UploadSubject, _ config.TrackerConfig) error {
+	alternate, _ := editor.Component(api.NameRoleAlternateTitle)
+	title, _ := editor.Component(api.NameRoleTitle)
+	aka := yusAKA(alternate)
+	if metautil.TitleIdentityKey(aka) == "" || metautil.SameAnimeTitle(title.Value, aka, meta.Release.Year) {
+		return nil
+	}
+	if err := editor.Include(api.NameRoleAlternateTitle); err != nil {
+		return fmt.Errorf("include YUS anime AKA: %w", err)
+	}
+	if !alternate.Present {
+		if locale, ok := editor.Component(api.NameRoleLocale); ok && locale.Present {
+			if err := editor.MoveBefore(api.NameRoleAlternateTitle, api.NameRoleLocale); err != nil {
+				return fmt.Errorf("move YUS anime AKA before locale: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func yusAKA(alternate api.ReleaseNameComponent) string {
+	value := alternate.Value
+	if value == "" {
+		value = alternate.AvailableValue
+	}
+	return metautil.TrimAKAPrefix(value)
 }
 
 func applyYUSNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ config.TrackerConfig) error {

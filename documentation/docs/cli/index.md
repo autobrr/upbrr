@@ -351,7 +351,7 @@ Existing prepared releases are rebuilt after this update. Older binaries do not 
 | `--region <value>`            | `-region`, `-reg`                                 | Override release country code, such as USA or GER.                                                    |
 | `--no-season`                 | `-no-season`                                      | Remove season and episode from name.                                                                  |
 | `--no-year`                   | `-no-year`                                        | Omit movie year or TV year without usable TVDB data.                                                  |
-| `--no-aka`                    | `-no-aka`                                         | Remove AKA from name.                                                                                 |
+| `--no-aka`                    | `-no-aka`                                         | Omit the alternate title unless the tracker requires it.                                              |
 | `--no-tag`                    | `-no-tag`                                         | Remove group tag from name.                                                                           |
 | `--no-episode-title`          | `-no-episode-title`, `-net`                       | Remove episode title from name.                                                                       |
 | `--no-distributor`            | `-no-distributor`, `-ndist`                       | Remove distributor.                                                                                   |
