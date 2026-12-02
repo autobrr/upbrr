@@ -15,6 +15,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"path/filepath"
 	"sort"
@@ -525,6 +526,12 @@ func (s *Service) injectQbit(
 		qbitCtx, cancel = context.WithTimeout(ctx, qbitInjectHTTPTimeout)
 		defer cancel()
 		if !client.UsesQuiProxy() {
+			// qBittorrent 5.2+ answers a login that already carries a live SID
+			// with HTTP 204 and no Set-Cookie, which go-qbittorrent reports as
+			// bad credentials. Drop the old session so the refresh starts anew.
+			if jar, jarErr := cookiejar.New(nil); jarErr == nil {
+				qbitHTTP.Jar = jar
+			}
 			if err := qbit.LoginCtx(qbitCtx); err != nil {
 				return fmt.Errorf("clients: %s qbit login: %w", name, err)
 			}

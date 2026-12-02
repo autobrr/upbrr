@@ -54,7 +54,8 @@ func TestVerifiedQbitInjectionRejectsUnverifiableArtifactBeforeClientIO(t *testi
 
 func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 	t.Parallel()
-	for _, outcome := range []string{"already installed", "fresh add", "unconfirmed add", "expired session", "refresh login failed"} {
+	outcomes := []string{"already installed", "fresh add", "unconfirmed add", "expired session", "refresh login failed", "live session refresh"}
+	for _, outcome := range outcomes {
 		t.Run(outcome, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
@@ -80,11 +81,21 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 						return
 					}
 					sessionFresh.Store(true)
+					// qBittorrent 5.2+ answers a login carrying a live SID with
+					// HTTP 204 and no Set-Cookie; a new session gets 204 plus SID.
+					if cookie, cookieErr := r.Cookie("SID"); outcome == "live session refresh" && cookieErr == nil && cookie.Value == "fixture-session" {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
 					http.SetCookie(w, &http.Cookie{
 						Name:  "SID",
 						Value: "fixture-session",
 						Path:  "/",
 					})
+					if outcome == "live session refresh" {
+						w.WriteHeader(http.StatusNoContent)
+						return
+					}
 					_, _ = w.Write([]byte("Ok."))
 				case "/api/v2/torrents/info":
 					switch {
