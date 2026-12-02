@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -699,15 +700,26 @@ func TestWorkflowDescriptionOverridesPreservePerGroupFinalSource(t *testing.T) {
 func TestWorkflowDescriptionSaveKeepsEditedRegisteredGroup(t *testing.T) {
 	t.Parallel()
 	registry := trackerimpl.MustNewRegistry()
-	for _, tracker := range []string{"AITHER", "ANT"} {
+	for _, tracker := range []string{"AITHER", "ANT", "TVC"} {
 		t.Run(tracker, func(t *testing.T) {
 			descriptor, ok := registry.LookupDescriptor(tracker)
 			if !ok {
 				t.Fatal("tracker missing")
 			}
+			cfg := config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "upbrr.db")}}
+			resolver := &workflowDescriptionReuseResolverFake{
+				useInputGroups: true,
+				subject:        api.UploadSubject{SourcePath: "Example.mkv", DescriptionTemplate: "Template v1"},
+			}
+			if tracker == "TVC" {
+				cfg.Description.Labels = map[string]string{"tvc.episode": "Chapter"}
+				resolver.subject.EpisodeTitle = "Signals at Sea"
+				resolver.subject.ProviderMetadata.TMDB = &api.TMDBMetadata{}
+			}
 			builder := workflowDescriptionBuilder{
-				resolver: &workflowDescriptionResolverFake{},
-				trackers: trackers.NewServiceWithRegistry(config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "upbrr.db")}}, api.NopLogger{}, nil, registry),
+				config:   cfg,
+				resolver: resolver,
+				trackers: trackers.NewServiceWithRegistry(cfg, api.NopLogger{}, nil, registry),
 			}
 			projections := api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{{
 				TrackerID:        api.TrackerID(tracker),
@@ -723,6 +735,9 @@ func TestWorkflowDescriptionSaveKeepsEditedRegisteredGroup(t *testing.T) {
 				return result
 			}
 			generated := build(api.DescriptionInstructions{})
+			if tracker == "TVC" && !strings.Contains(generated.Descriptions[0].Source, "[b]Chapter:[/b] Signals at Sea") {
+				t.Fatalf("generated TVC description lost the prepared episode title: %q", generated.Descriptions[0].Source)
+			}
 			sources := []string{generated.Descriptions[0].Source + "\nOwner edit"}
 			if descriptor.UploadContentMode == trackers.UploadContentModeOptionalDescription {
 				sources = append(sources, "")

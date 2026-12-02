@@ -130,8 +130,6 @@ var embeddedNFOBlockPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\[hide=(?:Scene|FraMeSToR) NFO:\]\[pre\].*?\[/pre\]\[/hide\]`),
 }
 
-var descriptionSpacingPattern = regexp.MustCompile(`\n{3,}`)
-
 var defaultSignaturePattern = regexp.MustCompile(
 	`(?is)\[(?:right|align=right)\]\s*\[url=https://github\.com/(?:Audionut|autobrr)/upbrr\].*?\[/url\]\s*\[/(?:right|align)\]`,
 )
@@ -352,6 +350,9 @@ func resolveDescriptionAssets(
 		description = sanitizeTrackerDescription(tracker, description, registry)
 	}
 	if !final {
+		if meta.ExactMedia != nil {
+			description = descriptiontext.RemoveMarkedGeneratedSpoilers(description)
+		}
 		audioBlock, err := exactAudioDescriptionBlock(tracker, meta.ExactMedia)
 		if err != nil {
 			return DescriptionAssets{}, err
@@ -729,9 +730,7 @@ func rewriteDescriptionSlotURLs(description string, slots []api.ScreenshotSlot, 
 		}
 		result = replaceOutsideImportedComparisons(result, originalURL, replacement)
 	}
-	return strings.TrimSpace(comparison.MapOutsideBlocks(result, func(fragment string) string {
-		return descriptionSpacingPattern.ReplaceAllString(fragment, "\n\n")
-	}))
+	return strings.TrimSpace(result)
 }
 
 func replaceOutsideImportedComparisons(description string, originalURL string, replacement string) string {
@@ -1571,7 +1570,6 @@ func stripEmbeddedNFOBlocks(value string) string {
 	for _, pattern := range embeddedNFOBlockPatterns {
 		cleaned = pattern.ReplaceAllString(cleaned, "")
 	}
-	cleaned = descriptionSpacingPattern.ReplaceAllString(cleaned, "\n\n")
 	return strings.TrimSpace(cleaned)
 }
 
@@ -1589,7 +1587,6 @@ func sanitizeTrackerDescription(tracker string, value string, registry *Registry
 		start := strings.Index(fragment, core)
 		sanitized := StripDescriptionSignatures(stripEmbeddedNFOBlocks(core))
 		sanitized = emptyCenterPattern.ReplaceAllString(sanitized, "")
-		sanitized = descriptionSpacingPattern.ReplaceAllString(sanitized, "\n\n")
 		return fragment[:start] + sanitized + fragment[start+len(core):]
 	})
 	return strings.TrimSpace(cleaned)
@@ -1609,7 +1606,6 @@ func StripDescriptionSignatures(value string) string {
 // StripDefaultDescriptionSignature removes the generic uploader signature.
 func StripDefaultDescriptionSignature(value string) string {
 	cleaned := defaultSignaturePattern.ReplaceAllString(value, "")
-	cleaned = descriptionSpacingPattern.ReplaceAllString(cleaned, "\n\n")
 	return strings.TrimSpace(cleaned)
 }
 

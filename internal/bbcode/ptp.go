@@ -40,8 +40,6 @@ var (
 	)
 	ptpUnderlinedFieldPattern      = regexp.MustCompile(`(?i)\[u\](Format|Bitrate|Channels|Sampling Rate|Resolution):\[/u\]\s*\d*.*?`)
 	ptpNumericMediaLinePattern     = regexp.MustCompile(`(?im)^\s*\d+\s*(channels|KHz|bits)\s*$`)
-	ptpWhitespaceLinePattern       = regexp.MustCompile(`(?m)^\s+$`)
-	ptpMultiNewlinePattern         = regexp.MustCompile(`\n{2,}`)
 	ptpEmptyCenterPattern          = regexp.MustCompile(`(?i)\[center\]\s*\[/center\]`)
 	ptpSizePattern                 = regexp.MustCompile(`(?i)\[size=.*?\]`)
 	ptpVideoPattern                = regexp.MustCompile(`(?i)\[video\][\s\S]*?\[/video\]`)
@@ -184,8 +182,6 @@ func cleanPTPDescriptionFragment(description string, discType string) Report {
 		desc = ptpMediaTokenPattern.ReplaceAllString(desc, "")
 		desc = ptpUnderlinedFieldPattern.ReplaceAllString(desc, "")
 		desc = ptpNumericMediaLinePattern.ReplaceAllString(desc, "")
-		desc = ptpWhitespaceLinePattern.ReplaceAllString(desc, "")
-		desc = ptpMultiNewlinePattern.ReplaceAllString(desc, "\n")
 	}
 
 	desc = restoreLinks(desc, links)
@@ -230,11 +226,6 @@ func cleanPTPDescriptionFragment(description string, discType string) Report {
 	desc = ConvertCollapseToComparison(desc, "hide", hides)
 	desc = ptpEmptyCenterPattern.ReplaceAllString(desc, "")
 
-	desc = strings.Trim(desc, "\n")
-	desc = regexp.MustCompile(`\n\n+`).ReplaceAllString(desc, "\n\n")
-	for strings.HasPrefix(desc, "\n") {
-		desc = strings.TrimPrefix(desc, "\n")
-	}
 	desc = strings.Trim(desc, "\n")
 
 	if strings.TrimSpace(strings.ReplaceAll(desc, "\n", "")) == "" {

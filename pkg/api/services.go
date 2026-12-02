@@ -48,6 +48,9 @@ type TorrentService interface {
 // clients. Explicit dry runs must not retain a successful injection receipt.
 var ErrNoClientInjectionDestination = errors.New("api: no enabled client injection destination")
 
+// ErrClientInjectionArtifactChanged means the admitted local torrent can no longer be read unchanged.
+var ErrClientInjectionArtifactChanged = errors.New("api: admitted client injection torrent is unavailable or changed")
+
 type ClientService interface {
 	// InjectionDestinationFingerprint identifies the effective selected clients
 	// without performing client I/O. Only the digest may enter workflow receipts;
@@ -876,6 +879,8 @@ type ProvenanceFacts struct {
 // tracker answers, and prepared-resource readiness used by side-effect-free
 // pre-duplicate validation.
 type TrackerValidationSubject struct {
+	// APIUpload selects API payload constructibility without carrying credentials.
+	APIUpload bool
 	// CheckSourceFolder includes the retained folder in modified-release checks.
 	CheckSourceFolder bool
 	// ImportedScreenshotEvidence contains only exact-generation accepted references.
@@ -1909,6 +1914,10 @@ type DescriptionSubject struct {
 	DescriptionTemplate                  string
 	DescriptionGroups                    []DescriptionBuilderGroup
 	EpisodeOverview                      string
+	EpisodeTitle                         string           `json:",omitempty"`
+	TVPack                               bool             `json:",omitempty"`
+	HDRFacts                             HDRFacts         `json:",omitzero"`
+	ReleaseFeatures                      []ReleaseFeature `json:",omitempty"`
 	Options                              UploadOptions
 	Release                              ReleaseInfo
 	SelectedBDMVPlaylists                []PlaylistInfo
@@ -1959,6 +1968,10 @@ func NewDescriptionSubject(subject UploadSubject) DescriptionSubject {
 		DescriptionTemplate:         subject.DescriptionTemplate,
 		DescriptionGroups:           CloneDescriptionBuilderGroups(subject.DescriptionGroups),
 		EpisodeOverview:             subject.EpisodeOverview,
+		EpisodeTitle:                subject.EpisodeTitle,
+		TVPack:                      subject.TVPack,
+		HDRFacts:                    subject.HDRFacts,
+		ReleaseFeatures:             subject.ReleaseFeatures,
 		Options:                     subject.Options,
 		Release:                     subject.Release,
 		SelectedBDMVPlaylists:       append([]PlaylistInfo(nil), subject.SelectedBDMVPlaylists...),
@@ -2509,10 +2522,17 @@ type TMDBMetadata struct {
 	IMDbMismatch        bool
 	MismatchedIMDbID    int
 	Localized           map[string]TMDBLocalizedData
+	PTBRSeasons         []TMDBSeasonSummary `json:",omitempty"`
 
 	// SpokenLanguages is the normalized automatic title-level dialogue-language set.
 	// It does not identify release tracks or override explicit corrections.
 	SpokenLanguages []string `json:",omitempty"`
+
+	// AnimeSeason records the completed AniList ranking scope. It holds a TV season
+	// label, "none" for seasonless TV, or "movie". An empty scope has no completed ranking.
+	AnimeSeason string `json:",omitempty"`
+	// AnimeLookupPending records a failed automatic anime search that ordinary preparation can retry.
+	AnimeLookupPending bool `json:",omitempty"`
 
 	// LogoLanguagePreference identifies the order used for the retained artwork.
 	LogoLanguagePreference string `json:",omitempty"`
@@ -2529,6 +2549,16 @@ type TMDBLocalizedData struct {
 	Genres          string
 	ContentRating   string
 	Poster          string
+}
+
+// TMDBSeasonSummary is the localized season information used in tracker descriptions.
+type TMDBSeasonSummary struct {
+	Name         string
+	Overview     string
+	AirDate      string
+	Poster       string
+	SeasonNumber int
+	EpisodeCount *int
 }
 
 // ExtractTrackerLocalizedPTBR returns pt-BR provider data from a tracker-owned
@@ -2705,7 +2735,7 @@ type TVDBNameDisambiguation struct {
 type TVDBMetadata struct {
 	RemoteLinks     TVDBRemoteLinks
 	TVDBID          int
-	Name            string
+	Name            string // The title from the primary series record.
 	NameEnglish     string
 	Overview        string
 	OverviewEnglish string
@@ -2871,6 +2901,8 @@ type TagOverride struct {
 
 // UploadSummary records completed tracker submissions and any returned registered-torrent authority.
 type UploadSummary struct {
+	// AcceptedAt is when the adapter confirmed success, before post-acceptance work.
+	AcceptedAt       time.Time `json:"-"`
 	Uploaded         int
 	UploadedTorrents []UploadedTorrent
 	// PendingPublication reports a successful submission awaiting tracker publication.
@@ -2904,6 +2936,8 @@ type TrackerQuestionnaireField struct {
 	Placeholder string
 	Help        string
 	Required    bool
+	// DuplicateOverrideInput marks a confirmation or follow-up for an explicit duplicate override.
+	DuplicateOverrideInput bool `json:"DuplicateOverrideInput,omitempty"`
 }
 
 // TorrentArtifact is an exact reusable base metainfo reference.
@@ -2930,6 +2964,10 @@ type TorrentResult struct {
 	// URL-only qBittorrent adds cannot provide that proof. Workflow callers set
 	// this explicitly; false preserves legacy qBittorrent add behavior.
 	VerifyInjection bool
+	// ExpectedContentSHA256 binds a dry-run injection to the admitted local metainfo bytes.
+	ExpectedContentSHA256 string `json:"-"`
+	// UploadAcceptedAt anchors the injection delay for a newly accepted upload.
+	UploadAcceptedAt time.Time `json:"-"`
 	// PendingPublication owns an unpublished generated file, never a reused artifact.
 	PendingPublication TorrentPublication `json:"-"`
 	// RehashedTrackers lists selected trackers whose preparation required the

@@ -1,12 +1,12 @@
 param(
-    [ValidateSet('all', 'core', 'core-hdr', 'core-decoded', 'workflow', 'media', 'metadata', 'other')]
+    [ValidateSet('all', 'core', 'core-comparisons', 'core-hdr', 'workflow', 'media-metadata', 'media', 'metadata', 'other')]
     [string]$Shard = 'all'
 )
 
 $ErrorActionPreference = 'Stop'
 $packages = @(go list ./...)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$packageShard = if ($Shard -in @('core-hdr', 'core-decoded')) { 'core' } else { $Shard }
+$packageShard = if ($Shard -in @('core-comparisons', 'core-hdr')) { 'core' } else { $Shard }
 
 $selected = @($packages | Where-Object {
     $owner = switch -Regex ($_) {
@@ -16,7 +16,7 @@ $selected = @($packages | Where-Object {
         '/internal/(metadata|externalidentity|configstore|config|services/db)(/|$)' { 'metadata'; break }
         default { 'other' }
     }
-    $Shard -eq 'all' -or $owner -eq $packageShard
+    $Shard -eq 'all' -or $owner -eq $packageShard -or ($Shard -eq 'media-metadata' -and $owner -in @('media', 'metadata'))
 })
 if ($selected.Count -eq 0) { throw "Go test shard '$Shard' has no packages" }
 $selected

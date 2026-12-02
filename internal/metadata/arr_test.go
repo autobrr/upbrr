@@ -98,12 +98,20 @@ func TestArrSelectionNormalizesRetainedIdentityBeforeProviderResolution(t *testi
 		freshness api.ExternalFreshness
 		reset     bool
 		manual    bool
+		keep      bool
 		wantTV    bool
 	}{
 		{
 			name:      "obsolete automatic TV",
 			version:   "external-identity-v6",
 			freshness: api.ExternalFreshnessLoad,
+		},
+		{
+			name:      "obsolete still-kept TV",
+			version:   "external-identity-v22-weak-imdb-provider-agreement",
+			freshness: api.ExternalFreshnessLoad,
+			keep:      true,
+			wantTV:    true,
 		},
 		{
 			name:      "refresh automatic TV",
@@ -149,6 +157,10 @@ func TestArrSelectionNormalizesRetainedIdentityBeforeProviderResolution(t *testi
 					MALID:      777099,
 					Resolution: api.IdentityResolutionKey{ContractVersion: test.version},
 				},
+			}
+			if test.keep {
+				meta.Identity.Provenance.IMDB = api.IdentityProvenanceRetained
+				meta.ExternalIDOverrides.KeepIMDB = new(true)
 			}
 			if test.manual {
 				meta.Identity.IMDBID = 0
@@ -210,6 +222,9 @@ func TestArrSelectionNormalizesRetainedIdentityBeforeProviderResolution(t *testi
 			}
 			if selected.calls != 1 || sonarr.calls+radarr.calls != 1 {
 				t.Fatalf("wrong Arr selected: sonarr=%d radarr=%d", sonarr.calls, radarr.calls)
+			}
+			if test.keep && (selected.last.Identity.IMDBID != 777002 || selected.last.Identity.Provenance.IMDB != api.IdentityProvenanceRetained) {
+				t.Fatal("Arr normalization discarded the kept IMDb selection")
 			}
 			if !test.wantTV && (selected.last.Identity.TMDBID != 0 || selected.last.Identity.IMDBID != 0 || selected.last.Identity.TVDBID != 0 || collected.MALID != 0) {
 				t.Fatal("Movie lookup received obsolete TV lookup anchors")

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { expect, type Locator, type Page, type Response } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Response } from "@playwright/test";
 import type {
   ActiveInputSnapshot,
   ContinueReleaseWorkflowRequest,
@@ -21,10 +21,10 @@ import {
   createMultiDVDSourceFixture,
   expectSingleCollectionTorrentUpload,
   fetchMetadata,
+  releaseDescriptionsButton,
   readE2EAuthCounters,
   releaseWorkflowParityFixture,
   startApp,
-  test,
   waitForMetadataReady,
   type AppServer,
 } from "./helpers/e2eHarness";
@@ -1546,10 +1546,7 @@ for (const scenario of [
         page.getByRole("button", { name: "Upload Images", exact: true }),
         scenario.uploadImages,
       );
-      await expectEnabledState(
-        page.getByRole("button", { name: "Descriptions", exact: true }),
-        scenario.descriptions,
-      );
+      await expectEnabledState(releaseDescriptionsButton(page), scenario.descriptions);
       await expectEnabledState(
         page.getByRole("button", { name: "Upload", exact: true }),
         scenario.upload,
@@ -1615,15 +1612,13 @@ for (const { tracker, emptyDescription } of [
           await page.getByRole("button", { name: "Screenshots", exact: true }).click();
           await page.getByRole("button", { name: "Generate screenshots" }).click();
           await expect(page.getByText("1 retained screenshot(s)")).toBeVisible();
-          await expect(
-            page.getByRole("button", { name: "Descriptions", exact: true }),
-          ).toBeEnabled();
+          await expect(releaseDescriptionsButton(page)).toBeEnabled();
           await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeDisabled();
           await page.getByRole("button", { name: "Upload Images", exact: true }).click();
           await page.getByRole("button", { name: "Prepare required hosts (1)" }).click();
           await expect(page.getByText("1 saved")).toBeVisible();
           expect(workspace.fake.counters.imageUploads).toBe(1);
-          await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+          await releaseDescriptionsButton(page).click();
           await page.getByRole("button", { name: "Refresh descriptions" }).click();
           await page.getByRole("button", { name: "Expand ANT", exact: true }).click();
           const editor = page.getByRole("textbox", { name: "Raw description for ANT" });
@@ -1660,7 +1655,7 @@ for (const { tracker, emptyDescription } of [
               .filter((artifact) => artifact.kind === "hosted_image")
               .map((artifact) => artifact.url),
           ).toEqual([`${workspace.fake.url}/image/1`]);
-          await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+          await releaseDescriptionsButton(page).click();
           await page.getByRole("button", { name: "Expand ANT", exact: true }).click();
           await expect(editor).toHaveValue(editedDescription);
           if (!emptyDescription) {
@@ -1669,9 +1664,7 @@ for (const { tracker, emptyDescription } of [
           await page.getByRole("button", { name: "Upload Images", exact: true }).click();
           await expect(page.getByText("1 saved")).toBeVisible();
         } else {
-          await expect(
-            page.getByRole("button", { name: "Descriptions", exact: true }),
-          ).toBeDisabled();
+          await expect(releaseDescriptionsButton(page)).toBeDisabled();
         }
         await page.getByRole("button", { name: "Upload", exact: true }).click();
         await page.getByRole("button", { name: action, exact: true }).click();
@@ -1690,7 +1683,7 @@ for (const { tracker, emptyDescription } of [
           expect(workspace.fake.counters.clientInjections).toBe(1);
         }
         await expectEnabledState(
-          page.getByRole("button", { name: "Descriptions", exact: true }),
+          releaseDescriptionsButton(page),
           tracker === "ANT" && action === "Run dry run",
         );
         expect(workspace.fake.counters.imageUploads).toBe(tracker === "ANT" ? 1 : 0);
@@ -1829,11 +1822,26 @@ for (const checkFirst of [false, true]) {
 
       const choice = questions.getByRole("combobox", { name: "Intended ANT trump", exact: true });
       const reason = questions.getByRole("textbox", { name: "ANT trump reason", exact: true });
+      await expect(reason).toBeHidden();
       await choice.selectOption("yes");
+      const intended = await applyTrackerAnswers(page);
+      await expect(reason).toBeVisible();
+      const choiceKey = intended.projections!.projections[0].questionnaire!.find(
+        (field) => field.label === "Intended ANT trump",
+      )!.key;
+      if (!checkFirst) {
+        await choice.selectOption("no");
+        const declined = await applyTrackerAnswers(page);
+        expect(declined.projections!.projections[0].questionnaireAnswers?.[choiceKey]).toBe("no");
+        await expect(choice).toHaveValue("no");
+        await expect(reason).toBeHidden();
+        await choice.selectOption("yes");
+        await applyTrackerAnswers(page);
+        await expect(reason).toBeVisible();
+      }
       await reason.fill("verified improvement");
       const applied = await applyTrackerAnswers(page);
       const fields = applied.projections!.projections[0].questionnaire!;
-      const choiceKey = fields.find((field) => field.label === "Intended ANT trump")!.key;
       const reasonKey = fields.find((field) => field.label === "ANT trump reason")!.key;
       expect(applied.projections!.projections[0].questionnaireAnswers).toMatchObject({
         [choiceKey]: "yes",
@@ -1841,7 +1849,13 @@ for (const checkFirst of [false, true]) {
       });
       await expect(choice).toHaveValue("yes");
       await expect(reason).toHaveValue("verified improvement");
-      const checked = await runDuplicateCheck(page, "blocked");
+      // A retained check can complete without clearing the pending duplicate decision.
+      const checked = await runDuplicateCheck(page, checkFirst ? "completed" : "blocked");
+      expect(checked.workflow.status).toBe("blocked");
+      expect(checked.dupes?.results).toMatchObject([
+        { trackerId: "ANT", decision: "pending", status: "blocked" },
+      ]);
+      if (checkFirst) expect(checked.dupes).toEqual(applied.dupes);
       expect(checked.projections!.projections[0].questionnaireAnswers).toMatchObject({
         [choiceKey]: "yes",
         [reasonKey]: "verified improvement",
@@ -3553,7 +3567,7 @@ for (const change of ["deselect", "delete"] as const) {
             artifact.selected &&
             artifact.source !== imported.id,
         )!.url!;
-        await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+        await releaseDescriptionsButton(page).click();
         await page.getByRole("button", { name: "Refresh descriptions", exact: true }).click();
         await expect
           .poll(async () => {
@@ -3579,12 +3593,15 @@ for (const change of ["deselect", "delete"] as const) {
           })
           .click();
         expect((await changed).ok()).toBe(true);
-        await page.getByRole("button", { name: nextPage, exact: true }).click();
+        await page
+          .getByRole("navigation", { name: "Release workflow" })
+          .getByRole("button", { name: nextPage, exact: true })
+          .click();
         if (nextPage === "Upload Images") {
           await expect(page.getByText("1 saved", { exact: true })).toBeVisible();
           await expect(page.getByRole("link", { name: removedURL, exact: true })).toHaveCount(0);
           await expect(page.getByRole("link", { name: keptURL, exact: true })).toBeVisible();
-          await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+          await releaseDescriptionsButton(page).click();
         }
         await page.getByRole("button", { name: "Refresh descriptions", exact: true }).click();
         await page.getByRole("button", { name: "Expand HDS", exact: true }).click();
@@ -3692,13 +3709,13 @@ test("embedded web runs image upload, direct tracker upload, and history", async
     await page.getByRole("button", { name: "Generate screenshots" }).click();
     await expect(page.getByAltText("Screenshot 1")).toBeVisible();
 
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Refresh descriptions" }).click();
     await page.getByRole("button", { name: "Expand" }).click();
     await expect(page.getByRole("textbox")).toHaveValue("E2E description fixture.");
     await expect(page.getByText("E2E description fixture.").first()).toBeVisible();
     await page.reload();
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Expand" }).click();
     await expect(page.getByRole("textbox")).toHaveValue("E2E description fixture.");
 
@@ -3972,7 +3989,7 @@ test("embedded rendered descriptions open HDR images and switch comparison sourc
     await page.getByRole("button", { name: "Upload Images", exact: true }).click();
     await page.getByRole("button", { name: "Prepare required hosts (1)" }).click();
     await expect(page.getByText("1 saved")).toBeVisible();
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Refresh descriptions" }).click();
     await page.getByRole("button", { name: "Expand" }).click();
     const url = "https://images.example.invalid/hdr.png";
@@ -4133,7 +4150,7 @@ test("embedded web restores edited descriptions after reopening an input", async
     await page.getByRole("button", { name: "Upload Images", exact: true }).click();
     await page.getByRole("button", { name: "Prepare required hosts (1)" }).click();
     await expect(page.getByText("1 saved")).toBeVisible();
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Refresh descriptions" }).click();
     await page.getByRole("button", { name: "Expand" }).click();
     await expect(page.getByRole("textbox")).toHaveValue("E2E description fixture.");
@@ -4214,7 +4231,7 @@ test("embedded web restores edited descriptions after reopening an input", async
     await page.getByRole("checkbox", { name: releaseWorkflowParityFixture.trackerID }).uncheck();
     await page.getByRole("checkbox", { name: "HDS" }).check();
     await runDuplicateCheck(page);
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Refresh descriptions" }).click();
     await page.getByRole("button", { name: "Expand" }).click();
     await expect(page.getByRole("textbox")).toHaveValue(editedDescription);
@@ -4270,7 +4287,7 @@ for (const scenario of [
       await page.getByRole("button", { name: "Screenshots" }).click();
       await page.getByRole("button", { name: "Generate screenshots" }).click();
       await expect(page.getByText("1 retained screenshot(s)")).toBeVisible();
-      await page.getByRole("button", { name: "Descriptions" }).click();
+      await releaseDescriptionsButton(page).click();
       await page.getByRole("button", { name: "Refresh descriptions" }).click();
       await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeEnabled();
       await page.getByRole("button", { name: "Upload", exact: true }).click();
@@ -4405,7 +4422,7 @@ test("embedded web reports an optional tracker dry run after a duplicate overrid
     await expect(
       page.getByRole("button", { name: "Generate screenshots", exact: true }),
     ).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Descriptions", exact: true })).toBeDisabled();
+    await expect(releaseDescriptionsButton(page)).toBeDisabled();
     await page.getByRole("button", { name: "Dupe Check", exact: true }).click();
     await page.getByLabel("Ignore dupes for HDS").click();
     await expect(page.getByText("1 potential dupe · acknowledged")).toBeVisible();
@@ -4421,7 +4438,7 @@ test("embedded web reports an optional tracker dry run after a duplicate overrid
     await page.getByRole("button", { name: "Screenshots", exact: true }).click();
     await page.getByRole("button", { name: "Generate screenshots" }).click();
     await expect(page.getByText("1 retained screenshot(s)")).toBeVisible();
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Refresh descriptions" }).click();
     await page.getByRole("button", { name: "Expand" }).click();
     await expect(page.getByRole("textbox")).toHaveValue("E2E description fixture.");
@@ -4610,7 +4627,7 @@ test("embedded DVD media keeps normal screenshots and optional menus independent
     await expect(page.getByRole("button", { name: "Capture DVD menus" })).toBeVisible();
     await expect(page.getByText("0 captured menu image(s)")).toBeVisible();
 
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Refresh descriptions" }).click();
     await expect(page.getByRole("button", { name: "Refresh descriptions" })).toBeEnabled();
     await page.getByRole("button", { name: "Expand" }).click();
@@ -4640,7 +4657,7 @@ test("embedded DVD media keeps normal screenshots and optional menus independent
     await expect.poll(() => workspace.fake.counters.imageUploads).toBe(6);
     await expect(page.getByText("6 saved")).toBeVisible();
 
-    await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+    await releaseDescriptionsButton(page).click();
     await page.getByRole("button", { name: "Refresh descriptions" }).click();
     await expect(page.getByRole("button", { name: "Refresh descriptions" })).toBeEnabled();
     await page.getByRole("button", { name: "Expand" }).click();
@@ -4893,7 +4910,7 @@ for (const stage of [
                 await page.getByRole("button", { name: "Upload Images", exact: true }).click();
                 start = () => page.getByRole("button", { name: /^Prepare required hosts/ }).click();
               } else {
-                await page.getByRole("button", { name: "Descriptions", exact: true }).click();
+                await releaseDescriptionsButton(page).click();
                 start = () =>
                   page.getByRole("button", { name: "Refresh descriptions", exact: true }).click();
               }

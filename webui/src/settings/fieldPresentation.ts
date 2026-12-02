@@ -214,6 +214,19 @@ export const settingsFieldPresentation: Record<string, Record<string, Presentati
       "DVD menu section heading",
       "Custom tracker markup before DVD menu images in supported builders. Empty leaves the builder's normal heading behavior.",
     ),
+    AudioPlotsLabel: field(
+      "Audio plots heading",
+      "Leave blank to use each tracker's built-in audio heading behavior.",
+    ),
+    HDRPlotsLabel: field(
+      "HDR plots heading",
+      "Leave blank to use each tracker's built-in HDR heading behavior.",
+    ),
+    VOBReportLabel: field(
+      "VOB report heading",
+      "Empty keeps the VOB MediaInfo heading. MediaInfo contents are unchanged.",
+    ),
+    ScreenshotLabel: field("Screenshots label", "Empty keeps the tracker's Screenshots label."),
     CustomSignature: field(
       "Description signature",
       "Custom tracker markup appended by supported description builders. Empty adds no custom signature. Unsupported markup is not made portable automatically.",

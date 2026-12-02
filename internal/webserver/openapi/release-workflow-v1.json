@@ -11639,6 +11639,12 @@
           "Anime": {
             "type": "boolean"
           },
+          "AnimeLookupPending": {
+            "type": "boolean"
+          },
+          "AnimeSeason": {
+            "type": "string"
+          },
           "Backdrop": {
             "type": "string"
           },
@@ -11740,6 +11746,12 @@
           },
           "Overview": {
             "type": "string"
+          },
+          "PTBRSeasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TMDBSeasonSummary"
+            }
           },
           "Poster": {
             "type": "string"
@@ -11860,6 +11872,43 @@
           "LogoPath",
           "Name",
           "OriginCountry"
+        ]
+      },
+      "TMDBSeasonSummary": {
+        "type": "object",
+        "properties": {
+          "AirDate": {
+            "type": "string"
+          },
+          "EpisodeCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "Name": {
+            "type": "string"
+          },
+          "Overview": {
+            "type": "string"
+          },
+          "Poster": {
+            "type": "string"
+          },
+          "SeasonNumber": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "AirDate",
+          "Name",
+          "Overview",
+          "Poster",
+          "SeasonNumber"
         ]
       },
       "TVDBEpisodeMetadata": {
@@ -13574,6 +13623,9 @@
       "TrackerQuestionnaireField": {
         "type": "object",
         "properties": {
+          "DuplicateOverrideInput": {
+            "type": "boolean"
+          },
           "HDRGradeComparison": {
             "type": "boolean"
           },
@@ -13622,6 +13674,9 @@
       "TrackerQuestionnaireRequirement": {
         "type": "object",
         "properties": {
+          "duplicateOverrideInput": {
+            "type": "boolean"
+          },
           "hdrGradeComparison": {
             "type": "boolean"
           },

@@ -16,7 +16,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-checks:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.scope.outputs.go }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      docs: ${{ steps.scope.outputs.docs }}
+      monitor: ${{ steps.scope.outputs.monitor }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node --test scripts/ci/checks-scope.test.mjs
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/checks-scope.mjs "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
   test-go:
+    needs: select-checks
+    if: needs.select-checks.outputs.go == 'true'
     name: Go tests (${{ matrix.os }} / ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -24,14 +45,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [core, core-hdr, core-decoded, workflow, media, metadata, other]
+        shard: [core, core-comparisons, core-hdr, workflow, media-metadata, other]
         include:
           - { os: ubuntu-latest, mode: race }
           - { os: windows-latest, mode: native }
           - { os: macos-latest, mode: native }
-          - { shard: core, skip: '^Test.*(HDR|Native|Decoded).*$' }
-          - { shard: core-hdr, run: '^Test.*(HDR|Native).*$', skip: '^Test.*Decoded.*$' }
-          - { shard: core-decoded, run: '^Test.*Decoded.*$' }
+          - { shard: core, skip: '^Test.*(HDR|Native|Decoded|Comparison).*$' }
+          - { shard: core-comparisons, run: '^Test.*Comparison.*$' }
+          - { shard: core-hdr, run: '^Test.*(HDR|Native|Decoded).*$', skip: '^Test.*Comparison.*$' }
 
     steps:
       - name: Checkout
@@ -63,15 +84,16 @@ jobs:
 
       # Each shard retains its own test results. Native platform runs keep a
       # separate cache from Linux race builds; module downloads remain shared.
+      # v3 starts with fresh test results under the Linux network guard.
       - name: Restore Go test results
         id: go-tests
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.go-cache-paths.outputs.build }}
-          key: go-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-tests-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
-            go-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-
+            go-tests-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
+            go-tests-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-
 
       - name: Report Go cache restores
         shell: pwsh
@@ -105,6 +127,14 @@ jobs:
           path: ${{ steps.go-cache-paths.outputs.modules }}
           key: ${{ steps.go-modules.outputs.cache-primary-key }}
 
+      - name: Prepare Linux test network isolation
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v nft >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y nftables
+          fi
+
       - name: Run Go tests
         id: tests
         shell: pwsh
@@ -113,16 +143,22 @@ jobs:
           TEST_MODE: ${{ matrix.mode }}
           TEST_RUN: ${{ matrix.run }}
           TEST_SKIP: ${{ matrix.skip }}
-        # These limits apply per test binary; package concurrency keeps Go's default -p.
+        # Single-package shards use all 4 vCPUs; multi-package race shards bound
+        # per-binary workers to avoid 4x4 oversubscription while keeping default -p.
         run: |
           $packages = @(pwsh -NoProfile -File scripts/ci/go-test-packages.ps1 -Shard $env:TEST_SHARD)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $testFlags = @('-json', '-cpu=4', '-parallel=4', '-timeout', '20m')
+          $perBinary = if ($env:TEST_MODE -eq 'race' -and $packages.Count -gt 1) { 2 } else { 4 }
+          $testFlags = @('-json', "-cpu=$perBinary", "-parallel=$perBinary", '-timeout', '20m')
           if ($env:TEST_MODE -eq 'race') { $testFlags += '-race' }
           if ($env:TEST_RUN) { $testFlags += @('-run', $env:TEST_RUN) }
           if ($env:TEST_SKIP) { $testFlags += @('-skip', $env:TEST_SKIP) }
           # Native redirection keeps test events out of PowerShell's pipeline/logger.
-          go test @testFlags @packages > "$env:RUNNER_TEMP/go-tests.jsonl"
+          if ($env:RUNNER_OS -eq 'Linux') {
+            bash scripts/ci/test-loopback.sh go test @testFlags @packages > "$env:RUNNER_TEMP/go-tests.jsonl"
+          } else {
+            go test @testFlags @packages > "$env:RUNNER_TEMP/go-tests.jsonl"
+          }
           exit $LASTEXITCODE
 
       # Go caches successful compile actions even if another package/test fails.
@@ -161,7 +197,8 @@ jobs:
           retention-days: 7
 
   test-frontend:
-    if: github.event_name != 'push'
+    needs: select-checks
+    if: github.event_name != 'push' && needs.select-checks.outputs.frontend == 'true'
     name: Frontend checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -211,9 +248,15 @@ jobs:
         working-directory: webui
         run: pnpm run typecheck
 
+      - name: Prepare Linux test network isolation
+        run: |
+          if ! command -v nft >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y nftables
+          fi
+
       - name: Run frontend unit tests
-        working-directory: webui
-        run: pnpm run test:unit
+        run: bash scripts/ci/test-loopback.sh pnpm --dir webui run test:unit
 
       - name: Check frontend formatting
         working-directory: webui
@@ -232,7 +275,8 @@ jobs:
           key: ${{ steps.prettier-cache.outputs.cache-primary-key }}
 
   test-documentation:
-    if: github.event_name != 'push'
+    needs: select-checks
+    if: github.event_name != 'push' && needs.select-checks.outputs.docs == 'true'
     name: Documentation checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -265,7 +309,8 @@ jobs:
 
   vulnerability-monitor-tests:
     name: Vulnerability monitor tests
-    if: github.event_name != 'push'
+    needs: select-checks
+    if: github.event_name != 'push' && needs.select-checks.outputs.monitor == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

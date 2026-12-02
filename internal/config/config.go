@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,6 +219,17 @@ func (c *ScreenshotHandlingConfig) ResolvedMinSuccessfulUploads() int {
 	return c.MinSuccessfulUploads
 }
 
+// DescriptionSectionOrder is an optional layout override; an empty list clears it.
+type DescriptionSectionOrder []string
+
+const (
+	DescriptionAudioPlots = "audio_plots"
+	DescriptionHDRPlots   = "hdr_plots"
+)
+
+// IsZero preserves a deliberately empty order during YAML export.
+func (o DescriptionSectionOrder) IsZero() bool { return o == nil }
+
 type DescriptionSettingsConfig struct {
 	AddLogo                 bool   `yaml:"add_logo"`
 	LogoSize                int    `yaml:"logo_size"`
@@ -233,6 +245,79 @@ type DescriptionSettingsConfig struct {
 	AddBlurayLink           bool   `yaml:"add_bluray_link"`
 	UseBlurayImages         bool   `yaml:"use_bluray_images"`
 	BlurayImageSize         int    `yaml:"bluray_image_size"`
+
+	AudioPlotsLabel string `yaml:"audio_plots_label,omitempty" json:",omitempty"`
+	HDRPlotsLabel   string `yaml:"hdr_plots_label,omitempty" json:",omitempty"`
+	VOBReportLabel  string `yaml:"vob_report_label,omitempty" json:",omitempty"`
+	ScreenshotLabel string `yaml:"screenshot_label,omitempty" json:",omitempty"`
+
+	Labels map[string]string `yaml:"labels,omitempty" json:",omitempty"`
+
+	ItemOptions map[string]DescriptionItemOptions `yaml:"item_options,omitempty" json:",omitempty"`
+
+	SectionOrder DescriptionSectionOrder `yaml:"section_order,omitempty" json:",omitzero"`
+
+	TrackerSectionOrders TrackerDescriptionSectionOrders `yaml:"tracker_section_orders,omitempty" json:",omitempty"`
+}
+
+// TrackerDescriptionSectionOrders stores layout overrides under canonical tracker names.
+type TrackerDescriptionSectionOrders map[string]DescriptionSectionOrder
+
+// UnmarshalJSON normalizes tracker keys before the settings reach the runtime or editor.
+func (o *TrackerDescriptionSectionOrders) UnmarshalJSON(data []byte) error {
+	var raw map[string]DescriptionSectionOrder
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("config: decode tracker description orders: %w", err)
+	}
+	*o = canonicalDescriptionSectionOrders(raw)
+	return nil
+}
+
+// UnmarshalYAML accepts the same tracker names as the JSON settings.
+func (o *TrackerDescriptionSectionOrders) UnmarshalYAML(node *yaml.Node) error {
+	var raw map[string]DescriptionSectionOrder
+	if err := node.Decode(&raw); err != nil {
+		return fmt.Errorf("config: decode tracker description orders: %w", err)
+	}
+	*o = canonicalDescriptionSectionOrders(raw)
+	return nil
+}
+
+func canonicalDescriptionSectionOrders(raw map[string]DescriptionSectionOrder) TrackerDescriptionSectionOrders {
+	if raw == nil {
+		return nil
+	}
+	orders := make(TrackerDescriptionSectionOrders, len(raw))
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		name := strings.ToUpper(strings.TrimSpace(key))
+		if _, exists := orders[name]; !exists || key == name {
+			orders[name] = raw[key]
+		}
+	}
+	return orders
+}
+
+// ForTracker applies tracker-specific layout and analysis headings over the shared defaults.
+func (d DescriptionSettingsConfig) ForTracker(tracker string) DescriptionSettingsConfig {
+	name := strings.TrimSpace(tracker)
+	if order, ok := d.TrackerSectionOrders[strings.ToUpper(name)]; ok {
+		d.SectionOrder = order
+	}
+	d.TrackerSectionOrders = nil
+	labelPrefix := strings.ToLower(name) + "."
+	if label := strings.TrimSpace(d.Labels[labelPrefix+DescriptionAudioPlots]); label != "" {
+		d.AudioPlotsLabel = label
+	}
+	if label := strings.TrimSpace(d.Labels[labelPrefix+DescriptionHDRPlots]); label != "" {
+		d.HDRPlotsLabel = label
+	}
+	return d
+}
+
+// DescriptionItemOptions changes spacing or suppresses an optional section.
+type DescriptionItemOptions struct {
+	Hidden  bool `yaml:"hidden,omitempty" json:",omitempty"`
+	Compact bool `yaml:"compact,omitempty" json:",omitempty"`
 }
 
 type ClientSetupConfig struct {
@@ -337,7 +422,6 @@ type TrackerConfig struct {
 	AddWebSourceToDesc  bool   `yaml:"add_web_source_to_desc" json:"AddWebSourceToDesc"`
 	ScreenshotBlankLine *bool  `yaml:"screenshot_blank_line,omitempty" json:"ScreenshotBlankLine,omitempty"`
 	UseMetadataName     bool   `yaml:"use_metadata_name" json:"UseMetadataName"`
-	InjectDelay         *int   `yaml:"inject_delay" json:"InjectDelay"`
 	ImageCount          int    `yaml:"image_count" json:"ImageCount"`
 	Channel             string `yaml:"channel" json:"Channel"`
 	ImgAPI              string `yaml:"img_api" json:"ImgAPI"`
@@ -346,6 +430,10 @@ type TrackerConfig struct {
 	LoginQuestion       string `yaml:"login_question" json:"LoginQuestion"`
 	LoginAnswer         string `yaml:"login_answer" json:"LoginAnswer"`
 	UserID              string `yaml:"user_id" json:"UserID"`
+
+	// InjectDelay overrides the global client injection delay in seconds when set.
+	InjectDelay *float64 `yaml:"inject_delay" json:"InjectDelay"`
+
 	// Internal is a deprecated compatibility field. Group-list matches alone
 	// determine tracker-specific internal handling.
 	Internal              bool           `yaml:"internal" json:"Internal"`
@@ -429,6 +517,7 @@ func trackerAllowedYAMLKeys(trackerName string) map[string]struct{} {
 		keys["favicon_url"] = struct{}{}
 		keys["image_host"] = struct{}{}
 		keys["torrent_client"] = struct{}{}
+		keys["inject_delay"] = struct{}{}
 		keys["internal"] = struct{}{}
 		keys["dupe_bypass_groups"] = struct{}{}
 		keys["personal_release_groups"] = struct{}{}

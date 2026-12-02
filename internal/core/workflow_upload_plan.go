@@ -17,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/autobrr/upbrr/internal/clientdiscovery"
@@ -86,6 +87,11 @@ type workflowUploadExecution struct {
 	projections           map[api.TrackerID]api.TrackerReleaseProjection
 	inputFingerprint      api.WorkflowFingerprint
 	trackers              []api.UploadPlanTracker
+	resolvedInjection     struct {
+		tracker api.TrackerID
+		path    string
+		effect  api.WorkflowExternalEffect
+	}
 }
 
 func newWorkflowUploadPlanBuilder(
@@ -348,23 +354,25 @@ func (b workflowUploadPlanBuilder) Build(
 		subject.SubmissionContentIdentity = identity
 	}
 	var pendingTorrent api.TorrentPublication
+	var pendingTorrentScopes []string
 	if len(eligible) > 0 && b.torrents != nil {
-		torrent, err := b.prepareWorkflowTorrent(ctx, subject, torrentSubject)
+		torrentResult, err := b.prepareWorkflowTorrent(ctx, subject, torrentSubject)
 		if err != nil {
 			return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: prepare torrent: %w", err)
 		}
-		subject.TorrentPath = torrent.Path
-		subject.TrackerTorrentArtifacts = torrent.TrackerArtifacts
-		pendingTorrent = torrent.PendingPublication
+		subject.TorrentPath = torrentResult.Path
+		subject.TrackerTorrentArtifacts = torrentResult.TrackerArtifacts
+		pendingTorrent = torrentResult.PendingPublication
 		if pendingTorrent != nil {
+			pendingTorrentScopes = torrent.PendingPreparationScopes(torrentSubject, torrentResult)
 			defer func() {
 				if err := pendingTorrent.Discard(); err != nil {
 					logging.FromContext(ctx, api.NopLogger{}).Warnf("workflow: discard pending torrent failed err=%s", redaction.RedactValue(err.Error(), nil))
 				}
 			}()
 		}
-		skipped := make(map[api.TrackerID]struct{}, len(torrent.SkippedTrackers))
-		for _, tracker := range torrent.SkippedTrackers {
+		skipped := make(map[api.TrackerID]struct{}, len(torrentResult.SkippedTrackers))
+		for _, tracker := range torrentResult.SkippedTrackers {
 			trackerID := api.TrackerID(strings.ToUpper(strings.TrimSpace(tracker)))
 			if trackerID != "" {
 				skipped[trackerID] = struct{}{}
@@ -383,24 +391,39 @@ func (b workflowUploadPlanBuilder) Build(
 			eligible = remaining
 		}
 		subject.Trackers = workflowProjectionTrackerNames(eligible)
-		subject.RehashedTrackers = append([]string(nil), torrent.RehashedTrackers...)
+		subject.RehashedTrackers = append([]string(nil), torrentResult.RehashedTrackers...)
 	}
 	if sourceManifest != nil {
-		if err := preparedrelease.VerifySourceManifestStability(ctx, *sourceManifest); err != nil {
+		err := preparedrelease.VerifySourceManifestStability(ctx, *sourceManifest)
+		if cancelErr := ctx.Err(); cancelErr != nil {
 			if pendingTorrent != nil {
-				emitWorkflowTorrentOutcome(ctx, torrentSubject, "failed", "Source changed during torrent generation")
+				emitWorkflowTorrentScopes(ctx, torrentSubject.SourcePath, pendingTorrentScopes, "canceled", "Torrent preparation canceled")
+			}
+			return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: torrent preparation canceled during source stability check: %w", cancelErr)
+		}
+		if err != nil {
+			if pendingTorrent != nil {
+				emitWorkflowTorrentScopes(ctx, torrentSubject.SourcePath, pendingTorrentScopes, "failed", "Source changed during torrent generation")
 			}
 			return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: source changed during torrent preparation: %w", err)
 		}
 	}
 	if pendingTorrent != nil {
-		path, err := pendingTorrent.Publish()
+		var path string
+		err := ctx.Err()
+		if err == nil {
+			path, err = pendingTorrent.Publish()
+		}
 		if err != nil {
-			emitWorkflowTorrentOutcome(ctx, torrentSubject, "failed", "Torrent publication failed")
+			if cancelErr := ctx.Err(); cancelErr != nil {
+				emitWorkflowTorrentScopes(ctx, torrentSubject.SourcePath, pendingTorrentScopes, "canceled", "Torrent preparation canceled")
+				return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: torrent preparation canceled during publication: %w", cancelErr)
+			}
+			emitWorkflowTorrentScopes(ctx, torrentSubject.SourcePath, pendingTorrentScopes, "failed", "Torrent publication failed")
 			return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: publish generated torrent: %w", err)
 		}
 		subject.TorrentPath = path
-		emitWorkflowTorrentOutcome(ctx, torrentSubject, "completed", "Torrent ready")
+		emitWorkflowTorrentScopes(ctx, torrentSubject.SourcePath, pendingTorrentScopes, "completed", "Torrent ready")
 	}
 	var retained workflowRetainedUploadPlan
 	if len(eligible) > 0 {
@@ -511,7 +534,7 @@ func (b workflowUploadPlanBuilder) Build(
 			tracker.Status = api.StageStatusReady
 		}
 		if options.DryRun {
-			if err := execution.prepareClientInjection(ctx, &tracker, projection, preparation.TorrentPath, index, len(planProjections)); err != nil {
+			if err := execution.prepareClientInjection(ctx, &tracker, projection, preparation.TorrentPath, index, len(planProjections), ""); err != nil {
 				if retained != nil {
 					_ = retained.Release()
 				}
@@ -572,19 +595,18 @@ func (b workflowUploadPlanBuilder) Build(
 	return plan, execution, nil
 }
 
-func emitWorkflowTorrentOutcome(ctx context.Context, subject api.TorrentSubject, status, message string) {
-	tracker := ""
-	if len(subject.Trackers) == 1 {
-		tracker = subject.Trackers[0]
+func emitWorkflowTorrentScopes(ctx context.Context, sourcePath string, scopes []string, status, message string) {
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	for _, tracker := range scopes {
+		api.EmitUploadProgress(ctx, api.UploadProgressUpdate{
+			SourcePath: sourcePath,
+			Tracker:    tracker,
+			Task:       "torrent",
+			Status:     status,
+			Message:    message,
+			Timestamp:  timestamp,
+		})
 	}
-	api.EmitUploadProgress(ctx, api.UploadProgressUpdate{
-		SourcePath: subject.SourcePath,
-		Tracker:    tracker,
-		Task:       "torrent",
-		Status:     status,
-		Message:    message,
-		Timestamp:  time.Now().UTC().Format(time.RFC3339),
-	})
 }
 
 // prepareWorkflowTorrent searches further only after current artifacts fail the
@@ -594,22 +616,74 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 	ctx context.Context,
 	subject api.UploadSubject,
 	input api.TorrentSubject,
-) (api.TorrentResult, error) {
+) (result api.TorrentResult, err error) {
+	var mu sync.Mutex
+	openScopes := make(map[string]struct{})
+	createCtx := api.WithUploadProgressReporter(ctx, func(update api.UploadProgressUpdate) {
+		if update.Task == "torrent" {
+			scope := strings.ToUpper(strings.TrimSpace(update.Tracker))
+			mu.Lock()
+			switch update.Status {
+			case "running":
+				openScopes[scope] = struct{}{}
+			case "completed", "failed", "canceled", "skipped":
+				delete(openScopes, scope)
+			}
+			mu.Unlock()
+		}
+		api.EmitUploadProgress(ctx, update)
+	})
+	failMessage := "Torrent preparation failed"
+	defer func() {
+		pendingScopes := torrent.PendingPreparationScopes(input, result)
+		mu.Lock()
+		scopes := slices.Sorted(maps.Keys(openScopes))
+		mu.Unlock()
+		scopes = slices.DeleteFunc(scopes, func(scope string) bool { return slices.Contains(pendingScopes, scope) })
+		if len(scopes) == 0 {
+			return
+		}
+		switch {
+		case ctx.Err() != nil:
+			emitWorkflowTorrentScopes(ctx, input.SourcePath, scopes, "canceled", "Torrent preparation canceled")
+		case err != nil:
+			emitWorkflowTorrentScopes(ctx, input.SourcePath, scopes, "failed", failMessage)
+		default:
+			for _, scope := range scopes {
+				status, message := torrent.PreparationProgressOutcome(result, scope)
+				emitWorkflowTorrentScopes(ctx, input.SourcePath, []string{scope}, status, message)
+			}
+		}
+	}()
+
 	forcedRehash := input.TorrentOverrides.Rehash != nil && *input.TorrentOverrides.Rehash
 	if b.clients != nil && !forcedRehash {
 		probe := input
 		probe.TorrentOverrides.NoHash = new(true)
 		probe.SkipIfRehashTrackers = nil
 		probe.DeferWrapperConversion = true
-		result, err := b.torrents.Create(ctx, probe)
+		result, err := b.torrents.Create(createCtx, probe)
 		if err == nil {
 			return result, nil
+		}
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			err = cancelErr
 		}
 		if !errors.Is(err, internalerrors.ErrNotFound) {
 			return api.TorrentResult{}, fmt.Errorf("probe reusable torrent: %w", err)
 		}
 		policy := subject.ClientSearchPolicy
 		policy.Skip = false
+		mu.Lock()
+		needsDiscoveryScope := len(openScopes) == 0
+		mu.Unlock()
+		if needsDiscoveryScope {
+			scope := ""
+			if len(input.Trackers) == 1 {
+				scope = strings.ToUpper(strings.TrimSpace(input.Trackers[0]))
+			}
+			emitWorkflowTorrentScopes(createCtx, input.SourcePath, []string{scope}, "running", "Searching for reusable torrents")
+		}
 		found, searchErr := clientdiscovery.New(b.clients, api.NopLogger{}).Discover(ctx, clientdiscovery.SearchInput{
 			SourcePath:        input.SourcePath,
 			FileList:          append([]string(nil), input.FileList...),
@@ -619,10 +693,11 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 			ForceRecheck:      new(input.ForceRecheck),
 			FindAllCandidates: true,
 		})
-		if ctx.Err() != nil {
-			return api.TorrentResult{}, fmt.Errorf("workflow torrent search canceled: %w", ctx.Err())
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return api.TorrentResult{}, fmt.Errorf("workflow torrent search canceled: %w", cancelErr)
 		}
 		if errors.Is(searchErr, internalerrors.ErrClientRecheckFailed) {
+			failMessage = "Torrent search failed"
 			return api.TorrentResult{}, fmt.Errorf("workflow torrent search: %w", searchErr)
 		}
 		if searchErr == nil {
@@ -632,8 +707,11 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 	if input.TorrentOverrides.NoHash != nil && *input.TorrentOverrides.NoHash && !forcedRehash {
 		input.SkipIfRehashTrackers = append([]string(nil), input.Trackers...)
 	}
-	result, err := b.torrents.Create(ctx, input)
+	result, err = b.torrents.Create(createCtx, input)
 	if err != nil {
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			err = cancelErr
+		}
 		return api.TorrentResult{}, fmt.Errorf("prepare torrent: %w", err)
 	}
 	return result, nil
@@ -819,6 +897,7 @@ func uploadPreparationProgressMessage(tracker api.UploadPlanTracker) string {
 func markWorkflowUploadTrackerMissingExactTorrent(tracker *api.UploadPlanTracker, trackerID api.TrackerID) {
 	const message = "No exact prepared tracker torrent is available. Prepare the tracker again."
 
+	tracker.TorrentArtifactID, tracker.TorrentFingerprint = "", ""
 	tracker.Eligible = false
 	tracker.Status = api.StageStatusFailed
 	tracker.Warnings = []string{message}
@@ -841,6 +920,7 @@ func (e *workflowUploadExecution) prepareClientInjection(
 	projection api.TrackerReleaseProjection,
 	torrentPath string,
 	processedBefore, total int,
+	expectedEffect api.WorkflowFingerprint,
 ) error {
 	projectDeferredWorkflowClientInjection(tracker, e.noSeed)
 	if !e.injectPreparedTorrent || e.noSeed {
@@ -856,23 +936,12 @@ func (e *workflowUploadExecution) prepareClientInjection(
 	if tracker.Status != api.StageStatusReady {
 		return nil
 	}
-	if e.sourceManifest != nil {
-		if err := preparedrelease.VerifySourceManifestStability(ctx, *e.sourceManifest); err != nil {
-			if contextErr := ctx.Err(); contextErr != nil {
-				return fmt.Errorf("workflow dry-run source verification: %w", contextErr)
-			}
-			tracker.ClientInjectionStatus = api.StageStatusFailed
-			tracker.ClientInjectionMessage = "Source changed since preparation. Prepare the release again before client injection."
-			tracker.ClientFailureCode = api.OperationFailureStaleGeneration
-			tracker.Eligible, tracker.Status = false, api.StageStatusFailed
-			tracker.Failures = append(
-				tracker.Failures,
-				workflowDryRunClientFailure(tracker.TrackerID, tracker.ClientFailureCode, tracker.ClientInjectionMessage),
-			)
-			return nil
-		}
+	if err := e.verifyDryRunInjectionSource(ctx, tracker); err != nil || tracker.Status != api.StageStatusReady {
+		return err
 	}
-	status, message, code, err := injectWorkflowDryRunClient(ctx, e.clients, e.clientSubject, projection, torrentPath, processedBefore, total)
+	status, message, code, err := injectWorkflowDryRunClient(
+		ctx, e.clients, e.clientSubject, projection, torrentPath, processedBefore, total, tracker.TorrentFingerprint, expectedEffect,
+	)
 	if err != nil {
 		return err
 	}
@@ -882,6 +951,27 @@ func (e *workflowUploadExecution) prepareClientInjection(
 	}
 	if status == api.StageStatusFailed {
 		tracker.Eligible, tracker.Status = false, api.StageStatusFailed
+	}
+	return nil
+}
+
+// verifyDryRunInjectionSource marks a captured source stale without admitting a client effect.
+func (e *workflowUploadExecution) verifyDryRunInjectionSource(ctx context.Context, tracker *api.UploadPlanTracker) error {
+	if e.sourceManifest == nil {
+		return nil
+	}
+	if err := preparedrelease.VerifySourceManifestStability(ctx, *e.sourceManifest); err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return fmt.Errorf("workflow dry-run source verification: %w", contextErr)
+		}
+		tracker.ClientInjectionStatus = api.StageStatusFailed
+		tracker.ClientInjectionMessage = "Source changed since preparation. Prepare the release again before client injection."
+		tracker.ClientFailureCode = api.OperationFailureStaleGeneration
+		tracker.Eligible, tracker.Status = false, api.StageStatusFailed
+		tracker.Failures = append(
+			tracker.Failures,
+			workflowDryRunClientFailure(tracker.TrackerID, tracker.ClientFailureCode, tracker.ClientInjectionMessage),
+		)
 	}
 	return nil
 }
@@ -942,6 +1032,7 @@ func injectWorkflowDryRunClient(
 	torrentPath string,
 	processedBefore int,
 	total int,
+	expectedTorrent, expectedEffect api.WorkflowFingerprint,
 ) (api.StageStatus, string, api.OperationFailureCode, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", "", fmt.Errorf("workflow dry-run client injection: %w", err)
@@ -973,7 +1064,13 @@ func injectWorkflowDryRunClient(
 		)
 		return api.StageStatusFailed, "Client injection failed because no prepared tracker torrent is available.", api.OperationFailureMissingExactTorrent, nil
 	}
-	effectFingerprint, err := workflowClientInjectionFingerprint(clients, subject, trackerID, torrentPath, false)
+	effectFingerprint, torrentDigest, err := workflowClientInjectionFingerprint(clients, subject, trackerID, torrentPath, expectedTorrent)
+	if contextErr := ctx.Err(); contextErr != nil {
+		return "", "", "", fmt.Errorf("workflow dry-run client injection: %w", contextErr)
+	}
+	if expectedEffect != "" && (err != nil || effectFingerprint != expectedEffect) {
+		return "", "", "", errors.New("workflow dry-run torrent or client destination changed")
+	}
 	if err != nil {
 		if errors.Is(err, api.ErrNoClientInjectionDestination) {
 			emitWorkflowClientInjectionProgress(
@@ -1046,9 +1143,10 @@ func injectWorkflowDryRunClient(
 		"Injecting dry-run torrent into the client.",
 	)
 	injectErr := clients.Inject(ctx, subject, api.TorrentResult{
-		Path:            torrentPath,
-		Tracker:         string(trackerID),
-		VerifyInjection: true,
+		Path:                  torrentPath,
+		Tracker:               string(trackerID),
+		VerifyInjection:       true,
+		ExpectedContentSHA256: torrentDigest,
 	})
 	if errors.Is(injectErr, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
 		emitWorkflowClientInjectionProgress(ctx, projection, api.StageStatusFailed, processedAfter, total, "Dry-run client injection outcome is unknown.")
@@ -1084,6 +1182,9 @@ func injectWorkflowDryRunClient(
 			total,
 			"Dry-run client injection failed.",
 		)
+		if errors.Is(injectErr, api.ErrClientInjectionArtifactChanged) {
+			return api.StageStatusFailed, "The prepared torrent is no longer available unchanged. Prepare the tracker again.", api.OperationFailureMissingExactTorrent, nil
+		}
 		if errors.Is(injectErr, api.ErrLiveTestMutationDisabled) {
 			return api.StageStatusFailed, "Live testing prohibits torrent-client writes.", api.OperationFailureLiveTestMutationDisabled, nil
 		}
@@ -1126,17 +1227,21 @@ func workflowClientInjectionFingerprint(
 	subject api.ClientSubject,
 	trackerID api.TrackerID,
 	torrentPath string,
-	crossSeed bool,
-) (api.WorkflowFingerprint, error) {
+	expectedTorrent api.WorkflowFingerprint,
+) (api.WorkflowFingerprint, string, error) {
 	destination, err := clients.InjectionDestinationFingerprint(subject, api.TorrentResult{Path: torrentPath, Tracker: string(trackerID)})
 	if err != nil {
-		return "", fmt.Errorf("workflow client injection destination: %w", err)
+		return "", "", fmt.Errorf("workflow client injection destination: %w", err)
 	}
 	payload, err := os.ReadFile(strings.TrimSpace(torrentPath))
 	if err != nil {
-		return "", fmt.Errorf("workflow client injection read exact torrent: %w", err)
+		return "", "", fmt.Errorf("workflow client injection read exact torrent: %w", err)
 	}
 	sum := sha256.Sum256(payload)
+	torrent := hex.EncodeToString(sum[:])
+	if expectedTorrent != "" && api.WorkflowFingerprint(torrent) != expectedTorrent {
+		return "", "", errors.New("workflow client injection torrent no longer matches the prepared artifact")
+	}
 	fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
 		Tracker         api.TrackerID
 		Torrent         string
@@ -1145,15 +1250,15 @@ func workflowClientInjectionFingerprint(
 		VerifyInjection bool
 	}{
 		Tracker:         trackerID,
-		Torrent:         hex.EncodeToString(sum[:]),
-		CrossSeed:       crossSeed,
+		Torrent:         torrent,
+		CrossSeed:       false,
 		Destination:     destination,
 		VerifyInjection: true,
 	})
 	if err != nil {
-		return "", fmt.Errorf("workflow client injection fingerprint: %w", err)
+		return "", "", fmt.Errorf("workflow client injection fingerprint: %w", err)
 	}
-	return fingerprint, nil
+	return fingerprint, torrent, nil
 }
 
 // retainDiagnosticOutcomes separates successful payload construction from failed live checks.
@@ -1270,23 +1375,110 @@ func (e *workflowUploadExecution) ResolveAction(
 			preparation.TorrentPath,
 			e.inputFingerprint,
 		)
-		if err != nil {
-			return api.UploadPlanTracker{}, err
+		if contextErr := ctx.Err(); err != nil && contextErr != nil {
+			return api.UploadPlanTracker{}, fmt.Errorf("workflow upload action: %w", contextErr)
 		}
-		if updated.TorrentArtifactID == "" {
+		if err != nil || updated.TorrentArtifactID == "" {
 			markWorkflowUploadTrackerMissingExactTorrent(&updated, trackerID)
 		} else {
 			updated.Eligible = true
 			updated.Status = api.StageStatusReady
 		}
 	}
-	if err := e.prepareClientInjection(ctx, &updated, projection, preparation.TorrentPath, index, len(e.trackers)); err != nil {
-		return api.UploadPlanTracker{}, err
+	e.resolvedInjection.tracker = ""
+	projectDeferredWorkflowClientInjection(&updated, e.noSeed)
+	if e.injectPreparedTorrent && !e.noSeed {
+		switch {
+		case slices.ContainsFunc(updated.RequiredActions, func(action api.RequiredAction) bool {
+			return action.Kind == api.RequiredActionResolveTrackerPreparation
+		}):
+			updated.ClientInjectionStatus = api.StageStatusPending
+			updated.ClientInjectionMessage = "Client injection is waiting for the preparation decision."
+		case updated.Status == api.StageStatusReady:
+			if e.clients == nil {
+				return api.UploadPlanTracker{}, errors.New("workflow dry-run client service is missing")
+			}
+			fingerprint, _, err := workflowClientInjectionFingerprint(
+				e.clients,
+				e.clientSubject,
+				trackerID,
+				preparation.TorrentPath,
+				updated.TorrentFingerprint,
+			)
+			switch {
+			case errors.Is(err, api.ErrNoClientInjectionDestination):
+				if err := e.verifyDryRunInjectionSource(ctx, &updated); err != nil {
+					return api.UploadPlanTracker{}, err
+				}
+				if updated.Status == api.StageStatusReady {
+					updated.ClientInjectionMessage = "Client injection skipped because no enabled client destination is selected."
+				}
+			case err != nil:
+				if contextErr := ctx.Err(); contextErr != nil {
+					return api.UploadPlanTracker{}, fmt.Errorf("workflow upload action: %w", contextErr)
+				}
+				markWorkflowUploadTrackerMissingExactTorrent(&updated, trackerID)
+				projectDeferredWorkflowClientInjection(&updated, e.noSeed)
+			default:
+				e.resolvedInjection.tracker = trackerID
+				e.resolvedInjection.path = preparation.TorrentPath
+				e.resolvedInjection.effect = api.WorkflowExternalEffect{
+					Kind:                api.WorkflowExternalEffectClientInjection,
+					ScopeID:             "dry-run:" + string(trackerID),
+					SemanticFingerprint: fingerprint,
+				}
+				updated.ClientInjectionStatus = api.StageStatusPending
+				updated.ClientInjectionMessage = "Client injection is pending publication of the preparation decision."
+			}
+		}
 	}
 	updated.SemanticFingerprint, err = workflowUploadTrackerSemanticFingerprint(projection, updated)
 	if err != nil {
 		return api.UploadPlanTracker{}, fmt.Errorf("workflow upload action fingerprint %s: %w", trackerID, err)
 	}
+	e.trackers[index] = updated
+	return updated, nil
+}
+
+// DryRunInjectionEffect returns the exact client authority captured for the resolved decision.
+func (e *workflowUploadExecution) DryRunInjectionEffect(trackerID api.TrackerID) (api.WorkflowExternalEffect, bool) {
+	if trackerID == "" || e.resolvedInjection.tracker != trackerID {
+		return api.WorkflowExternalEffect{}, false
+	}
+	return e.resolvedInjection.effect, true
+}
+
+// CompleteDryRunInjection dispatches only the captured torrent and destination.
+// The retained plan must still match the effect the workflow committed.
+func (e *workflowUploadExecution) CompleteDryRunInjection(
+	ctx context.Context,
+	trackerID api.TrackerID,
+	expected api.WorkflowExternalEffect,
+) (api.UploadPlanTracker, error) {
+	if err := ctx.Err(); err != nil {
+		return api.UploadPlanTracker{}, fmt.Errorf("workflow dry-run client injection: %w", err)
+	}
+	effect, ok := e.DryRunInjectionEffect(trackerID)
+	if !ok || effect != expected {
+		return api.UploadPlanTracker{}, errors.New("workflow dry-run injection authority is stale")
+	}
+	index := slices.IndexFunc(e.trackers, func(tracker api.UploadPlanTracker) bool {
+		return tracker.TrackerID == trackerID
+	})
+	projection, ok := e.projections[trackerID]
+	if index < 0 || !ok {
+		return api.UploadPlanTracker{}, errors.New("workflow dry-run injection tracker is unavailable")
+	}
+	torrentPath := e.resolvedInjection.path
+	updated := e.trackers[index]
+	if err := e.prepareClientInjection(ctx, &updated, projection, torrentPath, index, len(e.trackers), expected.SemanticFingerprint); err != nil {
+		return api.UploadPlanTracker{}, err
+	}
+	fingerprint, err := workflowUploadTrackerSemanticFingerprint(projection, updated)
+	if err != nil {
+		return api.UploadPlanTracker{}, err
+	}
+	updated.SemanticFingerprint = fingerprint
 	e.trackers[index] = updated
 	return updated, nil
 }
@@ -1359,6 +1551,7 @@ func (e *workflowUploadExecution) Execute(
 						if e.registeredArtifacts == nil {
 							e.registeredArtifacts = make(map[api.TrackerID]api.TorrentResult)
 						}
+						torrent.UploadAcceptedAt = result.Summary.AcceptedAt
 						e.registeredArtifacts[trackerID] = torrent
 					}
 				}
@@ -1458,6 +1651,7 @@ func (e *workflowUploadExecution) Execute(
 			if e.registeredArtifacts == nil {
 				e.registeredArtifacts = make(map[api.TrackerID]api.TorrentResult)
 			}
+			torrent.UploadAcceptedAt = result.Summary.AcceptedAt
 			e.registeredArtifacts[trackerID] = torrent
 			injected := executeWorkflowClientInjection(ctx, e.clients, e.clientSubject, trackerID, torrent)
 			injected.RemoteID = strings.TrimSpace(uploaded.TorrentID)

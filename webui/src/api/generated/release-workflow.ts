@@ -2802,6 +2802,8 @@ export type TMDBLocalizedData = Readonly<{
 
 export type TMDBMetadata = Readonly<{
   Anime: boolean;
+  AnimeLookupPending?: boolean;
+  AnimeSeason?: string;
   Backdrop: string;
   Cast: readonly string[];
   Category: string;
@@ -2829,6 +2831,7 @@ export type TMDBMetadata = Readonly<{
   OriginalLanguage: string;
   OriginalTitle: string;
   Overview: string;
+  PTBRSeasons?: readonly TMDBSeasonSummary[];
   Poster: string;
   ProductionCompanies: readonly TMDBCompany[];
   ProductionCountries: readonly TMDBCountry[];
@@ -2851,6 +2854,15 @@ export type TMDBNetwork = Readonly<{
   LogoPath: string;
   Name: string;
   OriginCountry: string;
+}>;
+
+export type TMDBSeasonSummary = Readonly<{
+  AirDate: string;
+  EpisodeCount?: number | null;
+  Name: string;
+  Overview: string;
+  Poster: string;
+  SeasonNumber: number;
 }>;
 
 export type TVDBEpisodeMetadata = Readonly<{
@@ -3305,6 +3317,7 @@ export type TrackerQuestionnaire = Readonly<{
 }>;
 
 export type TrackerQuestionnaireField = Readonly<{
+  DuplicateOverrideInput?: boolean;
   HDRGradeComparison?: boolean;
   Help: string;
   Key: string;
@@ -3318,6 +3331,7 @@ export type TrackerQuestionnaireField = Readonly<{
 }>;
 
 export type TrackerQuestionnaireRequirement = Readonly<{
+  duplicateOverrideInput?: boolean;
   hdrGradeComparison?: boolean;
   help?: string;
   key: string;

@@ -66,7 +66,7 @@ Use `--grep` to run a focused visual scenario while iterating. The capture suite
 - Web UI E2E uses embedded app as source of truth, not Vite.
 - Use isolated temp workspace per test: config YAML, SQLite DB, media/torrent/screenshot fixtures.
 - Use only local fake tracker/image-host/torrent/metadata services.
-- Browser specs use the harness's `test` fixture to serve synthetic tracker icons without external favicon requests.
+- The embedded E2E server serves synthetic tracker icons from both icon endpoints when fake services are enabled.
 - Fake-service scenarios cover auth-blocked preflight lanes, questionnaire schemas/answers, reviewed upload/search names, WebUI stage controls, CLI/composite post-dupe tracker approval, tracker-lane isolation when one lane is blocked.
 - Exercise explicit login and manual 2FA through dedicated Tracker Auth. Upload preflight may perform shared automatic credential login, configured TOTP and session persistence/deletion; use local fake services for those paths. Upload workflows must not issue or accept auth/2FA continuation feedback.
 - Auth/questionnaire failure blocks only affected tracker; other runnable lanes continue. Across continuation/restart, assert downstream work uses exact approved or stage-controlled tracker subset. Never implement tracker semantics in fake frontend.
@@ -87,6 +87,6 @@ Never commit Playwright traces, videos, screenshots, reports, temp DBs, or `dist
 
 [`.github/workflows/e2e.yml`](../../.github/workflows/e2e.yml) owns runner versions, shards, timeouts and artifacts. Preserve these contracts when changing it:
 
-- The always-present gate tests `scripts/ci/e2e-scope.mjs` and reads the full base-to-head merge-base diff. Unrelated/docs-only changes skip E2E without an absent required check; unreadable diffs or selector failures run the full suite. Cancellation stays canceled; manual dispatch runs all projects.
-- Each shard builds embedded assets and the E2E CLI, installs matching Chromium and verifies FFmpeg. Individual tests are distributed with `fullyParallel`; all shards finish even if another fails.
+- Each shard reads the complete merge-base diff before preparing the application. Shard 1 tests the selector. Unit-test-only and unrelated changes skip heavy steps. Unreadable diffs or selector execution failures run the full suite. Cancellation stays canceled; manual dispatch runs all projects.
+- Each shard builds embedded assets and the E2E CLI, installs matching Chromium and verifies FFmpeg. Three shards split web-full-upload and one runs the remaining projects with `fullyParallel`. All shards finish even if another fails.
 - Repository permissions are read-only; local fakes require no repository secrets, including fork PRs. Preserve per-shard timing/failure evidence and cancellation of obsolete runs for the same PR.

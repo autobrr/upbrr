@@ -109,7 +109,7 @@ func prepareUploadDataWithAutofill(
 	return data, releaseNameAutofill, err
 }
 
-// preferredBTNTVDBSeriesName returns the English TVDB name, falling back to the native name.
+// preferredBTNTVDBSeriesName returns the English TVDB name, falling back to the series display name.
 func preferredBTNTVDBSeriesName(meta api.UploadSubject) string {
 	if meta.ProviderMetadata.TVDB == nil {
 		return ""
@@ -117,7 +117,7 @@ func preferredBTNTVDBSeriesName(meta api.UploadSubject) string {
 	if name := strings.TrimSpace(meta.ProviderMetadata.TVDB.NameEnglish); name != "" {
 		return name
 	}
-	return strings.TrimSpace(meta.ProviderMetadata.TVDB.Name)
+	return meta.ProviderMetadata.TVDB.DisplayName()
 }
 
 // btnAutofillArtistAction requests confirmation unless BTN's artist exactly matches a TVDB name or alias.
@@ -361,6 +361,10 @@ func validateBTNTVPayloadMetadata(meta api.UploadSubject) (string, error) {
 
 func resolveBTNTVSeasonEpisode(meta api.UploadSubject) (int, int) {
 	season, episode := meta.CanonicalSeasonEpisode()
+	if season == 0 && meta.SeasonStr == "S00" {
+		// Keep the prepared special numbering when providers use regular-season numbering.
+		return season, episode
+	}
 	tvdb := meta.ProviderMetadata.TVDB
 	imdbEpisode := preferredBTNIMDBEpisode(meta)
 	if tvdb != nil && tvdb.EpisodeSeason > 0 {
@@ -385,7 +389,8 @@ func btnTVPayloadMetadataMessage(meta api.UploadSubject) string {
 	missing := make([]string, 0, 2)
 	ignored := make([]string, 0, 2)
 	season, episode := resolveBTNTVSeasonEpisode(meta)
-	if season <= 0 {
+	singleSpecial := season == 0 && meta.SeasonStr == "S00" && episode > 0 && !meta.TVPack && !meta.MultipleEpisodes
+	if season <= 0 && !singleSpecial {
 		missing = append(missing, "season")
 		if meta.Release.Season > 0 {
 			ignored = append(ignored, "season")

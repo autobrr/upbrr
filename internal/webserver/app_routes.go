@@ -11,7 +11,6 @@ import (
 	"os"
 
 	"github.com/autobrr/upbrr/internal/apitoken"
-	"github.com/autobrr/upbrr/internal/services/trackericon"
 	trackerauth "github.com/autobrr/upbrr/internal/trackers/auth"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -35,6 +34,7 @@ func nonNilAppList[T any](values []T) []T {
 func (s *Server) registerAppRoutes(mux *http.ServeMux) {
 	s.registerReleaseWorkflowAppRoutes(mux)
 	s.registerInputLogRoutes(mux)
+	s.registerDescriptionDefaultsRoutes(mux)
 	mux.HandleFunc("/api/app/SearchProviderCandidates", s.requireSession(func(w http.ResponseWriter, r *http.Request, _ session) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -571,7 +571,7 @@ func (s *Server) registerAppRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		value, err := trackericon.GetTrackerIcon(r.Context(), cfg.MainSettings.DBPath, domain, urlToUse)
+		value, err := trackerIconDataURL(r.Context(), cfg.MainSettings.DBPath, domain, urlToUse)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return

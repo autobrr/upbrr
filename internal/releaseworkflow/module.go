@@ -488,6 +488,9 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 		state.Receipts = make(map[string]commandReceipt)
 	}
 	state.Receipts[receiptKey] = commandReceipt{Fingerprint: fingerprint, Result: result}
+	if pending := state.PendingDryRunInjection; pending != nil && pending.Ref.Revision == nextRevision && result.DryRun != nil {
+		pending.ReceiptKey = receiptKey
+	}
 	commitCtx := ctx
 	if retainsStoppedAudioAnalysis(command, result) || hdrStoppedResult(command, result) || stoppedComparisons {
 		commitCtx = context.WithoutCancel(ctx)
@@ -514,6 +517,24 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 		m.cleanupUncommittedResult(ownerID, priorWorkflow, result)
 		return CommandResult{}, fmt.Errorf("release workflow save: %w", err)
 	}
+	if pending := state.PendingDryRunInjection; pending != nil && pending.ReceiptKey == receiptKey {
+		result, err := m.continueDryRunDecision(ctx, ownerID, &state, pending, m.clock.Now().UTC())
+		if err == nil {
+			return result, nil
+		}
+		// This command owns the dispatched phase and no more effects will run.
+		// Use a fresh bounded context to publish the ledger's recovery outcome.
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		recovered, recoveryErr := m.settleDryRunDecision(recoveryCtx, ownerID, workflowID, pending)
+		if recoveryErr != nil {
+			return CommandResult{}, errors.Join(err, recoveryErr)
+		}
+		logging.FromContext(ctx, m.logger).Warnf(
+			"releaseworkflow: stage=dry_run_decision state=recovered cause=%s", logging.SanitizeMessage(err.Error()),
+		)
+		return recovered, nil
+	}
 	if state.effectResolution != nil && priorWorkflow.DryRun != nil && state.Workflow.DryRun == nil {
 		m.private.Delete(ownerID, state.Workflow.ID, uploadPlanPrivateResourceID(priorWorkflow.DryRun.ID))
 	}
@@ -539,7 +560,7 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 			m.private.Delete(ownerID, state.Workflow.ID, hdrMeasurementPrivateResourceID(id))
 		}
 	}
-	if result.Dupes != nil {
+	if result.Dupes != nil || state.effectResolution != nil {
 		m.cleanupSupersededDupeResources(ownerID, state.Workflow.ID, priorWorkflow, state.Workflow, state.ComparisonMedia)
 	}
 	if priorDuplicateReuse != nil && (state.PendingDuplicateReuse == nil ||
@@ -816,6 +837,18 @@ func (m *Module) Start(ctx context.Context, ownerID string, command Command) (ap
 		if state.Composite == nil || state.Composite.RequestFingerprint != composite.SessionFingerprint ||
 			state.Composite.ActiveOperationID != "" {
 			return api.WorkflowOperationStatus{}, ErrOperationConflict
+		}
+		if decision := composite.PreparationDecision; decision != nil {
+			if err := m.requireOperationOwnership(ctx, ownerID, workflowID); err != nil {
+				return api.WorkflowOperationStatus{}, err
+			}
+			if !slices.ContainsFunc(state.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+				return action.ID == decision.ActionID && action.Kind == api.RequiredActionResolveTrackerPreparation &&
+					action.Status == api.RequiredActionStatusPending && action.WorkflowRevision == expectedRevision &&
+					(action.ExpiresAt == nil || action.ExpiresAt.After(now))
+			}) {
+				return api.WorkflowOperationStatus{}, fmt.Errorf("%w: upload preparation action is stale", ErrRevisionConflict)
+			}
 		}
 		state.Composite.ActiveOperationID = status.ID
 		state.Composite.LastOperationID = status.ID
@@ -1676,9 +1709,15 @@ func terminalOperationStatus(command Command, result CommandResult) api.StageSta
 		if result.Descriptions != nil {
 			stageStatus = result.Descriptions.Status
 		}
-	case DryRunUploadsCommand, resolveTrackerPreparationCommand:
+	case DryRunUploadsCommand:
 		if result.DryRun != nil {
 			stageStatus = result.DryRun.Status
+		}
+	case resolveTrackerPreparationCommand:
+		if result.DryRun != nil {
+			stageStatus = result.DryRun.Status
+		} else if result.Workflow.Status == api.WorkflowStatusBlocked {
+			stageStatus = api.StageStatusBlocked
 		}
 	case ExecuteUploadsCommand, RetryFailedUploadsCommand, RetryClientInjectionsCommand:
 		stageStatus = api.StageStatusExecuted
@@ -2036,6 +2075,22 @@ func (m *Module) recoverOperationAfterLease(
 	compositeValid := compositeCommand && compositeUploadRecoveryValid(composite, current, state)
 	if state.Workflow.Revision != current.ExpectedRevision && !commandCommitted && !compositeValid {
 		return m.interruptRecoveredOperation(ctx, current, "The retained operation authority is stale.")
+	}
+	_, rebuildingProjections := capsule.command.(ProjectTrackersCommand)
+	if !commandCommitted && !rebuildingProjections {
+		switch capsule.command.operationKind() {
+		case api.OperationKindDuplicateCheck, api.OperationKindMedia, api.OperationKindImageHosting,
+			api.OperationKindDescription, api.OperationKindUploadDryRun, api.OperationKindUploadExecute:
+			stale, policyErr := m.staleTrackerPolicies(state)
+			if policyErr != nil {
+				return policyErr
+			}
+			if len(stale) > 0 {
+				return m.interruptRecoveredOperation(ctx, current, "Tracker policies changed; rebuild projections before retrying this stage.")
+			}
+		case api.OperationKindUnknown, api.OperationKindPreparation, api.OperationKindDryRun,
+			api.OperationKindClientInjection, api.OperationKindHDRAnalysis, api.OperationKindAudioAnalysis:
+		}
 	}
 	if hdrCommand, hdr := capsule.command.(AnalyzeHDRCommand); hdr && !commandCommitted {
 		m.private.Delete(current.OwnerID, current.WorkflowID, hdrAnalysisPrivateResourceID(string(current.OperationID)))
@@ -2658,6 +2713,11 @@ func (m *Module) Current(ctx context.Context, ownerID string, workflowID api.Wor
 			state, err = m.repository.Load(ctx, ownerID, workflowID)
 			if err != nil {
 				return CommandResult{}, fmt.Errorf("release workflow current terminal query: %w", err)
+			}
+			if state.PendingDryRunInjection != nil && (m.activeInputs == nil || admitted) {
+				if err := m.recoverAfterRestart(ctx, ownerID, &state); err != nil {
+					return CommandResult{}, err
+				}
 			}
 		}
 		if len(operation.Status.Events) == 0 {
@@ -3327,24 +3387,37 @@ func (m *Module) commandLock(key string) *sync.Mutex {
 
 func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state *State) error {
 	if state.ProcessEpoch == m.processEpoch {
-		return nil
+		expected := state.Workflow.Revision
+		recovered, err := m.recoverDryRunDecision(ctx, ownerID, state, expected+1, m.clock.Now().UTC(), "")
+		if err != nil || !recovered {
+			return err
+		}
+		return m.saveRecoveredState(ctx, ownerID, expected, state)
 	}
-	if recovered, _ := ctx.Value(recoveredOperationContextKey{}).(bool); recovered {
-		state.ProcessEpoch = m.processEpoch
-		return nil
+	inFlight, _ := ctx.Value(recoveredOperationContextKey{}).(bool)
+	if !inFlight {
+		operations, err := m.operations.ListActiveOperations(ctx)
+		if err != nil {
+			return fmt.Errorf("release workflow list active operations during restart recovery: %w", err)
+		}
+		inFlight = slices.ContainsFunc(operations, func(operation api.ReleaseWorkflowOperationRecord) bool {
+			return operation.OwnerID == ownerID && operation.WorkflowID == state.Workflow.ID && operation.ProcessEpoch == m.processEpoch
+		})
 	}
-	operations, err := m.operations.ListActiveOperations(ctx)
+	stalePolicies, err := m.staleTrackerPolicies(*state)
 	if err != nil {
-		return fmt.Errorf("release workflow list active operations during restart recovery: %w", err)
+		return err
 	}
-	if slices.ContainsFunc(operations, func(operation api.ReleaseWorkflowOperationRecord) bool {
-		return operation.OwnerID == ownerID && operation.WorkflowID == state.Workflow.ID && operation.ProcessEpoch == m.processEpoch
-	}) {
-		state.ProcessEpoch = m.processEpoch
+	if inFlight {
+		// Finish/reconcile already-started work before withdrawing dependencies,
+		// but do not certify obsolete policy state as current when it commits.
+		if len(stalePolicies) == 0 {
+			state.ProcessEpoch = m.processEpoch
+		}
 		return nil
 	}
 	authRetryRequired, obsoletePreflightActions := currentPreflightAuthRetry(*state)
-	if !workflowNeedsRestartRecovery(*state) && !authRetryRequired {
+	if !workflowNeedsRestartRecovery(*state) && !authRetryRequired && len(stalePolicies) == 0 {
 		state.ProcessEpoch = m.processEpoch
 		return nil
 	}
@@ -3408,6 +3481,9 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 	reconciliationPending := slices.ContainsFunc(workflow.RequiredActions, func(action api.RequiredAction) bool {
 		return action.Kind == api.RequiredActionReconcileSubmission && action.Status == api.RequiredActionStatusPending
 	})
+	if len(stalePolicies) > 0 {
+		invalidateStaleTrackerPolicies(state, stalePolicies, nextRevision, now)
+	}
 	if err := m.invalidateUnavailablePrivateAuthority(ownerID, workflow, now); err != nil {
 		return err
 	}
@@ -3435,6 +3511,9 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 		case api.RequiredActionApproveUpload:
 			return true
 		case api.RequiredActionReconcileSubmission:
+			if action.EffectKind == api.WorkflowExternalEffectClientInjection && strings.HasPrefix(action.EffectScopeID, "dry-run:") {
+				return false
+			}
 			return workflow.UploadResult == nil && workflow.Media == nil
 		case api.RequiredActionSelectPlaylist,
 			api.RequiredActionSelectMetadata,
@@ -3477,6 +3556,9 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 		return interrupted
 	})
 	state.ProcessEpoch = m.processEpoch
+	if _, err := m.recoverDryRunDecision(ctx, ownerID, state, nextRevision, now, ""); err != nil {
+		return err
+	}
 	if err := workflow.Validate(); err != nil {
 		return fmt.Errorf("release workflow restart recovery validate: %w", err)
 	}
@@ -8254,13 +8336,17 @@ func (m *Module) resolveTrackerPreparationAction(
 	if !ok || prior.Revision != ref.Revision {
 		return CommandResult{}, fmt.Errorf("%w: retained upload dry run is stale", ErrInvalidTransition)
 	}
+	operationID, _ := ctx.Value(operationExecutionContextKey{}).(api.WorkflowOperationID)
 	if prior.ClientInjectionRequested {
-		if _, ok := api.WorkflowExternalEffectReporterFromContext(ctx); !ok {
+		if _, ok := api.WorkflowExternalEffectReporterFromContext(ctx); !ok || operationID == "" {
 			return CommandResult{}, fmt.Errorf("%w: preparation client injection requires a durable workflow operation", ErrInvalidTransition)
 		}
 	}
 	resourceID := uploadPlanPrivateResourceID(ref.ID)
 	value, err := m.private.Consume(ownerID, state.Workflow.ID, resourceID, now)
+	if errors.Is(err, ErrPrivateResourceUnavailable) || errors.Is(err, ErrPrivateResourceConsumed) {
+		return m.requireFreshDryRunPreparation(state, prior, nextRevision, now)
+	}
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow resolve tracker preparation: %w", err)
 	}
@@ -8279,6 +8365,10 @@ func (m *Module) resolveTrackerPreparationAction(
 			_ = prepared.Release()
 		}
 	}()
+	continuation, canInject := prepared.execution.(ResolvedDryRunClientInjection)
+	if prior.ClientInjectionRequested && !canInject {
+		return CommandResult{}, fmt.Errorf("%w: retained plan cannot continue client injection after a durable decision", ErrInvalidTransition)
+	}
 	tracker, err := prepared.execution.ResolveAction(ctx, action.TrackerID, action.Kind, *answer.Confirmed)
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow resolve tracker preparation: %w", err)
@@ -8290,24 +8380,13 @@ func (m *Module) resolveTrackerPreparationAction(
 	if index < 0 || tracker.TrackerID != action.TrackerID {
 		return CommandResult{}, fmt.Errorf("%w: resolved tracker preparation does not match the action", ErrInvalidTransition)
 	}
+	var effect api.WorkflowExternalEffect
+	if prior.ClientInjectionRequested {
+		effect, _ = continuation.DryRunInjectionEffect(tracker.TrackerID)
+	}
 	prepared.plan.Trackers[index] = tracker
 	prepared.plan.Revision = nextRevision
-	prepared.plan.Status = api.StageStatusBlocked
-	readyCount := 0
-	skippedCount := 0
-	for _, candidate := range prepared.plan.Trackers {
-		if candidate.Eligible && candidate.Status == api.StageStatusReady {
-			readyCount++
-		}
-		if candidate.Status == api.StageStatusSkipped {
-			skippedCount++
-		}
-	}
-	if readyCount > 0 {
-		prepared.plan.Status = api.StageStatusReady
-	} else if len(prepared.plan.Trackers) > 0 && skippedCount == len(prepared.plan.Trackers) {
-		prepared.plan.Status = api.StageStatusSkipped
-	}
+	refreshDecisionPlanStatus(&prepared.plan)
 	uploadActions, err := m.stampUploadPlanActions(prepared.plan, nextRevision, now)
 	if err != nil {
 		return CommandResult{}, err
@@ -8341,13 +8420,48 @@ func (m *Module) resolveTrackerPreparationAction(
 		prepared,
 		prepared.plan.ExpiresAt,
 	); err != nil {
-		return CommandResult{}, fmt.Errorf("release workflow retain resolved upload plan: %w", err)
+		logging.FromContext(ctx, m.logger).Warnf("releaseworkflow: stage=dry_run_decision state=plan_retention_failed")
+		return m.requireFreshDryRunPreparation(state, prior, nextRevision, now)
 	}
 	restore = false
 	state.DryRuns[snapshot.ID] = snapshot
 	state.Workflow.DryRun = &api.UploadDryRunResultRef{ID: snapshot.ID, Revision: snapshot.Revision}
+	if effect.SemanticFingerprint != "" {
+		state.PendingDryRunInjection = &pendingDryRunInjection{
+			Ref:         *state.Workflow.DryRun,
+			TrackerID:   tracker.TrackerID,
+			OperationID: operationID,
+			Effect:      effect,
+		}
+	}
 	setWorkflowStageStatus(&state.Workflow, snapshot.Status, slices.Concat(uploadActions, reconcileActions), reconcileFailures)
 	return CommandResult{DryRun: &snapshot}, nil
+}
+
+// requireFreshDryRunPreparation replaces questions backed by a lost private plan
+// without clearing reconciliation for any earlier external effect.
+func (m *Module) requireFreshDryRunPreparation(
+	state *State, prior api.UploadDryRunResult, revision api.WorkflowRevision, now time.Time,
+) (CommandResult, error) {
+	actions, failures, err := m.reconcileActionsForDryRun(prior, revision, now)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	id, err := m.newID("action")
+	if err != nil {
+		return CommandResult{}, err
+	}
+	actions = append(actions, api.RequiredAction{
+		ID:               api.RequiredActionID(id),
+		Kind:             api.RequiredActionReprepare,
+		Status:           api.RequiredActionStatusPending,
+		WorkflowRevision: revision,
+		Prompt:           "The exact dry-run plan is no longer available. Prepare again to continue.",
+		CreatedAt:        now,
+	})
+	state.Workflow.DryRun = nil
+	setWorkflowStageStatus(&state.Workflow, api.StageStatusBlocked, actions, failures)
+	return CommandResult{}, nil
 }
 
 // stampUploadPlanActions prepares tracker actions for workflow presentation.
@@ -8417,7 +8531,7 @@ func uploadDryRunReports(trackers []api.UploadPlanTracker) []api.TrackerDryRunRe
 		status := api.StageStatusCompleted
 		failures := append([]api.WorkflowFailure(nil), tracker.Failures...)
 		switch {
-		case slices.ContainsFunc(tracker.RequiredActions, func(action api.RequiredAction) bool {
+		case tracker.ClientInjectionStatus == api.StageStatusPending || slices.ContainsFunc(tracker.RequiredActions, func(action api.RequiredAction) bool {
 			return action.Kind == api.RequiredActionResolveTrackerPreparation
 		}):
 			status = api.StageStatusBlocked
@@ -9361,9 +9475,29 @@ func (m *Module) resolveAction(
 			Expected: expected,
 		}
 		if action.EffectKind == api.WorkflowExternalEffectImageHosting {
+			state.Workflow.RequiredActions = slices.Delete(state.Workflow.RequiredActions, index, index+1)
+			remainingActions := slices.Clone(state.Workflow.RequiredActions)
+			// Check deferred policy before publishing a revision of shared media.
+			if err := m.recheckReconciledTrackerPolicies(state, nextRevision, now); err != nil {
+				return CommandResult{}, err
+			}
 			result, err := m.resolveImageHostingAction(ctx, ownerID, state, nextRevision, now, action)
 			if err != nil {
 				return CommandResult{}, err
+			}
+			// Recovery can retain uncertain effects only on the workflow, outside
+			// the media snapshot. Publication must not discard those actions.
+			for _, pending := range remainingActions {
+				if pending.Kind != api.RequiredActionReconcileSubmission || pending.Status != api.RequiredActionStatusPending {
+					continue
+				}
+				if !slices.ContainsFunc(state.Workflow.RequiredActions, func(current api.RequiredAction) bool { return current.ID == pending.ID }) {
+					pending.WorkflowRevision = nextRevision
+					state.Workflow.RequiredActions = append(state.Workflow.RequiredActions, pending)
+				}
+			}
+			if hasPendingRequiredAction(state.Workflow.RequiredActions) {
+				state.Workflow.Status = api.WorkflowStatusBlocked
 			}
 			if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, now); err != nil {
 				return CommandResult{}, fmt.Errorf("release workflow reconcile image-host private authority: %w", err)
@@ -9395,6 +9529,9 @@ func (m *Module) resolveAction(
 	}
 	state.Workflow.RequiredActions = slices.Delete(state.Workflow.RequiredActions, index, index+1)
 	if action.Kind == api.RequiredActionReconcileSubmission {
+		if err := m.recheckReconciledTrackerPolicies(state, nextRevision, now); err != nil {
+			return CommandResult{}, err
+		}
 		if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, now); err != nil {
 			return CommandResult{}, fmt.Errorf("release workflow reconcile private authority: %w", err)
 		}
@@ -9517,6 +9654,10 @@ func (m *Module) resolveImageHostingAction(
 	if !ok || snapshot.Revision != mediaRef.Revision {
 		finishUnavailableImageHostingReconciliation(&state.Workflow, action)
 		return CommandResult{}, nil
+	}
+	snapshot, err := snapshot.Clone()
+	if err != nil {
+		return CommandResult{}, fmt.Errorf("release workflow clone reconciled media: %w", err)
 	}
 	value, err := m.private.Get(ownerID, state.Workflow.ID, mediaPrivateResourceID(mediaRef.ID), now)
 	if err != nil {

@@ -58,6 +58,68 @@ func TestEpisodeSeasonPresenceDoesNotTrustLegacyEvidence(t *testing.T) {
 	}
 }
 
+func TestSeriesIdentityDoesNotReuseLegacyTMDBResponses(t *testing.T) {
+	t.Parallel()
+	const series = "/tv/555001"
+	var mediaReads, linksReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := `{}`
+		switch r.URL.Path {
+		case series:
+			mediaReads.Add(1)
+			body = `{"id":555001,"name":"Example Series","first_air_date":"2026-01-01"}`
+		case series + "/external_ids":
+			linksReads.Add(1)
+			body = `{"id":555001,"imdb_id":"tt0555002"}`
+		case series + "/translations":
+			body = `{"translations":[{"iso_639_1":"de","data":{"name":"Beispielserie"}}]}`
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	repo, err := db.OpenContext(t.Context(), filepath.Join(t.TempDir(), "metadata.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	if err := repo.MigrateContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "source.mkv")
+	ctx, scope := evidence.WithScope(t.Context(), repo, source, "fingerprint", api.ExternalFreshnessReuse, api.NopLogger{})
+	client := NewClient(server.Client(), nil, "synthetic-key")
+	client.baseURL = server.URL
+	params := map[string]string{"api_key": client.apiKey}
+	// Pre-upgrade typed payloads decode with no envelope IDs.
+	for _, cached := range []struct {
+		domain, endpoint string
+		payload          any
+	}{
+		{"tmdb.media-response.v2", series, &mediaResponse{Name: "Example Series", FirstAirDate: "2026-01-01"}},
+		{"tmdb.response.v1", series + "/external_ids", &externalIDsResponse{IMDbID: "tt0555002"}},
+	} {
+		if err := evidence.JSON(ctx, cached.domain, []any{client.baseURL, client.apiKey, cached.endpoint, params}, cached.payload, errNotFound, nil, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := scope.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		ctx, scope := evidence.WithScope(t.Context(), repo, source, "fingerprint", api.ExternalFreshnessReuse, api.NopLogger{})
+		result, err := client.FetchMetadata(ctx, MetadataInput{TMDBID: 555001, Category: "TV"})
+		if err != nil || !result.SeriesExternalIDsVerified || result.ExternalIMDbID != 555002 {
+			t.Fatalf("unverified series links: verified=%t, IMDb=%d, err=%v", result.SeriesExternalIDsVerified, result.ExternalIMDbID, err)
+		}
+		if err := scope.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mediaReads.Load() != 1 || linksReads.Load() != 1 {
+		t.Fatalf("want one refetch of each response, got media=%d links=%d", mediaReads.Load(), linksReads.Load())
+	}
+}
+
 func TestFetchMetadataUsesGermanDetailFallbackWhenTranslationsFail(t *testing.T) {
 	var translationsRequested atomic.Bool
 	var localizedRequested atomic.Bool
@@ -113,6 +175,9 @@ func TestFetchMetadataUsesGermanDetailFallbackWhenTranslationsFail(t *testing.T)
 	if got := result.LocalizedTitles["de"]; got != "Deutscher Titel" {
 		t.Fatalf("expected german localized title fallback, got %q", got)
 	}
+	if result.OriginalTitle != "Original English" {
+		t.Fatalf("verified original matching the display title was lost: %q", result.OriginalTitle)
+	}
 }
 
 func TestFetchMetadataRetriesLogoAfterArtworkFailure(t *testing.T) {
@@ -148,6 +213,9 @@ func TestFetchMetadataRetriesLogoAfterArtworkFailure(t *testing.T) {
 	}
 	if first.Logo != "" || first.LogoLookupAttempted {
 		t.Fatalf("failed artwork lookup must remain retryable, got %#v", first)
+	}
+	if first.Title != "Example Movie" || first.OriginalTitle != "" {
+		t.Fatalf("display title = %q, original = %q, want display title only", first.Title, first.OriginalTitle)
 	}
 	second, err := client.FetchMetadata(t.Context(), input)
 	if err != nil {
@@ -532,52 +600,43 @@ func (l *captureTMDBLogger) warnings() []string {
 }
 
 func TestFetchMetadataResolvesAnimeAKA(t *testing.T) {
-	var anilistRequested atomic.Bool
+	for _, test := range []struct {
+		name, category, title, romaji, wantAKA string
+	}{
+		{"distinct series romanization", "TV", "Example Anime Series", "Rei No Sakuhin (2026)", "AKA Rei No Sakuhin"},
+		{"matching movie titles with year", "MOVIE", "Ox (2026)", "Ox (2026)", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			anilist := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"data":{"Page":{"media":[{"id":1,"idMal":67890,"title":{"romaji":%q,`+
+					`"english":%q,"native":"サンプル作品"},"seasonYear":2026,"episodes":12}]}}}`, test.romaji, test.title)
+			}))
+			defer anilist.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/tv/12345", "/movie/12345":
+					_, _ = fmt.Fprintf(w, `{"name":%q,"title":%q,"original_name":"サンプル作品","original_title":"サンプル作品",`+
+						`"first_air_date":"2026-07-11","release_date":"2026-07-11","original_language":"ja","genres":[{"id":16,"name":"Animation"}]}`,
+						test.title, test.title)
+				default:
+					_, _ = w.Write([]byte(`{}`))
+				}
+			}))
+			defer server.Close()
 
-	anilist := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		anilistRequested.Store(true)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"data":{"Page":{"media":[{"id":1,"idMal":67890,"title":{"romaji":"Rei No Sakuhin","english":"Example Anime Series","native":"サンプル作品"},"seasonYear":2026,"episodes":12}]}}}`))
-	}))
-	defer anilist.Close()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/tv/12345":
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"name":"Example Anime Series","original_name":"サンプル作品","first_air_date":"2026-07-11","original_language":"ja","genres":[{"id":16,"name":"Animation"}]}`))
-		case "/tv/12345/credits":
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"crew":[],"cast":[]}`))
-		default:
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
-		}
-	}))
-	defer server.Close()
-
-	client := NewClient(server.Client(), nil, "api-key")
-	client.baseURL = server.URL
-	client.anilistURL = anilist.URL
-
-	result, err := client.FetchMetadata(context.Background(), MetadataInput{
-		TMDBID:   12345,
-		Category: "TV",
-	})
-	if err != nil {
-		t.Fatalf("fetch metadata: %v", err)
-	}
-	if !anilistRequested.Load() {
-		t.Fatalf("expected anilist to be queried for an anime title")
-	}
-	if !result.Anime {
-		t.Fatalf("expected anime detection for a japanese animation title")
-	}
-	if result.MALID != 67890 {
-		t.Fatalf("expected mal id 67890, got %d", result.MALID)
-	}
-	if result.RetrievedAKA != "AKA Rei No Sakuhin" {
-		t.Fatalf("expected romaji AKA, got %q", result.RetrievedAKA)
+			client := NewClient(server.Client(), nil, "api-key")
+			client.baseURL = server.URL
+			client.anilistURL = anilist.URL
+			result, err := client.FetchMetadata(t.Context(), MetadataInput{TMDBID: 12345, Category: test.category})
+			if err != nil {
+				t.Fatalf("fetch metadata: %v", err)
+			}
+			if !result.Anime || result.MALID != 67890 || result.Title != test.title || result.RetrievedAKA != test.wantAKA {
+				t.Fatalf("anime=%t MAL=%d title=%q AKA=%q, want anime, MAL 67890, title %q and AKA %q",
+					result.Anime, result.MALID, result.Title, result.RetrievedAKA, test.title, test.wantAKA)
+			}
+		})
 	}
 }
 

@@ -25,7 +25,7 @@ Opening a source, restoring it from History, or resetting Input checks the path 
 
 A fresh application start leaves Input empty, including when the previous input had retained HDR analysis or an unfinished upload workflow. History, saved corrections, reusable artifacts, and completed operation checkpoints remain available. Open the source explicitly to continue; startup does not inspect the previous source or automatically resume its processing. Reloading a browser page in the same running application retains the current session.
 
-Startup waits for live work to release its lease before recovering interrupted effects, including when a configuration change needs to activate. See [restart recovery](../troubleshooting/index.md#an-operation-was-interrupted-by-restart).
+Startup waits for live work to release its lease before recovering interrupted effects, including when a configuration change needs to activate. After recovery, changed tracker policies withdraw obsolete duplicate approval and require fresh tracker preparation before new work; confirmed submissions retain their authority. See [restart recovery](../troubleshooting/index.md#an-operation-was-interrupted-by-restart).
 
 Folder handling matters. `--keep-folder` preserves a supplied folder instead of processing only a selected video file.
 
@@ -62,7 +62,7 @@ Metadata providers and local media inspection produce shared release facts. Revi
 - external IDs;
 - generated release name.
 
-Automatic category detection checks source folders and filenames for TV hints before using the parsed release category, with Movie as the final fallback. Parent folders affect category only; they do not replace the parsed release title. A `Season 1` directory is a TV-category hint without supplying a season number; filename season tokens still require two or four digits. Manual season and episode corrections accept plain numbers; see [naming fields](../cli/index.md#naming-fields). Tracker-provided categories take precedence over automatic detection, and an explicit category correction in Input or `--category` remains authoritative.
+Automatic category detection checks source folders and filenames for TV hints before using the parsed release category, with Movie as the final fallback. Parent folders affect category only; they do not replace the parsed release title. A `Season 1` directory is a TV-category hint without supplying a season number; filename season tokens still require two or four digits. Manual season and episode corrections accept plain numbers; see [naming fields](../cli/index.md#naming-fields). For TV discs, a positive season with no episode is treated as a season pack for tracker checks. Setting an episode switches to episode-level checks; clearing it restores season-pack scope without asserting the disc contains the complete season. Pack descriptions use season-level text rather than a previously selected episode. An explicit source part label remains available for naming in either scope. Tracker-provided categories take precedence over automatic detection, and an explicit category correction in Input or `--category` remains authoritative.
 
 Provider searches complete their movie/TV fallback before an unresolved category defaults to Movie. This final default applies to the prepared release and its generated name across CLI and Web UI, including reused or reloaded preparations. It does not supply missing provider IDs or waive other metadata requirements.
 
@@ -209,6 +209,8 @@ Continuing after an acknowledgement keeps your selected trackers. If their metad
 
 Duplicate search results are evidence, not an automatic upload decision. Review candidate names, metadata, and tracker warnings. Where approval is required, select an explicit non-empty tracker subset after the duplicate stage.
 
+If a tracker asks whether you intend to replace an existing release, a **No** answer skips the optional explanation. In the CLI, **Yes** can also acknowledge the displayed duplicate evidence when it still matches and no staff-token confirmation is required. A fresh decision is required if the evidence changes during that review. Tracker approval remains a separate step. The plain CLI prints the candidate list again when the reviewed evidence changes. The interactive terminal keeps evidence available in its review panel.
+
 Some duplicate overrides require a staff-issued token. Confirm that you have the appropriate token for the current upload; without confirmation, upbrr blocks the upload even when automatic duplicate overrides are enabled. Reprojecting upload inputs or refreshing duplicate evidence requires a new confirmation. Check the tracker's current rules for token conditions.
 
 Before searching, upbrr excludes trackers with a confirmed upload of the same verified submitted content. These appear as **Already uploaded**. Remaining trackers receive compatible retained evidence or fresh duplicate checks; if every selected tracker is excluded, the operation completes successfully without another approval or upload. Changing metadata or a screenshot playlist does not make a full-disc upload new content. A different actual file subset can be different submitted content.
@@ -238,6 +240,8 @@ In **Descriptions → Rendered Raw Preview**, open a recognized comparison to vi
 Where a tracker permits source-description references, an existing image link may remain usable when its format cannot be inspected. upbrr retains this separately from local screenshot files and reports unknown image properties as guidance, not proof of quality or preservation. Reuse requires a current prepared-source receipt and the tracker's normal image-host policy; rejected URLs and older records without that evidence do not qualify. Explicit screenshot requests and other selected trackers' requirements still apply. Review the final description before upload.
 
 Some trackers accept the full description and screenshots in separate upload fields. Their generated description omits the ordinary screenshot gallery and its configured header, while keeping release notes and other supported content. Use **Descriptions** to review and save the tracker-ready text before upload.
+
+Review the prepared description to confirm that intentional blank lines between paragraphs are preserved. Paragraph spacing is separate from generated screenshot spacing.
 
 When a tracker has a separate technical-report field, the primary report can be sent there without repeating it in the generated description. Additional disc or playlist reports retain their labels in the description. Saved final description edits remain unchanged.
 
@@ -285,7 +289,9 @@ Workflow client injection is skipped when no enabled client is selected. Tracker
 
 For a URL-only tracker result, a default watch-folder selection is also skipped when no URL-capable fallback is available. It does not record a successful client delivery. An explicit watch-folder override still reports that it cannot receive a URL-only result.
 
-If an explicit dry run pauses for a tracker preparation decision, answering it automatically continues client injection once preparation is ready. You do not need to choose **Run dry run** again. Further preparation decisions keep injection pending. Before injecting, upbrr rechecks the captured source manifest; a changed source blocks injection and requires re-preparation. The original **Skip client injection** choice still applies, and a live-upload review continues to defer injection until tracker registration.
+If an explicit dry run pauses for a tracker preparation decision, upbrr saves your answer before continuing client injection. You do not need to choose **Run dry run** again. Further decisions keep injection pending. If client injection was requested, upbrr checks the source even if no enabled destination is selected. Before injecting, it checks that the prepared torrent and destination still match. The original **Skip client injection** choice still applies, and a live-upload review continues to defer injection until tracker registration.
+
+If recovery can no longer use the exact prepared plan, follow the prompt to prepare again. A matching receipt for a completed injection prevents a repeat. If the client outcome is unknown, check the client before allowing another attempt.
 
 Completed dry-run receipts identify only enabled destinations, so editing a selected disabled client does not repeat delivery. Older receipts that included disabled destinations can permit another client action on a later explicit request after upgrading; watch-folder delivery can repeat. An unresolved attempt still blocks another injection.
 

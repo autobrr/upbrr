@@ -315,6 +315,12 @@ type AuthRequirementsResolver func(config.Config, config.TrackerConfig) Effectiv
 // AuthPolicy declares coordinator behavior that cannot be inferred from the
 // user-facing auth capability alone.
 type AuthPolicy struct {
+	// CookieOwner binds automatically created cookies to the credentials that
+	// created them. User-imported sessions have no owner.
+	CookieOwner func(config.TrackerConfig) string
+	// LockCookieSession serializes explicit cookie changes with this
+	// tracker's equivalent automatic operations.
+	LockCookieSession func(context.Context) (release func(), err error)
 	// APIKeyGuidance observes account expiry without contributing auth requirements.
 	APIKeyGuidance *APIKeyGuidance
 	// ResolveRequirements returns the secret-free auth facts for the effective
@@ -519,12 +525,27 @@ type UploadArtifactPolicy struct {
 	UseMyAnnounce bool
 	// RequireAnnounce prevents artifact preparation without an announce URL.
 	RequireAnnounce bool
+	// OmitAnnounceList keeps only the primary announce in the upload artifact.
+	OmitAnnounceList bool `json:",omitempty"`
 }
 
 // UploadArtifactPolicyProvider declares tracker-owned personalization policy.
 type UploadArtifactPolicyProvider interface {
 	// UploadArtifactPolicy returns tracker torrent personalization settings.
 	UploadArtifactPolicy() *UploadArtifactPolicy
+}
+
+// DupeSlotEvidence describes contradictions and independent differences proved
+// by complete normalized facts for a native slot comparison.
+type DupeSlotEvidence struct {
+	Contradictory      bool
+	ResolutionDistinct bool
+	// ResolutionContradictory distinguishes conflicting resolution evidence from a missing tier.
+	ResolutionContradictory bool
+	MediaClassDistinct      bool
+	// DeclaredTypeDistinct preserves complete structural types when source or
+	// codec evidence disagrees, provided kind and container do not conflict.
+	DeclaredTypeDistinct bool
 }
 
 // DupePolicy declares tracker-specific duplicate comparison semantics.
@@ -545,7 +566,8 @@ type DupePolicy struct {
 	// CompareSlots compares proposed and existing native evidence. Partial facts
 	// may prove coexistence; unavailable or unsupported comparisons require review.
 	// Resolved target names and the candidate name allow native flag contradiction checks.
-	CompareSlots func(target, candidate string, targetNames []string, candidateName string) api.DupeRelation `json:"-"`
+	// With contradictory evidence, return coexistence only for an independently proved axis.
+	CompareSlots func(target, candidate string, targetNames []string, candidateName string, evidence DupeSlotEvidence) api.DupeRelation `json:"-"`
 	// StaffTokenOverride requires owner attestation of staff-token possession to
 	// override duplicate or incomplete-search evidence. No token value is retained.
 	StaffTokenOverride bool `json:",omitempty"`

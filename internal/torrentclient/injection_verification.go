@@ -11,7 +11,6 @@ import (
 	"time"
 
 	qbittorrent "github.com/autobrr/go-qbittorrent"
-	"github.com/autobrr/go-torrent/metainfo"
 
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -23,11 +22,11 @@ type qbitInjectionArtifact struct {
 	trackers map[string]struct{}
 }
 
-func loadQbitInjectionArtifact(path string) (*qbitInjectionArtifact, error) {
+func loadQbitInjectionArtifact(path string, payload []byte) (*qbitInjectionArtifact, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("clients: qbit injection verification requires a local torrent artifact")
 	}
-	meta, err := metainfo.LoadFromFile(path)
+	meta, err := loadInjectionMetainfo(path, payload)
 	if err != nil {
 		return nil, errors.New("clients: qbit injection verification could not read torrent metainfo")
 	}

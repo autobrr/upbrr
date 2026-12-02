@@ -493,6 +493,10 @@ func newCoreWithHooks(
 	if descriptionReuse == nil {
 		descriptionReuse = repositories.DescriptionReuse()
 	}
+	legacyDescriptionDefaults, err := loadLegacyDescriptionDefaults(ctx, descriptionReuse, logger)
+	if err != nil {
+		return nil, err
+	}
 	var workflowPrivateResources releaseworkflow.PrivateResourceStore = releaseworkflow.NewMemoryPrivateResourceStore()
 	var workflowPrivateVault *releaseworkflow.PrivateArtifactVault
 	if sqliteRepo, ok := repoOwner.(*db.SQLiteRepository); ok && strings.TrimSpace(sqliteRepo.DBPath()) != "" {
@@ -527,11 +531,12 @@ func newCoreWithHooks(
 		releaseworkflow.WithAudioAnalysisBuilder(workflowAudioAnalysis),
 		releaseworkflow.WithHDRAnalysisBuilder(workflowHDRAnalysis),
 		releaseworkflow.WithDescriptionBuilder(workflowDescriptionBuilder{
-			config:   cfg,
-			resolver: preparedFacts,
-			trackers: services.Trackers,
-			reuse:    descriptionReuse,
-			media:    workflowMedia,
+			config:         cfg,
+			legacyDefaults: legacyDescriptionDefaults,
+			resolver:       preparedFacts,
+			trackers:       services.Trackers,
+			reuse:          descriptionReuse,
+			media:          workflowMedia,
 		}),
 		releaseworkflow.WithUploadPlanBuilder(
 			newWorkflowUploadPlanBuilder(cfg, preparedFacts, services.Trackers, services.Torrents, services.Clients, deps.LiveTest),

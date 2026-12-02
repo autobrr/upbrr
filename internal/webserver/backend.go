@@ -111,6 +111,7 @@ func newBackendWithLiveTest(ctx context.Context, cfg config.Config, hub *eventHu
 	if err != nil {
 		return nil, fmt.Errorf("web: %w", err)
 	}
+	logger.LogApplicationStart()
 
 	repo, err := db.OpenWithLoggerContext(ctx, cfg.MainSettings.DBPath, logger)
 	if err != nil {
@@ -751,7 +752,7 @@ func (b *Backend) ListTrackerCatalog() (api.TrackerCatalog, error) {
 				Activation: field.Activation,
 			}
 		}
-		trackerCfg, _ := trackerConfigByName(cfg.Trackers.Trackers, schema.Name)
+		trackerCfg, _ := config.TrackerConfigByName(cfg.Trackers.Trackers, schema.Name)
 		_, isDefault := defaultTrackers[schema.Name]
 		entries = append(entries, api.TrackerCatalogEntry{
 			Name:              schema.Name,
@@ -784,18 +785,6 @@ func (b *Backend) ListTrackerCatalog() (api.TrackerCatalog, error) {
 		return strings.Compare(strings.ToUpper(left), strings.ToUpper(right))
 	})
 	return api.TrackerCatalog{Entries: entries, Unsupported: unsupported}, nil
-}
-
-func trackerConfigByName(entries map[string]config.TrackerConfig, name string) (config.TrackerConfig, bool) {
-	if cfg, ok := entries[name]; ok {
-		return cfg, true
-	}
-	for entryName, cfg := range entries {
-		if strings.EqualFold(strings.TrimSpace(entryName), strings.TrimSpace(name)) {
-			return cfg, true
-		}
-	}
-	return config.TrackerConfig{}, false
 }
 
 // GetImageHostPolicyMetadata returns image-host policy metadata consumed by settings and upload UI.

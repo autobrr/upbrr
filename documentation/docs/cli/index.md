@@ -129,11 +129,11 @@ Tracker preflight can automatically log in or refresh sessions using saved crede
 
 Startup and reopening an affected source recover interrupted external effects without prompting, including in `--unattended`. Recorded successes are preserved; attempts without a success receipt are marked not completed and logged. Recovery does not repeat an external operation. An interrupted upload might have reached the tracker before upbrr could save its receipt, so check the remote result before retrying if in doubt. If recovery fails, retain the database and check the diagnostic for the affected workflow.
 
-Language review identifies the inspected source, resource and track, shows detected and effective languages, and gives the correction flag for that track. Playlist and metadata choices show the current candidates. Tracker questions show the reviewed upload name, current value and accepted answers; a displayed value may be a default, so review it before submitting your answer.
+Language review identifies the inspected source, resource and track, shows detected and effective languages, and gives the correction flag for that track. Playlist and metadata choices show the current candidates. Tracker questions show the context needed for the answer. When a value is shown, it may be a default. Review it before submitting your answer.
 
 Plain output and the TUI show the same prepared evidence and answer consequences. Duplicate review explains search completeness and any required comparison. Yes records the explicit duplicate decision; tracker approval separately selects the trackers allowed to continue. A clear, completed search defaults to Yes at tracker approval; incomplete or manual checks default to No. `--unattended` does not read answers, and `--uac` allows required prompts. Use the correction shown by the prompt and rerun when the source facts are wrong.
 
-After you answer tracker questions, the CLI rebuilds the affected tracker stages and refreshes duplicate evidence before asking for duplicate review. Follow-up questions can depend on earlier answers. Accepted answers, reviewed names, and rule acknowledgements remain valid only while their underlying inputs still match. Previous duplicate review decisions are requested again after evidence changes; explicit duplicate-policy options still apply. Answering tracker questions does not approve duplicates or authorize upload.
+After you answer tracker questions, the CLI rebuilds the affected tracker stages and refreshes duplicate evidence as needed. Follow-up questions can depend on earlier answers. Accepted answers, reviewed names, and rule acknowledgements remain valid only while their underlying inputs still match. If a duplicate-stage question asks whether you intend to replace an existing release, **Yes** can also acknowledge the displayed evidence when it still matches and no staff-token confirmation is required. A fresh decision is required if the evidence changes during that review. Explicit duplicate-policy options still apply. Tracker approval remains a separate step.
 
 Trackers with a confirmed upload of the same verified submitted content are excluded before duplicate checks. If every selected tracker is already uploaded, the command succeeds without another approval prompt or submission. See [the upload workflow](../workflow/index.md#4-review-duplicate-evidence).
 
@@ -419,7 +419,7 @@ Use `--keep-existing-ids` to keep existing provider matches and their data when 
 
 The Keep choices are saved for this release and also appear in the Web UI. A provider's explicit ID change or clear takes precedence. Use `--keep-existing-ids=false` to turn off these choices without removing manual ID corrections. Omitting the flag preserves saved choices. Changing Movie/TV can still clear incompatible automatic matches; a forced fresh preparation reloads data for kept IDs.
 
-During the **Metadata correct?** loop, correcting the same active input reuses provider lookups for unchanged inputs, including lookups that returned no result. A later run can retry those empty results. Completed fetch failures remain retained until the input is removed from **History**. Changing the source, provider ID, or lookup query requests its own result.
+During the **Metadata correct?** loop, correcting the same active input reuses provider lookups for unchanged inputs, including lookups that returned no result. A later run can retry those empty results. Failed TMDB logo lookups and AniList title searches for automatic anime matching retry on the next preparation. Other completed fetch failures, including AniList detail lookups by MAL ID, remain retained until the input is removed from **History**. Changing the source, provider ID, or lookup query requests its own result.
 
 ### Select a provider title
 
@@ -445,7 +445,7 @@ Enter `back` to decline matches without changing your choices, or `cancel` to st
 
 Under **Release details → Warnings**, upbrr compares the measured movie runtime with IMDb's listed editions. It uses the effective edition, including filename evidence, and treats no edition label as theatrical without adding it to the name. For fixed-rate sources, upbrr can compare a speed-adjusted runtime as well as the measured runtime and labels any timing assumption. It compares 25 fps PAL DVDs at 23.976 fps and leaves NTSC telecine playback duration unchanged. If the runtime does not confirm the edition, the CLI shows the closest listed options and both IMDb links. The warning is advisory and adds no prompt.
 
-A weak IMDb search match remains a suggestion, even when it is the only result. Verified independent links can confirm it or identify a different title; disagreeing links leave the IMDb ID unresolved.
+A weak IMDb search match remains a suggestion, even when it is the only result. Verified independent links can confirm it or identify a different title. For a series confidently matched by title on TMDB, a TVDB series found using that TMDB ID can help identify a different IMDb title. Both series records must provide their own IMDb links and agree, and IMDb must verify the linked series. Missing or disagreeing links do not establish a replacement.
 
 When the identity remains unresolved, candidates for providers you have not cleared require an explicit choice before continuation. Prepared generations retain this match evidence across reruns and restarts. Strict `--unattended` never searches interactively or prompts; supply an exact ID or use `--unattended_confirm` / `--uac` to permit selection. Valid automatic resolution continues unchanged. `--input-only` remains an inspection command without this interactive review.
 
@@ -469,19 +469,18 @@ Trackers that require the cleared provider can remain blocked. Continue with tra
 
 ## Tracker overrides
 
-| Option                | Aliases                      | Purpose                                                                 |
-| --------------------- | ---------------------------- | ----------------------------------------------------------------------- |
-| `--skip-dupe-check`   | `-skip-dupe-check`, `-sdc`   | Skip remote tracker duplicate searches.                                 |
-| `--skip-dupe-asking`  | `-skip-dupe-asking`, `-sda`  | Skip trackers with duplicate evidence without asking.                   |
-| `--double-dupe-check` | `-double-dupe-check`, `-ddc` | Request two duplicate checks instead of one.                            |
-| `--commentary`        | `-commentary`, `-mc`         | Mark release as containing commentary.                                  |
-| `--personalrelease`   | `-personalrelease`, `-pr`    | Explicitly set personal-release handling.                               |
-| `--stream`            | `-stream`, `-st`             | Mark release as stream optimized.                                       |
-| `--webdv`             | `-webdv`                     | Mark release as WEB-DV.                                                 |
-| `--anime`             | `-anime`                     | Explicitly set anime handling; `false` clears the anime classification. |
-| `--anon`              | `-anon`, `-a`                | Request anonymous attribution where the tracker adapter supports it.    |
-| `--draft`             | `-draft`, `-dr`              | Send to drafts where supported.                                         |
-| `--modq`              | `-modq`, `-mq`               | Opt into mod queue where supported.                                     |
+| Option               | Aliases                     | Purpose                                                                 |
+| -------------------- | --------------------------- | ----------------------------------------------------------------------- |
+| `--skip-dupe-check`  | `-skip-dupe-check`, `-sdc`  | Skip remote tracker duplicate searches.                                 |
+| `--skip-dupe-asking` | `-skip-dupe-asking`, `-sda` | Skip trackers with duplicate evidence without asking.                   |
+| `--commentary`       | `-commentary`, `-mc`        | Mark release as containing commentary.                                  |
+| `--personalrelease`  | `-personalrelease`, `-pr`   | Explicitly set personal-release handling.                               |
+| `--stream`           | `-stream`, `-st`            | Mark release as stream optimized.                                       |
+| `--webdv`            | `-webdv`                    | Mark release as WEB-DV.                                                 |
+| `--anime`            | `-anime`                    | Explicitly set anime handling; `false` clears the anime classification. |
+| `--anon`             | `-anon`, `-a`               | Request anonymous attribution where the tracker adapter supports it.    |
+| `--draft`            | `-draft`, `-dr`             | Send to drafts where supported.                                         |
+| `--modq`             | `-modq`, `-mq`              | Opt into mod queue where supported.                                     |
 
 `--personalrelease=true` and `--personalrelease=false` are both explicit choices and override tracker group defaults. Omitting the option preserves any saved correction. Use `--reset-input metadata.personal_release` to return **Personal Release** to **Auto**, where each tracker's configured personal-release groups can supply the default.
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -886,6 +887,66 @@ func TestSaveSectionsToDatabaseRejectsMultiSectionFallbackBeforeWrites(t *testin
 	}
 	if len(repo.saved) != 0 {
 		t.Fatalf("expected no fallback sections saved, got %#v", repo.saved)
+	}
+}
+
+func TestDescriptionSectionOrderPersistsAndClears(t *testing.T) {
+	repo := &sectionBatchPreserveRepo{raw: defaultDatabaseConfigMap(t)}
+	initial, ok := repo.raw["Description"].(map[string]any)
+	if !ok {
+		t.Fatal("expected default description section")
+	}
+	if _, present := initial["SectionOrder"]; present {
+		t.Fatal("absent optional order changed legacy JSON")
+	}
+	cfg, err := LoadFromDatabase(t.Context(), repo)
+	if err != nil || cfg.Description.SectionOrder != nil {
+		t.Fatalf("read legacy order: %v, %v", cfg, err)
+	}
+	for _, want := range []struct {
+		order      DescriptionSectionOrder
+		perTracker TrackerDescriptionSectionOrders
+		label      string
+	}{
+		{
+			order:      DescriptionSectionOrder{"screenshots", "kept"},
+			perTracker: TrackerDescriptionSectionOrders{"AITHER": {"kept", "screenshots"}, "BLU": {}},
+			label:      "Audio tracks",
+		},
+		{order: DescriptionSectionOrder{"screenshots", "kept"}, perTracker: TrackerDescriptionSectionOrders{"BLU": {}}},
+		{order: DescriptionSectionOrder{}},
+	} {
+		cfg.Description.SectionOrder = want.order
+		cfg.Description.TrackerSectionOrders = want.perTracker
+		cfg.Description.AudioPlotsLabel = want.label
+		cfg.Description.Labels = nil
+		cfg.Description.ItemOptions = nil
+		if want.label != "" {
+			cfg.Description.Labels = map[string]string{"comparison.heading": "Source comparison"}
+			cfg.Description.ItemOptions = map[string]DescriptionItemOptions{"comparison": {Compact: true}}
+		}
+		if err := SaveSectionsToDatabase(t.Context(), cfg, []string{"Description"}, repo); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err = LoadFromDatabase(t.Context(), repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Description.SectionOrder; got == nil || !slices.Equal(got, want.order) {
+			t.Fatalf("order after save and reload = %#v, want %#v", got, want.order)
+		}
+		if !reflect.DeepEqual(cfg.Description.TrackerSectionOrders, want.perTracker) {
+			t.Fatalf("tracker orders after save and reload = %#v, want %#v", cfg.Description.TrackerSectionOrders, want.perTracker)
+		}
+		if got := cfg.Description.AudioPlotsLabel; got != want.label {
+			t.Fatalf("label after save and reload = %q, want %q", got, want.label)
+		}
+		if hasHeading := cfg.Description.Labels["comparison.heading"] == "Source comparison"; hasHeading != (want.label != "") {
+			t.Fatalf("comparison heading was not saved or cleared: %#v", cfg.Description.Labels)
+		}
+		if compact := cfg.Description.ItemOptions["comparison"].Compact; compact != (want.label != "") {
+			t.Fatalf("comparison spacing was not saved or cleared: %#v", cfg.Description.ItemOptions)
+		}
 	}
 }
 
@@ -2231,4 +2292,54 @@ func TestDottedTrackerRetirementRepair(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTrackerInjectionDelayPersistsAcrossConfigBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	input := &Config{
+		MainSettings:       MainSettingsConfig{TMDBAPI: "test"},
+		ScreenshotHandling: ScreenshotHandlingConfig{Screens: 1},
+		PostUpload:         PostUploadConfig{InjectDelay: 2},
+		Trackers: TrackersConfig{Trackers: map[string]TrackerConfig{
+			"PTP":    {InjectDelay: new(0.5)},
+			"AITHER": {InjectDelay: new(float64)},
+			"HDB":    {},
+		}},
+	}
+	check := func(label string, cfg *Config, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		tracker := cfg.Trackers.Trackers
+		if ptp := tracker["PTP"].InjectDelay; ptp == nil || *ptp != 0.5 {
+			t.Fatalf("%s: PTP fractional override lost", label)
+		}
+		if aither := tracker["AITHER"].InjectDelay; aither == nil || *aither != 0 {
+			t.Fatalf("%s: AITHER explicit zero lost", label)
+		}
+		if tracker["HDB"].InjectDelay != nil || cfg.PostUpload.InjectDelay != 2 {
+			t.Fatalf("%s: inherited global delay changed", label)
+		}
+	}
+	yamlPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := ExportToPlaintextYAML(input, yamlPath); err != nil {
+		t.Fatal(err)
+	}
+	fromYAML, err := ImportFromYAML(yamlPath)
+	check("YAML", fromYAML, err)
+	raw, err := ExportToPlaintextJSON(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := ImportFromJSON(raw)
+	check("JSON", fromJSON, err)
+	configureConfigSecretEncryption(t, input)
+	repo := &jsonRoundTripRepo{}
+	if err := SaveToDatabase(ctx, input, repo); err != nil {
+		t.Fatal(err)
+	}
+	fromDB, err := LoadFromDatabase(ctx, repo)
+	check("database", fromDB, err)
 }

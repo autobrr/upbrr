@@ -17,10 +17,11 @@ func Profile() unit3d.Profile {
 		BannedGroups:      BannedGroups(),
 		ReleaseNamePolicy: namePolicy(),
 		Site: unit3d.SiteProfile{
-			BuildDescription:        buildDescription,
-			ProjectionQuestionnaire: projectionQuestionnaire,
-			ResolveTypeID:           typeID,
-			ApplyAdditionalPayload:  additionalPayload,
+			BuildDescription:               buildDescription,
+			UnavailableDescriptionControls: []string{"logo", "comparison", "ThumbnailSize"},
+			ProjectionQuestionnaire:        projectionQuestionnaire,
+			ResolveTypeID:                  typeID,
+			ApplyAdditionalPayload:         additionalPayload,
 		},
 		ImageHost: &trackers.ImageHostPolicy{
 			AllowedHosts: []string{"imgbox", "imgbb", "onlyimage", "ptscreens", "passtheimage"},

@@ -67,6 +67,7 @@ const fieldGroups: Record<string, Array<{ title: string; keys: string[] }>> = {
         "CustomSignature",
       ],
     },
+    { title: "Global analysis headings", keys: ["AudioPlotsLabel", "HDRPlotsLabel"] },
   ],
   ArrIntegration: [
     {

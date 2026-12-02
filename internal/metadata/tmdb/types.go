@@ -128,7 +128,6 @@ type MetadataInput struct {
 	Anime            bool
 	SkipAnimeLookup  bool
 	MALManual        int
-	AKA              string
 	OriginalLanguage string
 	Poster           string
 	QuickieSearch    bool
@@ -157,6 +156,8 @@ type MetadataResult struct {
 	ExternalTVDBID   int
 	OriginCountry    []string
 	OriginalLanguage string
+	// SeriesExternalIDsVerified means both TMDB response envelopes identify the requested series.
+	SeriesExternalIDsVerified bool
 	// SpokenLanguages retains normalized identified dialogue-language codes as a set.
 	SpokenLanguages []string
 	OriginalTitle   string

@@ -4,8 +4,11 @@
 package core
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,7 +56,7 @@ func newInjectionOutcomeReporter(t *testing.T) *dryRunInjectionReporter {
 
 func TestDryRunPreparationDecisionContinuesClientInjection(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"continue", "skip option", "live review", "live test", "no destination", "client failure", "unknown outcome", "another decision", "skip preparation"} {
+	for _, name := range []string{"continue", "skip option", "live review", "live test", "no destination", "client failure", "unknown outcome", "canceled with changed torrent", "another decision", "skip preparation"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
@@ -142,7 +145,32 @@ func TestDryRunPreparationDecisionContinuesClientInjection(t *testing.T) {
 				t.Fatal("pending preparation dispatched a client action")
 			}
 			for attempt := range 2 {
+				callsBefore := len(client.injections)
 				resolved, err := execution.ResolveAction(ctx, "ALPHA", action.Kind, true)
+				if err == nil {
+					if len(client.injections) != callsBefore {
+						t.Fatal("resolution dispatched before its decision could commit")
+					}
+					continuation, ok := execution.(releaseworkflow.ResolvedDryRunClientInjection)
+					if !ok {
+						t.Fatal("retained plan cannot continue a committed client injection")
+					}
+					if effect, pending := continuation.DryRunInjectionEffect("ALPHA"); pending {
+						if name == "canceled with changed torrent" {
+							if err := os.WriteFile(torrentPath, []byte("changed torrent"), 0o600); err != nil {
+								t.Fatal(err)
+							}
+							canceled, cancel := context.WithCancel(ctx)
+							cancel()
+							_, err := continuation.CompleteDryRunInjection(canceled, "ALPHA", effect)
+							if !errors.Is(err, context.Canceled) || reporter.attempt != 0 || len(client.injections) != 0 {
+								t.Fatalf("canceled continuation: err=%v receipts=%d dispatches=%d", err, reporter.attempt, len(client.injections))
+							}
+							return
+						}
+						resolved, err = continuation.CompleteDryRunInjection(ctx, "ALPHA", effect)
+					}
+				}
 				if err != nil || resolved.ClientInjectionStatus != wantStatus || resolved.ClientFailureCode != wantCode || len(client.injections) != wantCalls {
 					t.Fatalf("resolution %d: status=%s code=%s calls=%d err=%v", attempt, resolved.ClientInjectionStatus, resolved.ClientFailureCode, len(client.injections), err)
 				}
@@ -207,7 +235,7 @@ func TestWorkflowClientInjectionRequiresEnabledDestination(t *testing.T) {
 				}
 				if selection != "URL-only watch folder" { // Prepared dry runs always have a local artifact.
 					status, _, code, err := injectWorkflowDryRunClient(ctx, clients, api.ClientSubject{},
-						api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1)
+						api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1, "", "")
 					if err != nil || status != wantStatus || code != "" {
 						t.Fatalf("dry-run dispatch status=%s code=%s err=%v", status, code, err)
 					}
@@ -217,7 +245,7 @@ func TestWorkflowClientInjectionRequiresEnabledDestination(t *testing.T) {
 					t.Fatalf("live dispatch: submission=%s injection=%s injected=%t", live.SubmissionStatus, live.ClientInjectionStatus, live.ClientInjected)
 				}
 				execution := &workflowUploadExecution{
-					clients:    clients,
+					clients: clients,
 					crossSeeds: []api.UploadedTorrent{{
 						Tracker:     "ALPHA",
 						TorrentPath: torrent.Path,
@@ -370,12 +398,39 @@ func TestWorkflowQbitInjectionVerifiesRequiredTrackers(t *testing.T) {
 				if err := file.Close(); err != nil {
 					t.Fatal(err)
 				}
+				admitted, err := os.ReadFile(torrentPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				replaceBeforeAdd := !live && test.name == "fresh add"
 				var adds, reads atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
 					case "/api/v2/auth/login":
 						_, _ = w.Write([]byte("Ok."))
+					case "/api/v2/app/webapiVersion":
+						if replaceBeforeAdd && adds.Load() == 0 {
+							if err := os.WriteFile(torrentPath, []byte("changed after readback setup"), 0o600); err != nil {
+								t.Error(err)
+							}
+						}
+						_, _ = w.Write([]byte("2.16.0"))
 					case "/api/v2/torrents/add":
+						if replaceBeforeAdd {
+							part, _, err := r.FormFile("torrents")
+							if err != nil {
+								t.Error(err)
+							} else {
+								actual, readErr := io.ReadAll(part)
+								_ = part.Close()
+								if readErr != nil || !bytes.Equal(actual, admitted) {
+									t.Errorf("qBittorrent did not receive admitted bytes: %v", readErr)
+								}
+							}
+							if err := os.WriteFile(torrentPath, admitted, 0o600); err != nil {
+								t.Error(err)
+							}
+						}
 						adds.Add(1)
 						w.Header().Set("Content-Type", "text/plain")
 						_, _ = w.Write([]byte(test.body))
@@ -430,7 +485,7 @@ func TestWorkflowQbitInjectionVerifiesRequiredTrackers(t *testing.T) {
 					}
 					status, _, code, err := injectWorkflowDryRunClient(ctx, clients,
 						api.ClientSubject{SourcePath: filepath.Join(root, "Example.Release.2026.mkv")},
-						api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1)
+						api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1, "", "")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -474,7 +529,7 @@ func TestDryRunPartialClientInjectionRemainsFenced(t *testing.T) {
 	ctx := api.WithWorkflowExternalEffectReporter(t.Context(), reporter)
 	for attempt := range 2 {
 		status, _, code, err := injectWorkflowDryRunClient(ctx, clients, api.ClientSubject{},
-			api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1)
+			api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1, "", "")
 		if err != nil || status != api.StageStatusFailed || code != api.OperationFailureUnknownOutcome {
 			t.Fatalf("partial injection status=%s code=%s err=%v", status, code, err)
 		}

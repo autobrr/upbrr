@@ -197,36 +197,66 @@ func TestDefinitionBuildUploadDryRunBlockedWithoutCookies(t *testing.T) {
 		t.Fatalf("write torrent: %v", err)
 	}
 
-	entry, err := prepareDryRun(context.Background(), trackers.PreparationInput{
+	request := trackers.PreparationInput{
 		Tracker: "ASC",
 		Meta: api.UploadSubject{
-			SourcePath:  filepath.Join(tmp, "movie.mkv"),
+			SourcePath:  filepath.Join(tmp, "series.mkv"),
 			TorrentPath: torrentPath,
 			Release: api.ReleaseInfo{
-				Title:      "Movie",
+				Title:      "Series",
 				Year:       2024,
 				Resolution: "1080p",
 			},
-			Identity: api.ExternalIdentity{Category: "MOVIE", IMDBID: 1234567},
+			Identity: api.ExternalIdentity{Category: "TV", IMDBID: 1234567},
 			ProviderMetadata: api.SourceScopedMetadata{
 				TMDB: &api.TMDBMetadata{
 					Poster:   "https://img/poster.jpg",
 					Overview: "Overview",
 					Genres:   "Drama",
+					PTBRSeasons: []api.TMDBSeasonSummary{{
+						SeasonNumber: 1,
+						Overview:     "Season overview",
+						AirDate:      "2026-03-14",
+						EpisodeCount: new(8),
+					}},
 				},
 				IMDB: &api.IMDBMetadata{IMDbIDText: "tt1234567"},
 			},
 		},
 		Runtime: trackers.PreparationRuntimeFromConfig(config.Config{
 			MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(tmp, "ua.db")},
+			Description: config.DescriptionSettingsConfig{
+				ItemOptions:  map[string]config.DescriptionItemOptions{"plot": {Hidden: true}},
+				SectionOrder: config.DescriptionSectionOrder{"seasons", "plot"},
+				Labels: map[string]string{
+					"asc.synopsis":     "Details",
+					"asc.seasonDate":   "Premiere",
+					"asc.episodeCount": "Episode total",
+				},
+			},
 		}),
 		Logger: api.NopLogger{},
-	})
+	}
+	entry, err := prepareDryRun(t.Context(), request)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if entry.Status != "blocked" {
 		t.Fatalf("expected blocked status, got %q", entry.Status)
+	}
+	raw := entry.Description
+	if overview, season := strings.Index(raw, "Overview"), strings.Index(raw, "Season overview"); season < 0 || overview < season {
+		t.Fatalf("ASC preview should contain the required overview after the season section: %s", raw)
+	}
+	for _, label := range []string{"Details:", "Premiere:", "Episode total: 8"} {
+		if !strings.Contains(raw, label) {
+			t.Errorf("ASC preview missing %q: %s", label, raw)
+		}
+	}
+	request.Runtime.Description.ItemOptions["seasons"] = config.DescriptionItemOptions{Hidden: true}
+	hidden, err := prepareDryRun(t.Context(), request)
+	if err != nil || strings.Contains(hidden.Description, "Season overview") || !strings.Contains(hidden.Description, "Overview") {
+		t.Fatalf("hiding seasons must retain the required overview: %s, err=%v", hidden.Description, err)
 	}
 }
 

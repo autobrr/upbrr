@@ -25,6 +25,7 @@ import (
 	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/services/db"
+	"github.com/autobrr/upbrr/internal/services/db/dbfixture"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -65,6 +66,46 @@ func TestNewBackendKeepsSharedRepositoryUsableAfterCoreClose(t *testing.T) {
 	}
 }
 
+func TestNewBackendPublishesBuildInRecentAndFileLogs(t *testing.T) {
+	api.SetApplicationBuild("v0.0.0-test", "123456789abc")
+	t.Cleanup(func() { api.SetApplicationBuild("", "") })
+
+	cfg := backendConfigTestConfig(filepath.Join(t.TempDir(), "startup.db"))
+	cfg.Logging = config.LoggingConfig{
+		Level:          "info",
+		FileEnabled:    true,
+		MaxTotalSizeMB: 1,
+		MaxFiles:       1,
+	}
+	backend, err := NewBackendWithContext(t.Context(), cfg, newEventHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+
+	want := "version=\"v0.0.0-test\" commit=\"123456789abc\""
+	entries, err := backend.GetRecentLogs(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(entries, func(entry logging.Entry) bool {
+		return entry.Level == "info" && strings.Contains(entry.Message, want)
+	}) {
+		t.Fatalf("recent logs missing build metadata: %+v", entries)
+	}
+	logPath, err := backend.GetLogPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(string(contents), want); count != 1 {
+		t.Fatalf("logfile build entries = %d, want 1", count)
+	}
+}
+
 func TestNewBackendInitializesConfigActivationFingerprint(t *testing.T) {
 	t.Parallel()
 
@@ -92,14 +133,7 @@ func TestNewBackendInitializesConfigActivationFingerprint(t *testing.T) {
 func TestStartupReconcilesNewDefaultsBeforeConfigIsSaved(t *testing.T) {
 	ctx := t.Context()
 	repoPath := filepath.Join(t.TempDir(), "activation.db")
-	repo, err := db.OpenContext(ctx, repoPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo.Close() })
-	if err := repo.MigrateContext(ctx); err != nil {
-		t.Fatal(err)
-	}
+	repo := dbfixture.OpenMigrated(t, repoPath)
 	previous := backendConfigTestConfig(repoPath)
 	initial, err := InitializeRuntimeConfigActivation(ctx, repo, previous, nil)
 	if err != nil {
@@ -167,14 +201,7 @@ func TestStartupPreservesEvidenceOnlyForProvenFingerprintFormatChange(t *testing
 func TestNewBackendReconcilesExpiredOpeningInput(t *testing.T) {
 	ctx := t.Context()
 	repoPath := filepath.Join(t.TempDir(), "activation.db")
-	repo, err := db.OpenContext(ctx, repoPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo.Close() })
-	if err := repo.MigrateContext(ctx); err != nil {
-		t.Fatal(err)
-	}
+	repo := dbfixture.OpenMigrated(t, repoPath)
 	previous := backendConfigTestConfig(repoPath)
 	if _, err := InitializeRuntimeConfigActivation(ctx, repo, previous, nil); err != nil {
 		t.Fatal(err)
@@ -222,14 +249,12 @@ func TestNewBackendReconcilesRetiredA4KActivationFingerprint(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	repoPath := filepath.Join(t.TempDir(), "activation.db")
+	dbfixture.WriteMigrated(t, repoPath)
 	repo, err := db.OpenContext(ctx, repoPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer repo.Close()
-	if err := repo.MigrateContext(ctx); err != nil {
-		t.Fatal(err)
-	}
 	cfg := backendConfigTestConfig(repoPath)
 	cfg.Trackers.Trackers = map[string]config.TrackerConfig{"A4K": {APIKey: "synthetic-key", Anon: true}}
 	if err := config.SaveToDatabase(ctx, &cfg, repo); err != nil {
@@ -323,14 +348,7 @@ func TestStartupReconcilesStoredConfigChanges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			repoPath := filepath.Join(t.TempDir(), "activation.db")
-			repo, err := db.OpenContext(ctx, repoPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = repo.Close() })
-			if err := repo.MigrateContext(ctx); err != nil {
-				t.Fatal(err)
-			}
+			repo := dbfixture.OpenMigrated(t, repoPath)
 			cfg := backendConfigTestConfig(repoPath)
 			if err := config.SaveToDatabase(ctx, &cfg, repo); err != nil {
 				t.Fatal(err)
@@ -391,14 +409,7 @@ func TestStartupRecoversMultipleEffectsInOneWorkflowBeforeActivation(t *testing.
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
 			repoPath := filepath.Join(t.TempDir(), "activation.db")
-			repo, err := db.OpenContext(ctx, repoPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = repo.Close() })
-			if err := repo.MigrateContext(ctx); err != nil {
-				t.Fatal(err)
-			}
+			repo := dbfixture.OpenMigrated(t, repoPath)
 			previous := backendConfigTestConfig(repoPath)
 			initial, err := InitializeRuntimeConfigActivation(ctx, repo, previous, nil)
 			if err != nil {
@@ -480,14 +491,7 @@ func TestStartupRecoversMultipleEffectsInOneWorkflowBeforeActivation(t *testing.
 func TestStartupWaitsForLiveInputWithoutDiscardingUnresolvedEffect(t *testing.T) {
 	ctx := t.Context()
 	repoPath := filepath.Join(t.TempDir(), "activation.db")
-	repo, err := db.OpenContext(ctx, repoPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo.Close() })
-	if err := repo.MigrateContext(ctx); err != nil {
-		t.Fatal(err)
-	}
+	repo := dbfixture.OpenMigrated(t, repoPath)
 	previous := backendConfigTestConfig(repoPath)
 	initial, err := InitializeRuntimeConfigActivation(ctx, repo, previous, nil)
 	if err != nil {
@@ -549,14 +553,12 @@ func TestNewBackendRejectsChangedConfigActivationFingerprint(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	repoPath := filepath.Join(t.TempDir(), "activation.db")
+	dbfixture.WriteMigrated(t, repoPath)
 	repo, err := db.OpenContext(ctx, repoPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer repo.Close()
-	if err := repo.MigrateContext(ctx); err != nil {
-		t.Fatal(err)
-	}
 	cfg := backendConfigTestConfig(repoPath)
 	if err := config.SaveToDatabase(ctx, &cfg, repo); err != nil {
 		t.Fatal(err)

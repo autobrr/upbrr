@@ -4,6 +4,7 @@
 package torrentclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -48,21 +49,35 @@ type sourceLinkCandidate struct {
 	used bool
 }
 
+func loadInjectionMetainfo(path string, payload []byte) (*metainfo.MetaInfo, error) {
+	var meta *metainfo.MetaInfo
+	var err error
+	if payload != nil {
+		meta, err = metainfo.Load(bytes.NewReader(payload))
+	} else {
+		meta, err = metainfo.LoadFromFile(path)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load injected torrent metainfo: %w", err)
+	}
+	return meta, nil
+}
+
 // buildTorrentLinkPlan parses the final torrent artifact and maps every
 // non-padding metainfo file to one unique regular source file. Destination
 // paths preserve the torrent root and internal file layout. It checks ctx
 // around metainfo processing and during source discovery and matching, returning
 // an error that wraps the context error when canceled.
-func buildTorrentLinkPlan(ctx context.Context, torrentPath string, meta api.ClientSubject) (torrentLinkPlan, error) {
+func buildTorrentLinkPlan(ctx context.Context, torrentPath string, meta api.ClientSubject, payload []byte) (torrentLinkPlan, error) {
 	if err := torrentLinkPlanContextError(ctx); err != nil {
 		return torrentLinkPlan{}, err
 	}
-	torrentMeta, err := metainfo.LoadFromFile(torrentPath)
+	torrentMeta, err := loadInjectionMetainfo(torrentPath, payload)
 	if err := torrentLinkPlanContextError(ctx); err != nil {
 		return torrentLinkPlan{}, err
 	}
 	if err != nil {
-		return torrentLinkPlan{}, fmt.Errorf("load injected torrent metainfo: %w", err)
+		return torrentLinkPlan{}, err
 	}
 	info, err := torrentMeta.UnmarshalInfo()
 	if err := torrentLinkPlanContextError(ctx); err != nil {

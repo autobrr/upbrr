@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -245,6 +246,113 @@ func TestInjectQbitClient(t *testing.T) {
 	}
 	if fileCount != 1 {
 		t.Fatalf("expected 1 torrent file, got %d", fileCount)
+	}
+}
+
+func TestInjectQbitClientSelectsSeedModeByWebAPIVersion(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name      string
+		webAPI    string
+		wantField string
+		viaProxy  bool
+		useURL    bool
+	}{
+		{
+			name:      "last legacy API file add",
+			webAPI:    "2.15.3",
+			wantField: "skip_checking",
+		},
+		{
+			name:      "seed mode boundary file add",
+			webAPI:    "2.16.0",
+			wantField: "seedMode",
+		},
+		{
+			name:      "newer API proxy URL add",
+			webAPI:    "2.17.0",
+			wantField: "seedMode",
+			viaProxy:  true,
+			useURL:    true,
+		},
+		{
+			name:      "version unavailable URL add",
+			wantField: "skip_checking",
+			useURL:    true,
+		},
+		{
+			name:      "unrecognized version",
+			webAPI:    "version unavailable",
+			wantField: "skip_checking",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var probes, adds atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/auth/login":
+					if tt.viaProxy {
+						t.Error("proxy request must not log in directly")
+					}
+					_, _ = w.Write([]byte("Ok."))
+				case "/api/v2/app/webapiVersion":
+					probes.Add(1)
+					if tt.webAPI == "" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_, _ = w.Write([]byte(tt.webAPI))
+				case "/api/v2/torrents/add":
+					adds.Add(1)
+					var err error
+					if tt.useURL {
+						err = r.ParseForm()
+					} else {
+						err = r.ParseMultipartForm(10 << 20)
+					}
+					if err != nil {
+						t.Errorf("parse torrent add form: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					for _, field := range []string{"skip_checking", "seedMode"} {
+						if values := r.Form[field]; field == tt.wantField {
+							if !slices.Equal(values, []string{"true"}) {
+								t.Errorf("add form %s = %q, want [true]", field, values)
+							}
+						} else if _, present := r.Form[field]; present {
+							t.Errorf("unexpected add form field %s", field)
+						}
+					}
+					_, _ = w.Write([]byte("Ok."))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			client := config.TorrentClientConfig{Type: "qbit", URL: server.URL}
+			if tt.viaProxy {
+				client.QuiProxyURL = server.URL
+			}
+			svc := NewService(config.Config{TorrentClients: map[string]config.TorrentClientConfig{"qbit": client}}, nil)
+			root := t.TempDir()
+			torrent := api.TorrentResult{URL: "https://tracker.example/torrent/1"}
+			if !tt.useURL {
+				torrent = api.TorrentResult{Path: filepath.Join(root, "sample.torrent")}
+				if err := os.WriteFile(torrent.Path, []byte("data"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := svc.Inject(t.Context(), api.ClientSubject{SourcePath: filepath.Join(root, "video.mkv")}, torrent); err != nil {
+				t.Fatal(err)
+			}
+			if probes.Load() != 1 || adds.Load() != 1 {
+				t.Errorf("got %d version probes and %d adds, want one each", probes.Load(), adds.Load())
+			}
+		})
 	}
 }
 
@@ -3334,50 +3442,81 @@ func TestInjectHonorsGlobalDelayCancellation(t *testing.T) {
 
 func TestInjectDelaySelectionBeforeClientDispatch(t *testing.T) {
 	t.Parallel()
-
 	for _, tc := range []struct {
-		name     string
-		override *int
-		elapsed  time.Duration
-		wantErr  error
+		name        string
+		override    *float64
+		acceptedAgo time.Duration
+		timeout     time.Duration
+		elapsed     time.Duration
+		wantErr     error
 	}{
 		{
-			name:    "global delay",
+			name:    "inherited global delay canceled",
+			timeout: 100 * time.Millisecond,
 			elapsed: 100 * time.Millisecond,
 			wantErr: context.DeadlineExceeded,
 		},
 		{
-			name:     "zero tracker override",
-			override: new(int),
+			name:     "explicit zero",
+			override: new(float64),
+			timeout:  time.Second,
+		},
+		{
+			name:     "fractional delay once for both clients",
+			override: new(0.5),
+			timeout:  time.Second,
+			elapsed:  500 * time.Millisecond,
+		},
+		{
+			name:        "time since acceptance counts",
+			override:    new(0.5),
+			acceptedAgo: 350 * time.Millisecond,
+			timeout:     time.Second,
+			elapsed:     150 * time.Millisecond,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			folders := []string{t.TempDir(), t.TempDir()}
+			source := filepath.Join(t.TempDir(), "fixture.torrent")
+			if err := os.WriteFile(source, []byte("fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			synctest.Test(t, func(t *testing.T) {
-				// Disabled clients still pass through Inject's shared pre-dispatch delay.
-				// The global control prevents this no-I/O fixture from bypassing that policy.
 				svc := NewService(config.Config{
-					PostUpload: config.PostUploadConfig{InjectDelay: 1},
+					PostUpload:  config.PostUploadConfig{InjectDelay: 1},
+					ClientSetup: config.ClientSetupConfig{InjectClients: config.CSVList{"first", "second"}},
 					Trackers: config.TrackersConfig{
 						Trackers: map[string]config.TrackerConfig{
 							"AITHER": {InjectDelay: tc.override},
 						},
 					},
 					TorrentClients: map[string]config.TorrentClientConfig{
-						"noop": {Type: "disabled"},
+						"first":  {Type: "watch", WatchFolder: folders[0]},
+						"second": {Type: "watch", WatchFolder: folders[1]},
 					},
 				}, nil)
-				ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+				ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
 				defer cancel()
 
 				start := time.Now()
-				err := svc.Inject(ctx, api.ClientSubject{}, api.TorrentResult{Path: "fixture.torrent", Tracker: "aither"})
-				if !errors.Is(err, tc.wantErr) {
+				torrent := api.TorrentResult{
+					Path:             source,
+					Tracker:          "aither",
+					UploadAcceptedAt: start.Add(-tc.acceptedAgo),
+				}
+				if err := svc.Inject(ctx, api.ClientSubject{}, torrent); !errors.Is(err, tc.wantErr) {
 					t.Fatalf("inject error = %v, want %v", err, tc.wantErr)
 				}
 				if elapsed := time.Since(start); elapsed != tc.elapsed {
 					t.Fatalf("injection delay = %v, want %v", elapsed, tc.elapsed)
 				}
 			})
+			for _, folder := range folders {
+				_, err := os.Stat(filepath.Join(folder, filepath.Base(source)))
+				if (tc.wantErr == nil && err != nil) || (tc.wantErr != nil && !os.IsNotExist(err)) {
+					t.Fatalf("unexpected watch folder result: %v", err)
+				}
+			}
 		})
 	}
 }
@@ -3405,7 +3544,7 @@ func TestInjectTrackerDelayOverrideBeatsGlobalDelay(t *testing.T) {
 	}))
 	defer server.Close()
 
-	overrideDelay := 0
+	overrideDelay := 0.0
 	svc := NewService(config.Config{
 		PostUpload: config.PostUploadConfig{InjectDelay: 1},
 		Trackers: config.TrackersConfig{

@@ -8,6 +8,8 @@ package torrentclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +31,7 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 
 	qbittorrent "github.com/autobrr/go-qbittorrent"
+	"golang.org/x/mod/semver"
 )
 
 // Service coordinates torrent-client injection and search operations.
@@ -45,6 +48,7 @@ type Service struct {
 const (
 	qbitInjectHTTPTimeout       = 30 * time.Second
 	qbitInjectHTTPRetryAttempts = 1
+	qbitVersionProbeTimeout     = 3 * time.Second
 	qbitLoginResponseMaxBytes   = 4 << 10
 )
 
@@ -125,6 +129,7 @@ func NewServiceWithRegistry(cfg config.Config, logger api.Logger, registry *trac
 // qBittorrent add is removed when owned by that attempt.
 // VerifyInjection requires readback of the local artifact's infohash and announce
 // URLs. Uncertain adds retain staging and return ErrReleaseWorkflowEffectOutcomeUnknown.
+// ExpectedContentSHA256 requires the bytes dispatched to match the admitted digest.
 func (s *Service) Inject(ctx context.Context, meta api.ClientSubject, torrent api.TorrentResult) (err error) {
 	if err := s.liveTest.RejectMutation(api.OperationKindClientInjection); err != nil {
 		s.logger.Warnf("clients: injection state=blocked reason=live_test")
@@ -187,6 +192,7 @@ func (s *Service) Inject(ctx context.Context, meta api.ClientSubject, torrent ap
 		}
 	}()
 	skippedURLOnlyClients := 0
+	delayApplied := false
 	for _, name := range clientNames {
 		client := applyClientOverrides(clients[name], clientOverrides)
 		clientType := strings.ToLower(strings.TrimSpace(client.ClientType()))
@@ -199,15 +205,18 @@ func (s *Service) Inject(ctx context.Context, meta api.ClientSubject, torrent ap
 			skippedURLOnlyClients++
 			continue
 		}
-		if err := s.waitInjectDelay(ctx, torrent.Tracker); err != nil {
-			return err
+		if !delayApplied && (clientType == "watch" || clientType == "qbit" || clientType == "qbittorrent" || clientType == "qui") {
+			if err := s.waitInjectDelay(ctx, torrent); err != nil {
+				return err
+			}
+			delayApplied = true
 		}
 		switch clientType {
 		case "none", "disabled":
 			logger.Debugf("clients: skipping disabled client %s", name)
 			continue
 		case "watch":
-			if err := s.injectWatchFolder(ctx, name, client.WatchFolder, torrent.Path); err != nil {
+			if err := s.injectWatchFolder(ctx, name, client.WatchFolder, torrentPath, torrent.ExpectedContentSHA256); err != nil {
 				return err
 			}
 			injected = true
@@ -306,18 +315,29 @@ func (s *Service) trackerConfig(tracker string) (config.TrackerConfig, bool) {
 	return config.TrackerConfig{}, false
 }
 
-func (s *Service) waitInjectDelay(ctx context.Context, tracker string) error {
+func (s *Service) waitInjectDelay(ctx context.Context, torrent api.TorrentResult) error {
 	logger := logging.FromContext(ctx, s.logger)
-	delay := s.cfg.PostUpload.InjectDelay
-	if trackerCfg, ok := s.trackerConfig(tracker); ok && trackerCfg.InjectDelay != nil {
+	delay := float64(s.cfg.PostUpload.InjectDelay)
+	if trackerCfg, ok := s.trackerConfig(torrent.Tracker); ok && trackerCfg.InjectDelay != nil {
 		delay = *trackerCfg.InjectDelay
 	}
 	if delay <= 0 {
 		return nil
 	}
+	nanoseconds := delay * float64(time.Second)
+	if !(nanoseconds < float64(1<<63)) {
+		return fmt.Errorf("clients: injection delay is out of range: %w", internalerrors.ErrInvalidInput)
+	}
+	remaining := time.Duration(nanoseconds)
+	if !torrent.UploadAcceptedAt.IsZero() {
+		remaining = time.Until(torrent.UploadAcceptedAt.Add(remaining))
+	}
+	if remaining <= 0 {
+		return nil
+	}
 
-	logger.Debugf("clients: waiting %ds before injection for tracker %s", delay, strings.TrimSpace(tracker))
-	timer := time.NewTimer(time.Duration(delay) * time.Second)
+	logger.Debugf("clients: waiting %s before injection for tracker %s", remaining, strings.TrimSpace(torrent.Tracker))
+	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 
 	select {
@@ -328,7 +348,7 @@ func (s *Service) waitInjectDelay(ctx context.Context, tracker string) error {
 	}
 }
 
-func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPath string) error {
+func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPath, expectedDigest string) error {
 	logger := logging.FromContext(ctx, s.logger)
 	if strings.TrimSpace(folder) == "" {
 		return fmt.Errorf("clients: %s watch_folder is required", name)
@@ -357,14 +377,24 @@ func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPa
 	default:
 	}
 
-	source, err := os.Open(absTorrent)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("clients: %s torrent: %w", name, internalerrors.ErrNotFound)
+	var source io.Reader
+	if expectedDigest != "" {
+		payload, err := readAdmittedTorrent(ctx, absTorrent, expectedDigest)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("clients: %s torrent: %w", name, err)
+		source = bytes.NewReader(payload)
+	} else {
+		file, err := os.Open(absTorrent)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("clients: %s torrent: %w", name, internalerrors.ErrNotFound)
+			}
+			return fmt.Errorf("clients: %s torrent: %w", name, err)
+		}
+		defer file.Close()
+		source = file
 	}
-	defer source.Close()
 
 	destPath := filepath.Join(folder, filepath.Base(absTorrent))
 	dest, err := os.Create(destPath)
@@ -388,6 +418,25 @@ func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPa
 	return nil
 }
 
+// readAdmittedTorrent retains only the exact bytes associated with the durable effect.
+func readAdmittedTorrent(ctx context.Context, path, expectedDigest string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("clients: read admitted torrent: %w", err)
+	}
+	payload, err := os.ReadFile(strings.TrimSpace(path))
+	if contextErr := ctx.Err(); contextErr != nil {
+		return nil, fmt.Errorf("clients: read admitted torrent: %w", contextErr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("clients: read admitted torrent: %w: %w", api.ErrClientInjectionArtifactChanged, err)
+	}
+	sum := sha256.Sum256(payload)
+	if hex.EncodeToString(sum[:]) != expectedDigest {
+		return nil, api.ErrClientInjectionArtifactChanged
+	}
+	return payload, nil
+}
+
 func (s *Service) injectQbit(
 	ctx context.Context,
 	name string,
@@ -396,9 +445,16 @@ func (s *Service) injectQbit(
 	torrent api.TorrentResult,
 ) (err error) {
 	defer func() { err = safeClientError(err, client.QbitHost()) }()
+	var payload []byte
+	if torrent.ExpectedContentSHA256 != "" {
+		payload, err = readAdmittedTorrent(ctx, torrent.Path, torrent.ExpectedContentSHA256)
+		if err != nil {
+			return err
+		}
+	}
 	var verification *qbitInjectionArtifact
 	if torrent.VerifyInjection {
-		verification, err = loadQbitInjectionArtifact(torrent.Path)
+		verification, err = loadQbitInjectionArtifact(torrent.Path, payload)
 		if err != nil {
 			return err
 		}
@@ -429,7 +485,7 @@ func (s *Service) injectQbit(
 
 	var staging linkStagingResult
 	if verification == nil {
-		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent)
+		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent, payload)
 		if err != nil {
 			return err
 		}
@@ -461,7 +517,7 @@ func (s *Service) injectQbit(
 			return nil
 		}
 		cancel()
-		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent)
+		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent, payload)
 		if err != nil {
 			return err
 		}
@@ -513,6 +569,17 @@ func (s *Service) injectQbit(
 	autoManagement := !staging.Linked && qbitAutomaticManagementEnabled(meta, client.AutomaticManagementPaths)
 	addOptions := options.Prepare()
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
+	if options.SkipHashCheck {
+		probeCtx, stopProbe := context.WithTimeout(qbitCtx, qbitVersionProbeTimeout)
+		version, versionErr := qbit.GetWebAPIVersionCtx(probeCtx)
+		stopProbe()
+		if versionErr == nil && semver.Compare("v"+strings.TrimSpace(version), "v2.16.0") >= 0 {
+			delete(addOptions, "skip_checking")
+			addOptions["seedMode"] = "true"
+		}
+		// Keep the legacy form if the version cannot be determined. Do not
+		// try a second add with a different field after a client response.
+	}
 	logger.Debugf(
 		"clients: qbit add options ready client=%s auto_tmm=%t skip_hash_check=%t elapsed=%s",
 		name,
@@ -523,7 +590,13 @@ func (s *Service) injectQbit(
 
 	if torrentPath := strings.TrimSpace(torrent.Path); torrentPath != "" {
 		logger.Debugf("clients: adding torrent file to qbit client %s for %s", name, meta.SourcePath)
-		response, addErr := qbit.AddTorrentFromFileCtx(qbitCtx, torrentPath, addOptions)
+		var response *qbittorrent.TorrentAddResponse
+		var addErr error
+		if payload != nil {
+			response, addErr = qbit.AddTorrentFromMemoryCtx(qbitCtx, payload, addOptions)
+		} else {
+			response, addErr = qbit.AddTorrentFromFileCtx(qbitCtx, torrentPath, addOptions)
+		}
 		logQbitAddResponse(logger, name, torrent.Tracker, response, safeClientError(addErr, host))
 		if verification != nil {
 			// Neither an HTTP success nor a duplicate-add failure proves which

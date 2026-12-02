@@ -87,6 +87,33 @@ func parseTMDBLocalizedData(mainData, seasonData, episodeData map[string]any) ap
 	return result
 }
 
+func parseTMDBSeasonSummaries(mainData map[string]any) []api.TMDBSeasonSummary {
+	raw, _ := mainData["seasons"].([]any)
+	var seasons []api.TMDBSeasonSummary
+	for _, item := range raw {
+		data, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		number, ok := data["season_number"].(float64)
+		if !ok {
+			continue
+		}
+		season := api.TMDBSeasonSummary{SeasonNumber: int(number)}
+		season.Name, _ = data["name"].(string)
+		season.Overview, _ = data["overview"].(string)
+		season.AirDate, _ = data["air_date"].(string)
+		if poster, ok := data["poster_path"].(string); ok {
+			season.Poster = localizedPosterURL(poster)
+		}
+		if count, ok := data["episode_count"].(float64); ok {
+			season.EpisodeCount = new(int(count))
+		}
+		seasons = append(seasons, season)
+	}
+	return seasons
+}
+
 // localizedTVContentRating extracts a Brazilian TV rating from TMDB
 // content_ratings data, falling back to the first US rating when needed.
 func localizedTVContentRating(mainData map[string]any) string {

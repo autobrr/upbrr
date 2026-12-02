@@ -304,6 +304,9 @@ func sanitizeImageStyle(value string) (string, bool) {
 			continue
 		}
 		width := strings.ToLower(strings.TrimSpace(pair[1]))
+		if strings.HasPrefix(width, "min(100%, ") && strings.HasSuffix(width, ")") {
+			width = strings.TrimSuffix(strings.TrimPrefix(width, "min(100%, "), ")")
+		}
 		if !strings.HasSuffix(width, "px") {
 			continue
 		}

@@ -922,10 +922,47 @@ func TestNewRegistryCapabilityInventory(t *testing.T) {
 	if _, ok := registry.LookupMetadataPolicy("ANT"); !ok {
 		t.Fatal("expected ANT tracker-owned metadata policy")
 	}
-	if policy, ok := registry.LookupDupePolicy("ANT"); !ok || policy.ID != "ant/duplicate/v7" ||
+	if policy, ok := registry.LookupDupePolicy("ANT"); !ok || policy.ID != "ant/duplicate/v11" ||
 		policy.EvidenceID != "ant-slots-staff-overrides" || policy.TargetSlot == nil || !policy.StaffTokenOverride ||
 		policy.Questionnaire == nil || policy.StaffTokenOverrideRequired == nil {
 		t.Fatalf("ANT dupe policy = %#v, %t", policy, ok)
+	}
+}
+
+func TestANTNativeSlotPolicyInvalidatesRetainedV8Catalog(t *testing.T) {
+	registry := MustNewRegistry()
+	legacy := trackers.NewRegistry()
+	for _, name := range registry.Names() {
+		descriptor, _ := registry.LookupDescriptor(name)
+		if name == "ANT" {
+			legacyPolicy := *descriptor.DupePolicy
+			legacyPolicy.ID = "ant/duplicate/v8"
+			descriptor.DupePolicy = &legacyPolicy
+		}
+		if err := legacy.RegisterDescriptor(descriptor); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldProjector, err := trackers.NewWorkflowProjector(legacy, config.Config{}, api.NopLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := []api.TrackerID{"ANT", "BHD"}
+	catalog, _, _, _, err := oldProjector.Build(t.Context(), api.ReleaseSnapshot{}, api.UploadSubject{}, selected, nil, nil, api.WorkflowExecutionModeDebug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projector, err := trackers.NewWorkflowProjector(registry, config.Config{}, api.NopLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := projector.CatalogCurrent(catalog)
+	if err != nil || current {
+		t.Fatalf("old ANT policy catalog was treated as current: %t, %v", current, err)
+	}
+	stale, err := projector.StaleTrackerPolicies(catalog, selected)
+	if err != nil || !slices.Equal(stale, []api.TrackerID{"ANT"}) {
+		t.Fatalf("catalog refresh should invalidate only ANT: %v, %v", stale, err)
 	}
 }
 
@@ -995,7 +1032,6 @@ func TestNewRegistryOwnsUploadArtifactPolicies(t *testing.T) {
 		"PHD": {Source: "PrivateHD", DefaultAnnounce: "https://tracker.privatehd.to/announce"},
 		"PTS": {Source: "[www.ptskit.org] PTSKIT", RequireAnnounce: true},
 		"RTF": {Source: "sunshine", RequireAnnounce: true},
-		"TL":  {Source: "TorrentLeech.org"},
 		"TOS": {Source: "TheOldSchool"},
 		"TVC": {Source: "TVCHAOS", RequireAnnounce: true},
 	}
@@ -1233,9 +1269,9 @@ func TestNewRegistryIncludesAuthResolvers(t *testing.T) {
 		case "TL":
 			wantMode = "form_upload"
 		}
-		wantLogin := slices.Contains([]string{"AR", "BTN", "FF", "FL", "PTP", "RTF"}, tracker)
-		wantResolver := slices.Contains([]string{"AR", "ASC", "AZ", "BTN", "CZ", "FF", "FL", "HDB", "HDT", "PHD", "PTP", "RTF"}, tracker)
-		want2FA := tracker == "BTN" || tracker == "PTP"
+		wantLogin := slices.Contains([]string{"AR", "BTN", "FF", "FL", "PTP", "RTF", "TL"}, tracker)
+		wantResolver := slices.Contains([]string{"AR", "ASC", "AZ", "BTN", "CZ", "FF", "FL", "HDB", "HDT", "PHD", "PTP", "RTF", "TL"}, tracker)
+		want2FA := tracker == "BTN" || tracker == "PTP" || tracker == "TL"
 		capability, ok := registry.LookupAuthCapability(tracker)
 		if !ok || capability.TrackerID != tracker || capability.SupportsLogin != wantLogin {
 			t.Errorf("%s auth capability = %#v, %t", tracker, capability, ok)
@@ -1318,6 +1354,7 @@ func TestNewRegistryResolvesHybridAuthRequirements(t *testing.T) {
 			name:     "TL form upload",
 			tracker:  "TL",
 			wantMode: "form_upload",
+			want2FA:  true,
 			wantFirst: []trackers.AuthRequirement{
 				trackers.AuthRequirementStoredCookie,
 				trackers.AuthRequirementPasskey,
@@ -1470,6 +1507,38 @@ func TestSavedDescriptionGroupPreservesGeneratedContent(t *testing.T) {
 			t.Fatalf("save %d changed edited description:\nwant %s\ngot %s", save, body, got)
 		}
 		meta.DescriptionGroups[0].RawDescription = got
+	}
+}
+
+func TestManualLanguageNoteKeepsAnalysisLayoutEffective(t *testing.T) {
+	t.Parallel()
+	registry := MustNewRegistry()
+	meta := api.UploadSubject{
+		SourcePath:          filepath.Join(t.TempDir(), "Example.Release.2026.mkv"),
+		DescriptionTemplate: "Release notes",
+		ManualLanguages:     api.ManualLanguageFacts{Audio: []string{"English"}},
+		ExactMedia: &api.ExactMediaAssets{
+			ImageHostUploadSkipped: true,
+			AudioAnalysis:          &api.AudioAnalysisRef{ID: "audio", Revision: 1},
+			AudioTracks:            []api.AudioDescriptionTrack{{Ordinal: 1, Stats: "Peak -1 dB"}},
+		},
+	}
+	for _, hide := range []bool{false, true} {
+		cfg := config.Config{Description: config.DescriptionSettingsConfig{
+			AudioPlotsLabel: "Global audio heading",
+			Labels:          map[string]string{"aither.audio_plots": "Audio evidence"},
+			ItemOptions:     map[string]config.DescriptionItemOptions{"audio_analysis": {Hidden: hide}},
+		}}
+		service := trackers.NewServiceWithRegistry(cfg, api.NopLogger{}, descriptionPreviewPersistence{}, registry)
+		preview, err := service.BuildPreparation(t.Context(), api.NewDescriptionSubject(meta), []string{"AITHER"})
+		if err != nil || len(preview.ContentFailures) != 0 || len(preview.Descriptions) != 1 {
+			t.Fatalf("could not build the release description: %+v, err=%v", preview, err)
+		}
+		raw := preview.Descriptions[0].RawDescription
+		if !strings.Contains(raw, "Audio Language/s: English") ||
+			strings.Contains(raw, "[spoiler=Audio evidence]") == hide || strings.Contains(raw, "Peak -1 dB") == hide {
+			t.Fatalf("manual language note and analysis visibility disagree, hide=%t: %s", hide, raw)
+		}
 	}
 }
 

@@ -589,7 +589,10 @@ func TestPreparedDescriptionAssetsReturnsDefensiveCopy(t *testing.T) {
 func TestAppendManualLanguagesToDescriptionAssets(t *testing.T) {
 	t.Parallel()
 
-	assets := &DescriptionAssets{Description: "Generated"}
+	const evidence = "[spoiler=Audio Plots]\nPeak -1 dB\n[/spoiler]\n\n" +
+		"[spoiler=source_comparisons]\n[comparison=Source, Encode]\nhttps://images.example.invalid/a.png\n" +
+		"https://images.example.invalid/b.png\n[/comparison]\n[/spoiler]"
+	assets := &DescriptionAssets{Description: "Generated\n\n" + evidence}
 	got := appendManualLanguagesToDescriptionAssets(assets, api.ManualLanguageFacts{
 		Audio:     []string{"English", "Spanish"},
 		Subtitles: []string{"Brazilian Portuguese"},
@@ -597,14 +600,15 @@ func TestAppendManualLanguagesToDescriptionAssets(t *testing.T) {
 	if got == assets {
 		t.Fatal("language annotation reused caller assets")
 	}
-	if assets.Description != "Generated" {
+	if assets.Description != "Generated\n\n"+evidence {
 		t.Fatalf("caller description=%q", assets.Description)
 	}
-	want := "Generated\n\nAudio Language/s: English, Spanish\nSubtitle Language/s: Brazilian Portuguese"
+	want := "Generated\n\nAudio Language/s: English, Spanish\nSubtitle Language/s: Brazilian Portuguese\n\n" + evidence
 	if got.Description != want {
 		t.Fatalf("description=%q, want %q", got.Description, want)
 	}
-	if again := appendManualLanguagesToDescriptionAssets(assets, api.ManualLanguageFacts{Audio: []string{"English", "Spanish"}}); again.Description != "Generated\n\nAudio Language/s: English, Spanish" {
+	again := appendManualLanguagesToDescriptionAssets(assets, api.ManualLanguageFacts{Audio: []string{"English", "Spanish"}})
+	if again.Description != "Generated\n\nAudio Language/s: English, Spanish\n\n"+evidence {
 		t.Fatalf("repeat description=%q", again.Description)
 	}
 }
@@ -1737,8 +1741,9 @@ func TestStripDescriptionSignaturesPreservesTrackerMarkup(t *testing.T) {
 }
 
 func TestStripDefaultDescriptionSignature(t *testing.T) {
-	value := "[align=right][url=https://github.com/autobrr/upbrr][size=10]upbrr[/size][/url][/align]\n\nBody"
-	if got := StripDefaultDescriptionSignature(value); got != "Body" {
+	const body = "First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph."
+	value := "[align=right][url=https://github.com/autobrr/upbrr][size=10]upbrr[/size][/url][/align]\n\n" + body
+	if got := StripDefaultDescriptionSignature(value); got != body {
 		t.Fatalf("cleaned description = %q", got)
 	}
 }
@@ -2484,9 +2489,9 @@ func TestImportedComparisonMarkupStaysExactThroughCleanupAndSlotRewrite(t *testi
 	comparison := "[spoiler=Comparisons]\r\n[align=left]Source &amp; Encode[/align]\r\n\r\n\r\n" +
 		"[center][img width=320]https://img.example/comparison.png[/img][/center]\r\n[/spoiler]"
 	oldURL := "https://img.example/old-screen.png"
-	description := "Body\n\n" + comparison + "\n\n[img]" + oldURL + "[/img]"
+	description := "First paragraph.\n\n\nSecond paragraph.\n\n" + comparison + "\n\n[img]" + oldURL + "[/img]"
 	cleaned := sanitizeTrackerDescription("AITHER", description, descriptionAssetsTestRegistry(t))
-	if !strings.Contains(cleaned, "Body\n\n"+comparison+"\n\n[img]"+oldURL+"[/img]") {
+	if cleaned != description {
 		t.Fatalf("tracker cleanup changed imported comparison or its surrounding spacing: %q", cleaned)
 	}
 	rewritten := rewriteDescriptionSlotURLs(cleaned, []api.ScreenshotSlot{{
@@ -2494,8 +2499,7 @@ func TestImportedComparisonMarkupStaysExactThroughCleanupAndSlotRewrite(t *testi
 		SourceKind:          screenshotSlotSourceTracker,
 		RenderInScreenshots: true,
 	}}, []api.ScreenshotImage{{RawURL: "https://img.example/new-screen.png"}}, false)
-	if !strings.Contains(rewritten, comparison) || strings.Contains(rewritten, oldURL) ||
-		!strings.Contains(rewritten, "https://img.example/new-screen.png") {
+	if rewritten != strings.Replace(description, oldURL, "https://img.example/new-screen.png", 1) {
 		t.Fatalf("slot rewrite changed imported comparison or missed separate screenshot: %q", rewritten)
 	}
 }
