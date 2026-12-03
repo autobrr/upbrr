@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -53,19 +54,25 @@ const (
 )
 
 // qbitLoginValidatingTransport verifies direct qBittorrent login responses
-// before net/http can persist response cookies in the client's jar.
+// before net/http can persist response cookies in the client's jar. When
+// logins is set, it counts login attempts so callers can tell a re-login.
 type qbitLoginValidatingTransport struct {
-	base http.RoundTripper
+	base   http.RoundTripper
+	logins *atomic.Int32
 }
 
 // RoundTrip requires the exact qBittorrent success body for HTTP 200 login
 // responses. It bounds the body read and restores valid bodies for LoginCtx.
 func (t qbitLoginValidatingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	login := strings.HasSuffix(req.URL.Path, "/api/v2/auth/login")
+	if login && t.logins != nil {
+		t.logins.Add(1)
+	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		return nil, fmt.Errorf("qbit HTTP request: %w", err)
 	}
-	if !strings.HasSuffix(req.URL.Path, "/api/v2/auth/login") || resp.StatusCode != http.StatusOK {
+	if !login || resp.StatusCode != http.StatusOK {
 		return resp, nil
 	}
 
@@ -481,7 +488,8 @@ func (s *Service) injectQbit(
 	}
 	// The transport sees the response before http.Client stores Set-Cookie
 	// values, so a transient body cannot create an authenticated session.
-	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport}
+	var qbitLogins atomic.Int32
+	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &qbitLogins}
 
 	var staging linkStagingResult
 	if verification == nil {
@@ -566,9 +574,7 @@ func (s *Service) injectQbit(
 	addOptions := options.Prepare()
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
 	if options.SkipHashCheck {
-		probeCtx, stopProbe := context.WithTimeout(qbitCtx, qbitVersionProbeTimeout)
-		version, versionErr := qbit.GetWebAPIVersionCtx(probeCtx)
-		stopProbe()
+		version, versionErr := qbitWebAPIVersion(qbitCtx, qbit, &qbitLogins)
 		if versionErr == nil && semver.Compare("v"+strings.TrimSpace(version), "v2.16.0") >= 0 {
 			delete(addOptions, "skip_checking")
 			addOptions["seedMode"] = "true"
@@ -639,6 +645,25 @@ func (s *Service) injectQbit(
 	}
 
 	return internalerrors.ErrInvalidInput
+}
+
+// qbitWebAPIVersion probes the WebAPI version. After link staging, the first
+// request on an expired session gets HTTP 403: go-qbittorrent logs in again
+// but, with one HTTP attempt, does not resend the request. A probe that failed
+// after a re-login is retried once inside the same deadline. The add itself is
+// never retried.
+func qbitWebAPIVersion(ctx context.Context, qbit *qbittorrent.Client, logins *atomic.Int32) (string, error) {
+	probeCtx, stopProbe := context.WithTimeout(ctx, qbitVersionProbeTimeout)
+	defer stopProbe()
+	before := logins.Load()
+	version, err := qbit.GetWebAPIVersionCtx(probeCtx)
+	if err != nil && logins.Load() != before && probeCtx.Err() == nil {
+		version, err = qbit.GetWebAPIVersionCtx(probeCtx)
+	}
+	if err != nil {
+		return "", fmt.Errorf("qbit webapi version probe: %w", err)
+	}
+	return version, nil
 }
 
 func logQbitAddResponse(logger api.Logger, name, tracker string, response *qbittorrent.TorrentAddResponse, err error) {

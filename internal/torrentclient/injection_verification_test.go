@@ -74,6 +74,7 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 			var sessions atomic.Int32
 			var liveSID atomic.Value
 			var addSavePath atomic.Value
+			var addHashForm atomic.Value
 			sessionLive := func(r *http.Request) bool {
 				cookie, cookieErr := r.Cookie("SID")
 				current, _ := liveSID.Load().(string)
@@ -128,6 +129,7 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 					}
 					defer func() { _ = r.MultipartForm.RemoveAll() }()
 					addSavePath.Store(r.FormValue("savepath"))
+					addHashForm.Store("seedMode=" + r.FormValue("seedMode") + " skip_checking=" + r.FormValue("skip_checking"))
 					adds.Add(1)
 					if outcome == "fresh add" {
 						w.WriteHeader(http.StatusConflict)
@@ -221,6 +223,10 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				wantSavePath := filepath.ToSlash(filepath.Join(linkRoot, "alpha")) + "/"
 				if gotSavePath != wantSavePath {
 					t.Fatalf("fresh add savepath = %q, want %q", gotSavePath, wantSavePath)
+				}
+				// Session recovery must not demote a WebAPI 2.16+ add to the legacy form.
+				if gotHashForm, _ := addHashForm.Load().(string); gotHashForm != "seedMode=true skip_checking=" {
+					t.Fatalf("fresh add hash-check form = %q", gotHashForm)
 				}
 			}
 			if payload, err := os.ReadFile(retained); err != nil || string(payload) != "existing data" {
