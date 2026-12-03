@@ -57,9 +57,12 @@ func TestVerifiedQbitInjectionRejectsUnverifiableArtifactBeforeClientIO(t *testi
 
 func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 	t.Parallel()
-	for _, outcome := range []string{"already installed", "fresh add", "unconfirmed add", "expired session", "refresh login failed"} {
+	outcomes := []string{"already installed", "fresh add", "unconfirmed add", "expired session", "refresh login failed", "canceled after staging"}
+	for _, outcome := range outcomes {
 		t.Run(outcome, func(t *testing.T) {
 			t.Parallel()
+			injectCtx, cancelInject := context.WithCancel(t.Context())
+			defer cancelInject()
 			root := t.TempDir()
 			source := filepath.Join(root, "Example.Release.2026.mkv")
 			if err := os.WriteFile(source, []byte("synthetic media"), 0o600); err != nil {
@@ -122,6 +125,15 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 					if outcome == "already installed" {
 						t.Error("unexpected version probe without an attempted add")
 					}
+					if outcome == "canceled after staging" {
+						// The upload is canceled after staging, while the probe is in flight.
+						cancelInject()
+						select {
+						case <-r.Context().Done():
+						case <-t.Context().Done():
+						}
+						return
+					}
 					_, _ = w.Write([]byte("2.16.0"))
 				case "/api/v2/torrents/add":
 					if err := r.ParseMultipartForm(1 << 20); err != nil {
@@ -162,7 +174,7 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				}},
 			}, nil)
 			logger := &captureLogger{}
-			ctx := logging.WithOperationLogger(t.Context(), logger)
+			ctx := logging.WithOperationLogger(injectCtx, logger)
 			err = service.Inject(ctx, api.ClientSubject{SourcePath: source, FileList: []string{source}},
 				api.TorrentResult{
 					Path:            torrentPath,
@@ -195,6 +207,11 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				if !errors.Is(err, errQbitLoginRejected) || errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
 					t.Fatalf("refresh login failure = %v", err)
 				}
+			case outcome == "canceled after staging":
+				// No add reached the client, so cancellation must not block a retry.
+				if !errors.Is(err, context.Canceled) || errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
+					t.Fatalf("canceled injection = %v", err)
+				}
 			case err != nil:
 				t.Fatal(err)
 			}
@@ -205,9 +222,9 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				if adds.Load() != 0 || !errors.Is(statErr, os.ErrNotExist) {
 					t.Fatalf("installed reuse created staging or sent an add: adds=%d staging=%v", adds.Load(), statErr)
 				}
-			case "refresh login failed":
+			case "refresh login failed", "canceled after staging":
 				if adds.Load() != 0 || statErr != nil {
-					t.Fatalf("failed re-login lost staging or sent an add: adds=%d staging=%v", adds.Load(), statErr)
+					t.Fatalf("failure before the add lost staging or sent an add: adds=%d staging=%v", adds.Load(), statErr)
 				}
 			default:
 				if adds.Load() != 1 || statErr != nil {

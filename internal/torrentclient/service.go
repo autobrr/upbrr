@@ -628,6 +628,15 @@ func (s *Service) injectQbit(
 		time.Since(optionsStart).Round(time.Millisecond),
 	)
 
+	// Nothing has reached the client yet, so a cancellation or expired deadline
+	// here is a plain failure rather than an unknown add outcome.
+	if err := qbitCtx.Err(); err != nil {
+		if verification == nil {
+			s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
+		}
+		return fmt.Errorf("clients: %s qbit add not sent: %w", name, err)
+	}
+
 	if torrentPath := strings.TrimSpace(torrent.Path); torrentPath != "" {
 		logger.Debugf("clients: adding torrent file to qbit client %s for %s", name, meta.SourcePath)
 		var response *qbittorrent.TorrentAddResponse
