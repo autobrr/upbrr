@@ -14,7 +14,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	qbittorrent "github.com/autobrr/go-qbittorrent"
 	"github.com/autobrr/go-torrent/metainfo"
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/logging"
@@ -233,5 +235,64 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				t.Fatalf("existing client data changed: %v", err)
 			}
 		})
+	}
+}
+
+// A session that expired during link staging can need a re-login that outlasts
+// the version probe deadline; the probe must let it finish so the add keeps
+// seedMode.
+func TestQbitWebAPIVersionLetsSlowReloginFinish(t *testing.T) {
+	t.Parallel()
+	var serverLogins atomic.Int32
+	var liveSID atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, cookieErr := r.Cookie("SID")
+		current, _ := liveSID.Load().(string)
+		live := cookieErr == nil && current != "" && cookie.Value == current
+		switch {
+		case r.URL.Path == "/api/v2/auth/login":
+			login := serverLogins.Add(1)
+			if login == 2 {
+				// Hold the first re-login until the probe deadline cancels it.
+				select {
+				case <-r.Context().Done():
+				case <-t.Context().Done():
+				}
+				return
+			}
+			value := "fixture-session-" + strconv.Itoa(int(login))
+			liveSID.Store(value)
+			http.SetCookie(w, &http.Cookie{
+				Name:  "SID",
+				Value: value,
+				Path:  "/",
+			})
+			w.WriteHeader(http.StatusNoContent)
+		case !live:
+			w.WriteHeader(http.StatusForbidden)
+		case r.URL.Path == "/api/v2/app/webapiVersion":
+			_, _ = w.Write([]byte("2.16.0"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	qbit := qbittorrent.NewClient(qbitInjectClientConfig(server.URL, "fixture", "fixture-password", config.TorrentClientConfig{Type: "qbit"}))
+	qbitHTTP := qbit.GetHTTPClient()
+	baseTransport := qbitHTTP.Transport
+	if baseTransport == nil {
+		baseTransport = http.DefaultTransport
+	}
+	var clientLogins atomic.Int32
+	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &clientLogins}
+	if err := qbit.LoginCtx(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	liveSID.Store("")
+
+	version, err := qbitWebAPIVersion(t.Context(), qbit, &clientLogins, 50*time.Millisecond)
+	if err != nil || version != "2.16.0" || serverLogins.Load() != 3 {
+		t.Fatalf("probe after slow re-login: version=%q logins=%d err=%v", version, serverLogins.Load(), err)
 	}
 }

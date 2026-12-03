@@ -50,7 +50,10 @@ const (
 	qbitInjectHTTPTimeout       = 30 * time.Second
 	qbitInjectHTTPRetryAttempts = 1
 	qbitVersionProbeTimeout     = 3 * time.Second
-	qbitLoginResponseMaxBytes   = 4 << 10
+	// One probe replays the request after a completed re-login; a second covers
+	// a re-login that the probe deadline cut short.
+	qbitVersionProbeLoginRetries = 2
+	qbitLoginResponseMaxBytes    = 4 << 10
 )
 
 // qbitLoginValidatingTransport verifies direct qBittorrent login responses
@@ -574,7 +577,7 @@ func (s *Service) injectQbit(
 	addOptions := options.Prepare()
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
 	if options.SkipHashCheck {
-		version, versionErr := qbitWebAPIVersion(qbitCtx, qbit, &qbitLogins)
+		version, versionErr := qbitWebAPIVersion(qbitCtx, qbit, &qbitLogins, qbitVersionProbeTimeout)
 		if versionErr == nil && semver.Compare("v"+strings.TrimSpace(version), "v2.16.0") >= 0 {
 			delete(addOptions, "skip_checking")
 			addOptions["seedMode"] = "true"
@@ -647,18 +650,23 @@ func (s *Service) injectQbit(
 	return internalerrors.ErrInvalidInput
 }
 
-// qbitWebAPIVersion probes the WebAPI version. After link staging, the first
-// request on an expired session gets HTTP 403: go-qbittorrent logs in again
-// but, with one HTTP attempt, does not resend the request. A probe that failed
-// after a re-login is retried once inside the same deadline. The add itself is
-// never retried.
-func qbitWebAPIVersion(ctx context.Context, qbit *qbittorrent.Client, logins *atomic.Int32) (string, error) {
-	probeCtx, stopProbe := context.WithTimeout(ctx, qbitVersionProbeTimeout)
+// qbitWebAPIVersion probes the WebAPI version within probeTimeout. After link
+// staging, the first request on an expired session gets HTTP 403:
+// go-qbittorrent logs in again but, with one HTTP attempt, does not resend the
+// request, and the probe deadline can cut a slow login short. While a failed
+// probe triggered a login, probe again under the caller's deadline, so the
+// login finishes before the single add. The add itself is never retried.
+func qbitWebAPIVersion(ctx context.Context, qbit *qbittorrent.Client, logins *atomic.Int32, probeTimeout time.Duration) (string, error) {
+	probeCtx, stopProbe := context.WithTimeout(ctx, probeTimeout)
 	defer stopProbe()
 	before := logins.Load()
 	version, err := qbit.GetWebAPIVersionCtx(probeCtx)
-	if err != nil && logins.Load() != before && probeCtx.Err() == nil {
-		version, err = qbit.GetWebAPIVersionCtx(probeCtx)
+	for range qbitVersionProbeLoginRetries {
+		if err == nil || logins.Load() == before || ctx.Err() != nil {
+			break
+		}
+		before = logins.Load()
+		version, err = qbit.GetWebAPIVersionCtx(ctx)
 	}
 	if err != nil {
 		return "", fmt.Errorf("qbit webapi version probe: %w", err)
