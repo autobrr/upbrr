@@ -321,6 +321,10 @@ func normalizeTargetFacts(target api.TrackerDuplicateTarget) normalizedFacts {
 
 func normalizeCandidateFacts(candidate TrackerCandidate) normalizedFacts {
 	title := parseReleaseTitle(candidate.Name, FactOriginTrackerTitle)
+	if candidate.DisplayNameOnly {
+		// A display title's suffix is not release-group evidence.
+		title.Group = ""
+	}
 	typeValue := candidate.Type
 	typeSourceField := "type"
 	if candidate.CanonicalType != "" {
