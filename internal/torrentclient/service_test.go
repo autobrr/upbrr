@@ -703,6 +703,18 @@ func TestHostContentPathMapsClientPathsToThisHost(t *testing.T) {
 	if _, ok := hostContentPath("", locals, remotes); ok {
 		t.Error("empty client path was mapped")
 	}
+	rootMapping := filepath.Join(root, "root-mapping")
+	locals = config.StringList{rootMapping, general, crossSeed}
+	remotes = config.StringList{"/", "/remote", "/remote/cross-seed/"}
+	for remote, want := range map[string]string{
+		"/":                         rootMapping,
+		"/downloads/Example.mkv":    filepath.Join(rootMapping, "downloads", "Example.mkv"),
+		"/remote/Example.mkv":       filepath.Join(general, "Example.mkv"),
+	} {
+		if got, ok := hostContentPath(remote, locals, remotes); !ok || got != want {
+			t.Errorf("hostContentPath(%q) with a remote root mapping = %q, %t; want %q", remote, got, ok, want)
+		}
+	}
 	local := filepath.Join(root, "Example.mkv")
 	if got, ok := hostContentPath(local, nil, config.StringList(nil)); !ok || got != local {
 		t.Fatalf("local client path = %q, %t", got, ok)

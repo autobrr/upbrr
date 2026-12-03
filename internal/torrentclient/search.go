@@ -680,6 +680,9 @@ func (s *Service) searchQbitClient(
 			query.Set("hashes", meta.InfoHash)
 			parsed.RawQuery = query.Encode()
 			items, err = fetchProxyTorrents(ctx, httpClient, parsed.String())
+			if errors.Is(err, qbittorrent.ErrTorrentNotFound) {
+				err = nil
+			}
 		} else {
 			items, err = searchProxyTorrentTerms(ctx, httpClient, proxyBaseURL, searchTerms)
 			if sourceBytes > 0 {
@@ -1160,7 +1163,11 @@ func searchProxyTorrents(ctx context.Context, client *http.Client, proxyBase, se
 	if err != nil {
 		return nil, err
 	}
-	return fetchProxyTorrents(ctx, client, proxyURL.String())
+	torrents, err := fetchProxyTorrents(ctx, client, proxyURL.String())
+	if errors.Is(err, qbittorrent.ErrTorrentNotFound) {
+		return nil, nil
+	}
+	return torrents, err
 }
 
 func fetchProxyTorrents(ctx context.Context, client *http.Client, proxyURL string) ([]qbittorrent.Torrent, error) {
@@ -1176,7 +1183,7 @@ func fetchProxyTorrents(ctx context.Context, client *http.Client, proxyURL strin
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return nil, qbittorrent.ErrTorrentNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("clients: proxy search status %d", resp.StatusCode)

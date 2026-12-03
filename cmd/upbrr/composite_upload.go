@@ -674,7 +674,7 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 // printCLIClientTorrents lists compared client torrents grouped by declared
 // file sizes, with save locations, even when no prompt is allowed.
 func printCLIClientTorrents(output io.Writer, heading string, sources *api.ClientTorrentSources) {
-	if sources == nil || len(sources.Groups) == 0 {
+	if sources == nil || (len(sources.Groups) == 0 && !sources.SearchIncomplete) {
 		return
 	}
 	terminalLine := func(text string) string { return strings.Join(strings.Fields(safeTerminalText(text)), " ") }

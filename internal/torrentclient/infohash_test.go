@@ -620,8 +620,8 @@ func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) 
 			switch r.URL.Path {
 			case "/api/v2/torrents/search", "/api/v2/torrents/info":
 				requestedHash := r.URL.Query().Get("hashes")
-				if requestedHash == "" && hash == matchingHash && unavailableListing.Load() {
-					w.WriteHeader(http.StatusServiceUnavailable)
+				if r.URL.Path == "/api/v2/torrents/info" && requestedHash == "" && hash == matchingHash && unavailableListing.Load() {
+					w.WriteHeader(http.StatusNotFound)
 					return
 				}
 				items := []qbittorrent.Torrent{{
@@ -689,12 +689,23 @@ func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) 
 		t.Fatalf("size mismatch lost existing-client duplicate evidence: %v", result.MatchedTrackers)
 	}
 
+	// An older proxy can return name hits even if it has no full listing route.
+	unavailableListing.Store(true)
+	incomplete, err := clients.SearchPathedTorrents(t.Context(), subject)
+	if err != nil || !incomplete.SourceSizeSearchIncomplete || !slices.ContainsFunc(incomplete.TorrentCandidates, func(candidate api.ClientTorrentCandidate) bool {
+		return candidate.InfoHash == matchingHash && candidate.Client == "matching"
+	}) {
+		t.Fatalf("missing listing lost its warning or successful name hit: candidates=%+v incomplete=%t err=%v",
+			incomplete.TorrentCandidates, incomplete.SourceSizeSearchIncomplete, err)
+	}
+	unavailableListing.Store(false)
+
 	// A folder-hint hit is not proof of tracker presence without an export,
 	// but the missing export still makes the size search incomplete.
 	cfg.ClientSetup.SearchClients = config.CSVList{"matching", "different", "folder"}
 	cfg.TorrentClients["folder"] = config.TorrentClientConfig{Type: "qui", QuiProxyURL: newClient(badHash, topSubfolderSearchBase(source), dir, "https://passthepopcorn.me/announce/redacted", nil)}
 	clients = NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t))
-	incomplete, err := clients.SearchPathedTorrents(t.Context(), subject)
+	incomplete, err = clients.SearchPathedTorrents(t.Context(), subject)
 	if err != nil || !incomplete.SourceSizeSearchIncomplete || slices.Contains(incomplete.MatchedTrackers, "PTP") {
 		t.Fatalf("folder export failure: incomplete=%t remaining matches=%v err=%v", incomplete.SourceSizeSearchIncomplete, incomplete.MatchedTrackers, err)
 	}

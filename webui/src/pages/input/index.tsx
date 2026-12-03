@@ -1556,8 +1556,12 @@ export default function InputPage(props: Props) {
           </details>
         ) : null}
 
-        {view.preview?.Display.clientTorrents?.groups.length ? (
-          <details className={editDropdownClass} data-client-torrents>
+        {view.preview?.Display.clientTorrents ? (
+          <details
+            className={editDropdownClass}
+            data-client-torrents
+            open={view.preview.Display.clientTorrents.groups.length === 0}
+          >
             <summary
               className={`${disclosureSummaryClass} border border-foreground/20 bg-card text-foreground`}
             >

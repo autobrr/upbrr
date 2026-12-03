@@ -1168,6 +1168,26 @@ describe("InputPage", () => {
     expect(within(notReusable).getByText("Piece 0.5 MiB")).toBeVisible();
   });
 
+  it("shows an incomplete client search warning when there are no torrent groups", () => {
+    const base = readyInputFacet(1);
+    const preview = base.view.preview!;
+    const facet = {
+      ...base,
+      view: {
+        ...base.view,
+        preview: {
+          ...preview,
+          Display: {
+            ...preview.Display,
+            clientTorrents: { groups: [], searchIncomplete: true },
+          },
+        },
+      },
+    };
+    render(<InputPage facet={facet} {...inputPageProps()} />);
+    expect(screen.getByText("Some clients or torrents could not be checked.")).toBeVisible();
+  });
+
   it("shows the prepared BDInfo summary instead of MediaInfo for Blu-ray discs", () => {
     const base = readyInputFacet(1);
     const summary = "Disc Title: Example Movie\nPlaylist: 00001.MPLS\nVideo: <script>HEVC</script>";

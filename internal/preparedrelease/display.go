@@ -55,7 +55,8 @@ func (m *Module) ResolveDisplay(ctx context.Context, ref api.ReleaseRef) (api.Pr
 // clientTorrentDisplay lists compared client torrents by declared sizes and
 // marks the pinned torrent that preparation carries to upload.
 func clientTorrentDisplay(evidence preparationstate.ClientEvidenceSnapshot) *api.ClientTorrentSources {
-	if evidence.Disposition != preparationstate.ClientEvidenceDispositionSearched || len(evidence.Result.TorrentSourceSizes) == 0 {
+	if evidence.Disposition != preparationstate.ClientEvidenceDispositionSearched ||
+		(len(evidence.Result.TorrentSourceSizes) == 0 && !evidence.Result.SourceSizeSearchIncomplete) {
 		return nil
 	}
 	client, hash := "", ""

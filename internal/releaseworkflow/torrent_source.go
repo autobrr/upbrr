@@ -6,6 +6,8 @@ package releaseworkflow
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -24,12 +26,29 @@ type torrentSourceSelection struct {
 	InfoHash   string
 }
 
+func torrentSourcePathKey(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	value, err := filepath.Abs(value)
+	if err != nil {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(value)
+	}
+	return value
+}
+
 // applyTorrentSourceSelection pins an answered choice for the same source. An
 // explicit infohash in the request remains authoritative.
 func applyTorrentSourceSelection(state *State, input *api.PrepareInput) bool {
 	selection := state.TorrentSourceSelection
-	if selection == nil || !selection.Answered || strings.TrimSpace(input.Search.InfoHash) != "" ||
-		strings.TrimSpace(selection.SourcePath) != strings.TrimSpace(input.SourcePath) {
+	if selection == nil || !selection.Answered || strings.TrimSpace(input.Search.InfoHash) != "" {
+		return false
+	}
+	if source := torrentSourcePathKey(input.SourcePath); source == "" || source != torrentSourcePathKey(selection.SourcePath) {
 		return false
 	}
 	if selection.Ignore {
@@ -82,7 +101,7 @@ func (m *Module) blockForTorrentSourceSelection(
 		return err
 	}
 	sources := required.Sources
-	state.TorrentSourceSelection = &torrentSourceSelection{SourcePath: strings.TrimSpace(input.SourcePath), Action: api.RequiredActionID(actionID)}
+	state.TorrentSourceSelection = &torrentSourceSelection{SourcePath: torrentSourcePathKey(input.SourcePath), Action: api.RequiredActionID(actionID)}
 	retained := input
 	state.PreparationInput = &retained
 	state.Workflow.Status = api.WorkflowStatusBlocked

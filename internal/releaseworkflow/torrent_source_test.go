@@ -5,6 +5,7 @@ package releaseworkflow
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -285,6 +286,25 @@ func TestExplicitInfoHashOverridesRecordedTorrentChoice(t *testing.T) {
 	other := api.PrepareInput{SourcePath: `C:\releases\Other.mkv`}
 	if applyTorrentSourceSelection(state, &other) || other.Search.InfoHash != "" {
 		t.Fatalf("recorded choice leaked to another source: %#v", other.Search)
+	}
+}
+
+func TestRecordedTorrentChoiceAppliesToAbsoluteSource(t *testing.T) {
+	t.Parallel()
+	relative := filepath.Join("releases", "Example.mkv")
+	absolute, err := filepath.Abs(relative)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &State{TorrentSourceSelection: &torrentSourceSelection{
+		SourcePath: relative,
+		Answered:   true,
+		Client:     "client-one",
+		InfoHash:   torrentSourceMatchedHash,
+	}}
+	input := api.PrepareInput{SourcePath: absolute}
+	if !applyTorrentSourceSelection(state, &input) || input.Search.InfoHash != torrentSourceMatchedHash || input.Search.SourceClient != "client-one" {
+		t.Fatalf("choice for %q was not applied to %q: %#v", relative, absolute, input.Search)
 	}
 }
 

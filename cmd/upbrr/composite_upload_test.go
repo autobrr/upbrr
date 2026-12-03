@@ -1575,6 +1575,14 @@ func TestCLISharedModifiedReleaseConfirmationSubmitsOneDecision(t *testing.T) {
 	}
 }
 
+func TestPrintCLIClientTorrentsWarnsWhenIncompleteWithoutMatches(t *testing.T) {
+	var output bytes.Buffer
+	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{SearchIncomplete: true})
+	if !strings.Contains(output.String(), "Some clients or torrents could not be checked.") {
+		t.Fatalf("incomplete search lost its warning: %q", output.String())
+	}
+}
+
 func TestPrintCLIClientTorrentsShowsPieceSizeAndSameFiles(t *testing.T) {
 	var output bytes.Buffer
 	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{Groups: []api.ClientTorrentGroup{

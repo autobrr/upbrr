@@ -811,7 +811,7 @@ func hostContentPath[S ~[]string](value string, localPaths S, remotePaths S) (st
 	bestSpecificity := -1
 	bestMapped := ""
 	for _, pair := range pathMappingPairs(localPaths, remotePaths) {
-		root := strings.TrimSuffix(normalizeClientContentPath(pair.remote), "/")
+		root := normalizeClientContentPath(pair.remote)
 		if root == "" || len(root) <= bestSpecificity {
 			continue
 		}
@@ -835,6 +835,10 @@ func hostContentPath[S ~[]string](value string, localPaths S, remotePaths S) (st
 func clientPathBelow(root string, target string) (string, bool) {
 	if clientContentPathsEqual(root, target) {
 		return ".", true
+	}
+	if root == "/" {
+		rel, ok := strings.CutPrefix(target, "/")
+		return rel, ok && !windowsClientPath(target)
 	}
 	if len(target) <= len(root)+1 || target[len(root)] != '/' {
 		return "", false

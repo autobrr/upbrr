@@ -4447,9 +4447,13 @@ describe("useReleaseSession", () => {
     },
   );
 
-  it("reaches Input readiness after a torrent conflict on fresh preparation", async () => {
+  it.each([
+    { scenario: "fresh preparation", refreshing: false },
+    { scenario: "metadata refresh with unsaved tracker answers", refreshing: true },
+  ])("reaches Input readiness after a torrent conflict on $scenario", async ({ refreshing }) => {
     const workflowID = "workflow-torrent-source";
     const sourcePath = "C:\\media\\Example";
+    const initial = preparedQuestionnaireWorkflow(workflowID, sourcePath);
     const action = {
       createdAt: "2026-07-20T00:00:00Z",
       id: "torrent-source-action",
@@ -4459,7 +4463,9 @@ describe("useReleaseSession", () => {
       workflowRevision: 7,
       options: [{ label: "Use matching source", value: "matching-source" }],
     };
-    const base = workflowCurrent(workflowID, 7);
+    const base = refreshing
+      ? { ...initial, workflow: { ...initial.workflow, revision: 7 } }
+      : workflowCurrent(workflowID, 7);
     const retained: ReleaseWorkflowCurrent = {
       ...base,
       workflow: { ...base.workflow, status: "blocked", requiredActions: [action] },
@@ -4467,17 +4473,28 @@ describe("useReleaseSession", () => {
     };
     const prepared = workflowCurrentFromPreview(
       workflowCurrent(workflowID, 8),
-      preview(sourcePath, 1),
+      preview(sourcePath, refreshing ? 2 : 1),
     );
-    const ready: ReleaseWorkflowCurrent = {
+    const readiness: ReleaseWorkflowCurrent = {
       ...prepared,
       workflow: { ...prepared.workflow, revision: 9 },
-      inputReadiness: preparedQuestionnaireWorkflow(workflowID, sourcePath).inputReadiness,
+      inputReadiness: initial.inputReadiness,
     };
+    const ready: ReleaseWorkflowCurrent = refreshing
+      ? { ...readiness, workflow: { ...readiness.workflow, revision: 10 } }
+      : readiness;
     const continueWorkflow = vi.fn(
       async (request: Parameters<ReleaseSessionPorts["workflow"]["continue"]>[0]) => {
         if (request.authority?.expectedRevision === 7) {
           return request.answers?.length ? prepared : retained;
+        }
+        if (refreshing && request.authority?.expectedRevision === 8) return readiness;
+        if (
+          refreshing &&
+          request.authority?.expectedRevision === 9 &&
+          request.intent.trackerInputAnswers?.AITHER?.subtitles !== "yes"
+        ) {
+          return readiness;
         }
         return ready;
       },
@@ -4485,27 +4502,35 @@ describe("useReleaseSession", () => {
     const { result, unmount } = renderHook(useReleaseSession, {
       wrapper: wrapperFor(
         portsFor({
+          ...(refreshing ? { resumeWorkflowID: workflowID } : {}),
           activeInput: {
             open: async () => ({
               state: "active",
               revision: 1,
-              inputId: "input-torrent-source",
-              sourceVersion: "source-one",
+              inputId: `input-${workflowID}`,
+              sourceVersion: `source-${workflowID}`,
               sourcePath,
               current: retained,
             }),
           },
-          workflow: workflowPorts({ current: async () => retained, continue: continueWorkflow }),
+          workflow: workflowPorts({ current: async () => initial, continue: continueWorkflow }),
         }),
       ),
     });
-    act(() => result.current.input.updateSourceDraft(sourcePath));
+    if (refreshing) {
+      await waitFor(() => expect(result.current.input.view.status).toBe("ready"));
+      expect(result.current.input.view.selectedTrackers).toEqual(["AITHER"]);
+      act(() => result.current.input.changeTrackerInputAnswer("AITHER", "subtitles", "yes"));
+      act(() => result.current.input.changeTrackerInputAnswer("BLU", "subtitles", "no"));
+    } else {
+      act(() => result.current.input.updateSourceDraft(sourcePath));
+    }
     await act(async () => {
       await result.current.input.prepare();
     });
     expect(result.current.workflow.view.status).toBe("ready");
     expect(result.current.input.view.error).toBe("");
-    expect(result.current.input.view.preview).toBeNull();
+    if (!refreshing) expect(result.current.input.view.preview).toBeNull();
     continueWorkflow.mockClear();
     await act(async () => {
       await result.current.workflow.selectTorrentSource(
@@ -4538,6 +4563,20 @@ describe("useReleaseSession", () => {
       }),
       expect.any(AbortSignal),
     );
+    if (refreshing) {
+      expect(continueWorkflow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authority: { workflowId: workflowID, expectedRevision: 9 },
+          goal: "input_ready",
+          intent: {
+            interaction: "interactive",
+            trackerInputAnswers: { AITHER: { subtitles: "yes" } },
+          },
+        }),
+        expect.any(AbortSignal),
+      );
+      expect(result.current.workflow.view.current?.workflow.revision).toBe(10);
+    }
     expect(result.current.input.view.preview?.SourcePath).toBe(sourcePath);
     expect(result.current.input.view.readiness).toEqual(ready.inputReadiness);
     unmount();
