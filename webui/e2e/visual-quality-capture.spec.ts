@@ -3038,7 +3038,7 @@ test("capture source history and host browser controls", async ({ page }) => {
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(app.url);
-      const source = page.getByRole("textbox", { name: "Source path" });
+      const source = page.getByRole("combobox", { name: "Source path" });
       await expect(source).toHaveValue(workspace.sourcePath);
       await source.click();
       const history = page.getByRole("listbox", { name: "Source path history" });
@@ -3048,12 +3048,14 @@ test("capture source history and host browser controls", async ({ page }) => {
       const fileOption = history.getByRole("option", { name: workspace.sourcePath, exact: true });
       await expect(folderOption).toBeVisible();
       await expect(fileOption).toBeVisible();
-      await folderOption.focus();
+      await source.press("ArrowUp");
+      await expect(folderOption).toHaveAttribute("aria-selected", "true");
       const historyRecord = await capture("source-history", width, "main *", [
+        source,
         folderOption,
         fileOption,
       ]);
-      await page.keyboard.press("Enter");
+      await source.press("Enter");
       await expect(history).toBeHidden();
       await expect(source).toHaveValue(folderPath);
       await source.click();
@@ -3065,8 +3067,9 @@ test("capture source history and host browser controls", async ({ page }) => {
       await expect(history).toBeHidden();
       await expect(source).toHaveValue(folderPath);
       await source.click();
-      await fileOption.focus();
-      await page.keyboard.press("Enter");
+      await source.press("ArrowUp");
+      await expect(fileOption).toHaveAttribute("aria-selected", "true");
+      await source.press("Enter");
       await expect(history).toBeHidden();
       await expect(source).toHaveValue(workspace.sourcePath);
       historyRecord.interactions.push(
@@ -3089,7 +3092,7 @@ test("capture source history and host browser controls", async ({ page }) => {
       await page.getByRole("button", { name: "Browse file" }).click();
       const dialog = page.getByRole("dialog", { name: "Host browser" });
       await expect(dialog).toBeVisible();
-      const search = dialog.getByRole("textbox", { name: "Search" });
+      const search = dialog.getByRole("textbox", { name: "Filter this directory" });
       await expect(search).toBeEnabled();
       await search.click();
       await expect(search).toBeFocused();
@@ -3146,7 +3149,7 @@ test("capture source history and host browser controls", async ({ page }) => {
       fileRecord.interactions.push(
         {
           kind: "input",
-          name: "Search",
+          name: "Filter this directory",
           keyboard: true,
           pointer: true,
           restoredControlState: true,
@@ -3161,7 +3164,7 @@ test("capture source history and host browser controls", async ({ page }) => {
       );
       filteredRecord.interactions.push({
         kind: "input",
-        name: "Search",
+        name: "Filter this directory",
         keyboard: true,
         pointer: true,
         restoredControlState: true,
@@ -3213,7 +3216,7 @@ test("capture source history and host browser controls", async ({ page }) => {
         restoredControlState: true,
       });
       await roots.click();
-      await expect(location).toHaveText("Computer");
+      await expect(location).toHaveText("All browse roots");
       const rootsRecord = await capture("browser-roots", width, "[role='dialog'] *", [close]);
       await page.keyboard.press("Escape");
       await expect(dialog).toBeHidden();
@@ -3221,7 +3224,7 @@ test("capture source history and host browser controls", async ({ page }) => {
       await expect(dialog).toBeVisible();
       await expect(roots).toBeEnabled();
       await roots.press("Enter");
-      await expect(location).toHaveText("Computer");
+      await expect(location).toHaveText("All browse roots");
       await close.click();
       await expect(dialog).toBeHidden();
       nestedRecord.interactions.push({

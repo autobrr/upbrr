@@ -3,9 +3,10 @@
 
 import { FieldHelp } from "../../components/ui/field-help";
 import { pageStyle } from "../../components/ui/pageStyle";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { Button } from "../../components/ui/button";
+import { SourcePathInput } from "../../features/hostBrowser/SourcePathInput";
 import {
   ProgrammeCandidates,
   groupProgrammes,
@@ -39,7 +40,7 @@ import type {
   TMDBNetwork,
   TrackerUploadItem,
 } from "../../types";
-import type { SourcePathHistoryEntry } from "../../utils/inputHistory";
+import type { SourcePathHistoryEntry, SourcePathMode } from "../../utils/inputHistory";
 import {
   externalIDInfoFromIdentity,
   externalIdentityDraftFromIdentity,
@@ -809,6 +810,7 @@ const emptyInputIntent = (): InputFacet["view"]["intent"] => ({
 type Props = Readonly<{
   facet: InputFacet;
   sourcePathHistory: SourcePathHistoryEntry[];
+  onRememberSourcePath?: (path: string, mode: SourcePathMode) => void;
   handleBrowseFile: () => void;
   handleBrowseFolder: () => void;
   trackerUploadItems: TrackerUploadItem[];
@@ -825,6 +827,7 @@ export default function InputPage(props: Props) {
   const {
     facet,
     sourcePathHistory,
+    onRememberSourcePath,
     handleBrowseFile,
     handleBrowseFolder,
     trackerUploadItems,
@@ -888,40 +891,11 @@ export default function InputPage(props: Props) {
   const handleResetMetadata = () => void facet.resetSource(path, view.intent);
   const refreshDisabled = loading || !path.trim();
 
-  const [sourcePathHistoryOpen, setSourcePathHistoryOpen] = useState(false);
-  const sourcePathHistoryRef = useRef<HTMLDivElement | null>(null);
-  const sourcePathHistoryAvailable = sourcePathHistory.length > 0;
+  const [sourcePathMenuOpen, setSourcePathMenuOpen] = useState(false);
 
-  useEffect(() => {
-    if (!sourcePathHistoryOpen) {
-      return;
-    }
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node) || sourcePathHistoryRef.current?.contains(target)) {
-        return;
-      }
-      setSourcePathHistoryOpen(false);
-    };
-    document.addEventListener("pointerdown", handlePointerDown);
-    return () => document.removeEventListener("pointerdown", handlePointerDown);
-  }, [sourcePathHistoryOpen]);
-
-  useEffect(() => {
-    if (!sourcePathHistoryAvailable) {
-      setSourcePathHistoryOpen(false);
-    }
-  }, [sourcePathHistoryAvailable]);
-
-  const openSourcePathHistory = () => {
-    if (sourcePathHistoryAvailable) {
-      setSourcePathHistoryOpen(true);
-    }
-  };
-
-  const selectSourcePathHistory = (entry: SourcePathHistoryEntry) => {
-    setSourcePathHistoryOpen(false);
-    facet.selectSource(entry.path);
+  const selectSourcePath = (selectedPath: string, mode: SourcePathMode) => {
+    facet.selectSource(selectedPath);
+    onRememberSourcePath?.(selectedPath, mode);
   };
 
   const identityDraft = useMemo(
@@ -1196,7 +1170,7 @@ export default function InputPage(props: Props) {
       ) : null}
 
       <section
-        className={`relative rounded-[var(--radius)] border border-border bg-card p-[14px] text-card-foreground shadow-[var(--shadow)] ${sourcePathHistoryOpen ? "z-40" : "z-[1]"}`}
+        className={`relative rounded-[var(--radius)] border border-border bg-card p-[14px] text-card-foreground shadow-[var(--shadow)] ${sourcePathMenuOpen ? "z-40" : "z-[1]"}`}
       >
         <div className="grid gap-3">
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 max-[1100px]:grid-cols-1">
@@ -1218,56 +1192,15 @@ export default function InputPage(props: Props) {
                 </span>
               </label>
 
-              <div
-                className="grid gap-1.5 text-sm text-muted-foreground"
-                ref={sourcePathHistoryRef}
-              >
-                <label htmlFor="source-path">Source path</label>
-                <div className="relative">
-                  <input
-                    id="source-path"
-                    className={compactInputClass}
-                    value={path}
-                    onChange={(event) => handleSourcePathChange(event.target.value)}
-                    onFocus={openSourcePathHistory}
-                    onClick={openSourcePathHistory}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setSourcePathHistoryOpen(false);
-                      }
-                    }}
-                    placeholder="Select a file or folder"
-                    aria-autocomplete="list"
-                    aria-expanded={sourcePathHistoryOpen}
-                    aria-haspopup="listbox"
-                    aria-controls="source-path-history"
-                  />
-                  {sourcePathHistoryOpen ? (
-                    <div
-                      id="source-path-history"
-                      className="absolute top-[calc(100%+5px)] right-0 left-0 z-30 grid max-h-[220px] gap-1 overflow-auto rounded-lg border border-foreground/10 bg-card p-1.5 shadow-[var(--shadow)]"
-                      role="listbox"
-                      aria-label="Source path history"
-                    >
-                      {sourcePathHistory.map((entry) => (
-                        <button
-                          key={entry.path}
-                          className="w-full cursor-pointer rounded-md border-0 bg-transparent px-2 py-[7px] text-left text-foreground hover:bg-foreground/10 focus:bg-foreground/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-                          type="button"
-                          role="option"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectSourcePathHistory(entry)}
-                        >
-                          <span className="font-mono text-[0.95rem]">{entry.path}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-                <span className="text-xs leading-tight text-muted-foreground">
-                  {discHint || "File, disc folder, or Season Pack folder."}
-                </span>
-              </div>
+              <SourcePathInput
+                value={path}
+                history={sourcePathHistory}
+                discHint={discHint}
+                inputClassName={compactInputClass}
+                onChange={handleSourcePathChange}
+                onSelect={selectSourcePath}
+                onOpenChange={setSourcePathMenuOpen}
+              />
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 max-[1100px]:justify-start">
