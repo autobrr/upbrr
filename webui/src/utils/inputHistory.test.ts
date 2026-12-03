@@ -7,7 +7,9 @@ import {
   addSourcePathHistoryEntry,
   defaultInputHistoryLimit,
   filterBrowseEntries,
+  filterSourcePathHistory,
   inferSourcePathMode,
+  isBrowseRootSearchQuery,
   normalizeSourcePathHistory,
   resolveInputHistoryLimit,
   sameSourcePath,
@@ -82,6 +84,14 @@ describe("normalizeSourcePathHistory", () => {
       { path: "C:/Media/Movie.mkv", mode: "folder" },
       { path: "c:/media/movie.mkv", mode: "folder" },
     ]);
+  });
+
+  it("keeps both Unix paths when only one contains a literal backslash", () => {
+    const history = [
+      { path: "/media/Beacon/Voyage.mkv", mode: "file" },
+      { path: "/media/Beacon\\Voyage.mkv", mode: "file" },
+    ];
+    expect(normalizeSourcePathHistory(history, 5, false)).toEqual(history);
   });
 });
 
@@ -210,5 +220,45 @@ describe("browse name matching", () => {
     expect(
       filterBrowseEntries([{ name: "Other", path: "/Beacon.Voyage/Other" }], "becnvyge"),
     ).toEqual([]);
+  });
+});
+
+describe("isBrowseRootSearchQuery", () => {
+  it.each([
+    ["Beacon Voyage", true],
+    ["becnvyge", true],
+    ["Beacon.Voyage.2026", true],
+    ["", false],
+    ["   ", false],
+    ["... ---", false],
+    ["C:\\media\\Other.mkv", false],
+    ["/mnt/media/Other.mkv", false],
+    ["nested/Beacon", false],
+    ["a".repeat(1024), true],
+    ["a".repeat(1025), false],
+  ])("classifies %j as browse root search: %s", (value, expected) => {
+    expect(isBrowseRootSearchQuery(value, false)).toBe(expected);
+  });
+
+  it("treats a drive-relative name as a path on Windows hosts", () => {
+    expect(isBrowseRootSearchQuery("D:Voyage.mkv", true)).toBe(false);
+    expect(isBrowseRootSearchQuery("D:Voyage.mkv", false)).toBe(true);
+  });
+});
+
+describe("filterSourcePathHistory", () => {
+  it("matches remembered paths using the basename matcher and literal path substrings", () => {
+    const history = [
+      { path: "C:\\media\\Beacon_Voyage.mkv", mode: "file" as const },
+      { path: "/mnt/library/Season 01/", mode: "folder" as const },
+    ];
+    expect(filterSourcePathHistory(history, "voyage beacon", true)).toEqual([history[0]]);
+    expect(filterSourcePathHistory(history, "becnvyge", true)).toEqual([history[0]]);
+    expect(filterSourcePathHistory(history, "library/season", true)).toEqual([history[1]]);
+  });
+
+  it("matches words on both sides of a literal backslash in a Unix filename", () => {
+    const history = [{ path: "/media/Beacon\\Voyage.mkv", mode: "file" as const }];
+    expect(filterSourcePathHistory(history, "voyage beacon", false)).toEqual(history);
   });
 });
