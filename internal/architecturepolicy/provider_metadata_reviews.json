@@ -372,16 +372,16 @@
     "sha256": "90cd0b8f664d84b0c0f009a4d80f3e9781ed7a23a591be84a946d4b2fe6d8d8a"
   },
   "internal/trackers/impl/standalone/asc/upload.go:prepareUpload": {
-    "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers.",
-    "sha256": "567b5ed1d205b7ddf9f7d00ccda82a69846b234f4425769941d1d9706ffbbb92"
+    "reason": "The screenshot presence update is based on local reads and preserves the existing description, poster and questionnaire precedence.",
+    "sha256": "51c37dcdc9f91fcdb86fa88d1e4b620c1634694868357ced62dead7729dd5295"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validatePayloadFields": {
-    "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers.",
-    "sha256": "d5357ccf24154ff8a95bc90f0587ff8527c4007bb1aa036b1b9b2f8c87e92596"
+    "reason": "The ASC quality check keeps the same guard and shares its diagnostic with pre-dupe validation. Provider and manual overview precedence remain unchanged.",
+    "sha256": "6e278a761b42fe65b4e1d43b0554e9d0f4c57164ff213bf6b907f78628953811"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validationPolicy": {
-    "reason": "Questionnaire gating review: genre and overview retain explicit-answer precedence over existing finalized metadata fallbacks. Missing IMDb and poster remain independent strict failures.",
-    "sha256": "b2dfe140c543bd8dced300da9319efacff82afcfc2571dacaa33d861956398ff"
+    "reason": "Quality uses finalized technical facts independently of metadata. Genre and overview retain explicit-answer precedence, and missing IMDb and poster remain independent strict failures.",
+    "sha256": "e2014676ef486e2270f9a14e12a89645439140c9a4308068ed8d1e9c67312784"
   },
   "internal/trackers/impl/standalone/bhd/name.go:applyBHDNameQualifiers": {
     "reason": "Provider alternate titles retain literal movie year qualifiers. TV comparisons use the finalized year, and manual year and alternate title precedence still run through the reviewed helpers.",

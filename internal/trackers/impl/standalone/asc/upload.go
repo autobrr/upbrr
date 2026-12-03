@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	minScreenshots = 2
-	maxScreenshots = 6
-	maxImageBytes  = 5 << 20
+	minScreenshots  = 2
+	maxScreenshots  = 6
+	maxImageBytes   = 5 << 20
+	screenshotField = "screenshot_paths[]"
 )
 
 func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers.PreparedOperation, error) {
@@ -60,7 +61,7 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 	if reason != "" {
 		return blockedUploadPreview(req, preview, reason)
 	}
-	torrentBytes, screenshots, err := readUploadFiles(torrentFile, paths, mediaInfo, req.Meta.DiscType)
+	torrentBytes, screenshots, err := readUploadFiles(torrentFile, preview.Files, mediaInfo, req.Meta.DiscType)
 	if err != nil {
 		return blockedUploadPreview(req, preview, err.Error())
 	}
@@ -126,7 +127,7 @@ func buildUploadPreview(
 	)
 	for _, path := range paths {
 		files = append(files, api.TrackerDryRunFile{
-			Field:   "screenshot_paths[]",
+			Field:   screenshotField,
 			Path:    path,
 			Present: true,
 		})
@@ -144,7 +145,7 @@ func buildUploadPreview(
 	})
 }
 
-func readUploadFiles(torrentFile string, paths []string, mediaInfo, discType string) ([]byte, []commonhttp.FileField, error) {
+func readUploadFiles(torrentFile string, files []api.TrackerDryRunFile, mediaInfo, discType string) ([]byte, []commonhttp.FileField, error) {
 	torrentBytes, err := commonhttp.FileBytes(torrentFile)
 	if err != nil {
 		return nil, nil, errors.New("cannot read prepared torrent")
@@ -161,13 +162,27 @@ func readUploadFiles(torrentFile string, paths []string, mediaInfo, discType str
 		return nil, nil, err
 	}
 
-	images := make([]commonhttp.FileField, 0, len(paths))
-	for i, path := range paths {
-		im, err := readScreenshot(path)
+	images := make([]commonhttp.FileField, 0, maxScreenshots)
+	var screenshotErr error
+	screenshotNumber := 0
+	for i := range files {
+		file := &files[i]
+		if file.Field != screenshotField {
+			continue
+		}
+		screenshotNumber++
+		im, err := readScreenshot(file.Path)
 		if err != nil {
-			return nil, nil, fmt.Errorf("screenshot %d: %w", i+1, err)
+			file.Present = !errors.Is(err, errMissingLocalImage)
+			if screenshotErr == nil {
+				screenshotErr = fmt.Errorf("screenshot %d: %w", screenshotNumber, err)
+			}
+			continue
 		}
 		images = append(images, im)
+	}
+	if screenshotErr != nil {
+		return nil, nil, screenshotErr
 	}
 	return torrentBytes, images, nil
 }

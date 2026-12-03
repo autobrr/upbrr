@@ -26,25 +26,6 @@ const (
 	siteURL  = "https://" + siteHost
 )
 
-type searchPage struct {
-	CurrentPage int         `json:"current_page"`
-	LastPage    int         `json:"last_page"`
-	Rows        []searchRow `json:"data"`
-}
-
-type searchRow struct {
-	ID       int           `json:"id"`
-	Name     string        `json:"name"`
-	Size     int64         `json:"size"`
-	Internal bool          `json:"internal"`
-	Badges   []searchBadge `json:"badges"`
-}
-
-type searchBadge struct {
-	Kind  string `json:"kind"`
-	Label string `json:"label"`
-}
-
 func loadSessionCookies(ctx context.Context, dbPath string) (map[string]string, error) {
 	loaded, err := cookiepkg.LoadTrackerHTTPCookies(ctx, dbPath, sourceFlag, siteHost)
 	if err != nil {
@@ -106,32 +87,6 @@ func testConnection(ctx context.Context, input trackers.ConnectionProbeInput, cl
 		return connectiontest.UnexpectedResponse()
 	}
 	return api.ConnectionTestResult{Code: "success", Message: "ASC returned its authenticated dashboard."}
-}
-
-func readSearchPage(ctx context.Context, client *http.Client, cookies map[string]string, query string, page int) (searchPage, api.ConnectionTestResult) {
-	data, failure := readPageData(ctx, client, cookies, buildASCSearchURL(query, page))
-	if failure.Code != "" {
-		return searchPage{}, failure
-	}
-	var payload struct {
-		Props struct {
-			Torrents searchPage `json:"torrents"`
-		} `json:"props"`
-	}
-	if err := json.Unmarshal([]byte(data), &payload); err != nil {
-		return searchPage{}, connectiontest.UnexpectedResponse()
-	}
-	result := payload.Props.Torrents
-	if result.CurrentPage != page || result.LastPage < page || result.Rows == nil ||
-		(len(result.Rows) == 0 && page < result.LastPage) {
-		return searchPage{}, connectiontest.UnexpectedResponse()
-	}
-	for _, row := range result.Rows {
-		if row.ID <= 0 || strings.TrimSpace(row.Name) == "" || row.Size < 0 {
-			return searchPage{}, connectiontest.UnexpectedResponse()
-		}
-	}
-	return result, api.ConnectionTestResult{}
 }
 
 func readPageData(ctx context.Context, client *http.Client, cookies map[string]string, endpoint string) (string, api.ConnectionTestResult) {

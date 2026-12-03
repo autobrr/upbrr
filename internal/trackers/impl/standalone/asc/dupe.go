@@ -5,18 +5,40 @@ package asc
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/connectiontest"
 	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/internal/trackers/dupe"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
 const maxSearchPages = 5
+
+type searchPage struct {
+	CurrentPage int         `json:"current_page"`
+	LastPage    int         `json:"last_page"`
+	Rows        []searchRow `json:"data"`
+}
+
+type searchRow struct {
+	ID       int           `json:"id"`
+	Name     string        `json:"name"`
+	Size     int64         `json:"size"`
+	Internal bool          `json:"internal"`
+	Badges   []searchBadge `json:"badges"`
+}
+
+type searchBadge struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+}
 
 type dupeSearcher struct {
 	cfg  config.Config
@@ -88,6 +110,32 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 	return dupe.ResolvedWithSearch(entries, nil, evidence)
 }
 
+func readSearchPage(ctx context.Context, client *http.Client, cookies map[string]string, query string, page int) (searchPage, api.ConnectionTestResult) {
+	data, failure := readPageData(ctx, client, cookies, buildASCSearchURL(query, page))
+	if failure.Code != "" {
+		return searchPage{}, failure
+	}
+	var payload struct {
+		Props struct {
+			Torrents searchPage `json:"torrents"`
+		} `json:"props"`
+	}
+	if err := json.Unmarshal([]byte(data), &payload); err != nil {
+		return searchPage{}, connectiontest.UnexpectedResponse()
+	}
+	result := payload.Props.Torrents
+	if result.CurrentPage != page || result.LastPage < page || result.Rows == nil ||
+		(len(result.Rows) == 0 && page < result.LastPage) {
+		return searchPage{}, connectiontest.UnexpectedResponse()
+	}
+	for _, row := range result.Rows {
+		if row.ID <= 0 || strings.TrimSpace(row.Name) == "" || row.Size < 0 {
+			return searchPage{}, connectiontest.UnexpectedResponse()
+		}
+	}
+	return result, api.ConnectionTestResult{}
+}
+
 func buildASCSearchURL(query string, page int) string {
 	values := url.Values{"q": {query}}
 	if page > 1 {
@@ -98,20 +146,22 @@ func buildASCSearchURL(query string, page int) string {
 
 func (row searchRow) entry() api.DupeEntry {
 	id := strconv.Itoa(row.ID)
+	resolution, conflicts := resolutionBadge(row.Badges)
 	return api.DupeEntry{
-		ID:              id,
-		Name:            strings.TrimSpace(row.Name),
-		DisplayNameOnly: true,
-		Link:            siteURL + "/torrents/" + id,
-		SizeBytes:       row.Size,
-		SizeKnown:       row.Size > 0,
-		Internal:        row.Internal,
-		Res:             resolutionBadge(row.Badges),
+		ID:                  id,
+		Name:                strings.TrimSpace(row.Name),
+		DisplayNameOnly:     true,
+		Link:                siteURL + "/torrents/" + id,
+		SizeBytes:           row.Size,
+		SizeKnown:           row.Size > 0,
+		Internal:            row.Internal,
+		Res:                 resolution,
+		ResolutionConflicts: conflicts,
 	}
 }
 
-func resolutionBadge(badges []searchBadge) string {
-	resolution := ""
+func resolutionBadge(badges []searchBadge) (string, []string) {
+	var resolutions []string
 	for _, badge := range badges {
 		if badge.Kind != "resolution" {
 			continue
@@ -124,12 +174,19 @@ func resolutionBadge(badges []searchBadge) string {
 		default:
 			continue
 		}
-		if resolution != "" && resolution != label {
-			return ""
+		if !slices.Contains(resolutions, label) {
+			resolutions = append(resolutions, label)
 		}
-		resolution = label
 	}
-	return resolution
+	switch len(resolutions) {
+	case 0:
+		return "", nil
+	case 1:
+		return resolutions[0], nil
+	default:
+		slices.Sort(resolutions)
+		return "", resolutions
+	}
 }
 
 func resolveASCIMDb(meta api.DuplicateSubject) string {

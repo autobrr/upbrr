@@ -142,15 +142,15 @@ func TestASCDisplayTitleIsNotExactReleaseIdentity(t *testing.T) {
 
 	const title = "Synthetic Series - S02E03"
 	candidate := dupe.NormalizeCandidate(searchRow{
-		ID: 1,
- Name: title,
+		ID:     1,
+		Name:   title,
 		Badges: []searchBadge{{Kind: "resolution", Label: "4K"}},
 	}.entry(), "ASC")
 	target := api.TrackerDuplicateTarget{
-		Names: []string{title},
- Resolution: "1080p",
- Season: 2,
- Episode: 3,
+		Names:      []string{title},
+		Resolution: "1080p",
+		Season:     2,
+		Episode:    3,
 	}
 	evidence := dupe.SearchEvidence{Complete: true, WorkScope: dupe.WorkScopeProviderID}
 	evaluation := dupe.Evaluate(target, []dupe.TrackerCandidate{candidate}, trackers.DupePolicy{}, evidence)
@@ -169,6 +169,52 @@ func TestASCDisplayTitleIsNotExactReleaseIdentity(t *testing.T) {
 	evaluation = dupe.Evaluate(target, []dupe.TrackerCandidate{candidate}, trackers.DupePolicy{}, evidence)
 	if evaluation.Candidates[0].Relation != api.DupeRelationExactDuplicate || !evaluation.Blocks {
 		t.Fatalf("matching primary file: relation=%s, blocks=%t", evaluation.Candidates[0].Relation, evaluation.Blocks)
+	}
+}
+
+func TestASCResolutionBadgesPreserveConflicts(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		badges     []searchBadge
+		resolution string
+		relation   api.DupeRelation
+	}{
+		{name: "no resolution", relation: api.DupeRelationSameSlot},
+		{
+			name:       "equivalent resolution badges",
+			badges:     []searchBadge{{Kind: "resolution", Label: "4K"}, {Kind: "resolution", Label: "2160p"}},
+			resolution: "2160p",
+			relation:   api.DupeRelationCoexists,
+		},
+		{
+			name:     "conflicting resolution badges",
+			badges:   []searchBadge{{Kind: "resolution", Label: "4K"}, {Kind: "resolution", Label: "1080p"}},
+			relation: api.DupeRelationManualReview,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			row := searchRow{
+				ID:     1,
+				Name:   "Synthetic Series - S02E03",
+				Badges: tc.badges,
+			}
+			target := api.TrackerDuplicateTarget{
+				Resolution: "1080p",
+				Season:     2,
+				Episode:    3,
+			}
+			evidence := dupe.SearchEvidence{Complete: true, WorkScope: dupe.WorkScopeProviderID}
+			candidate := dupe.NormalizeCandidate(row.entry(), "ASC")
+			evaluation := dupe.Evaluate(target, []dupe.TrackerCandidate{candidate}, trackers.DupePolicy{}, evidence)
+			if got := evaluation.Candidates[0]; got.Relation != tc.relation || candidate.Resolution != tc.resolution || evaluation.Blocks {
+				t.Fatalf("relation=%s resolution=%q blocks=%t, want relation=%s resolution=%q and no hard block",
+					got.Relation, candidate.Resolution, evaluation.Blocks, tc.relation, tc.resolution)
+			}
+		})
 	}
 }
 

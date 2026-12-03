@@ -12,6 +12,8 @@ type DupeEntry struct {
 	// DisplayNameOnly marks titles that can describe multiple distinct releases.
 	DisplayNameOnly bool `json:",omitempty"`
 	Evidence        DupeReleaseEvidence
+	// ResolutionConflicts records incompatible structured resolutions when no single Res is authoritative.
+	ResolutionConflicts []string `json:",omitempty"`
 	// EnglishSubtitles records positive inspected subtitle-language evidence, never a title inference.
 	EnglishSubtitles      bool
 	EnglishSubtitlesKnown bool

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -34,6 +35,8 @@ func TestSubmitASCUsesMigratedProtocol(t *testing.T) {
 		name, redirect string
 		want           submission.Outcome
 		finalStatus    int
+		finalBody      string
+		wantError      string
 		incomplete     bool
 		failDownload   bool
 		failScreenshot bool
@@ -42,6 +45,11 @@ func TestSubmitASCUsesMigratedProtocol(t *testing.T) {
 		{
 			name:     "registered",
 			redirect: siteURL + "/torrents/42",
+			want:     submission.Accepted,
+		},
+		{
+			name:     "registered with explicit default port",
+			redirect: siteURL + ":443/torrents/42",
 			want:     submission.Accepted,
 		},
 		{
@@ -80,31 +88,66 @@ func TestSubmitASCUsesMigratedProtocol(t *testing.T) {
 			want:     submission.Unknown,
 		},
 		{
+			name:     "non-default port redirect",
+			redirect: siteURL + ":444/torrents/42",
+			want:     submission.Unknown,
+		},
+		{
+			name:     "insecure redirect",
+			redirect: "http://" + siteHost + ":443/torrents/42",
+			want:     submission.Unknown,
+		},
+		{
 			name:     "expired session",
 			redirect: "/login",
 			want:     submission.Rejected,
 		},
 		{
-name: "authentication rejected",
- finalStatus: http.StatusUnauthorized,
- want: submission.Rejected,
-},
+			name:        "authentication rejected",
+			finalStatus: http.StatusUnauthorized,
+			want:        submission.Rejected,
+		},
 		{
-name: "CSRF rejected",
- finalStatus: 419,
- want: submission.Rejected,
-},
+			name:        "CSRF rejected",
+			finalStatus: 419,
+			want:        submission.Rejected,
+		},
 		{
-name: "incomplete response",
- finalStatus: 419,
- incomplete: true,
- want: submission.Unknown,
-},
+			name:        "incomplete response",
+			finalStatus: 419,
+			incomplete:  true,
+			want:        submission.Unknown,
+		},
 		{
-name: "ambiguous server error",
- finalStatus: http.StatusBadGateway,
- want: submission.Unknown,
-},
+			name:        "ambiguous server error",
+			finalStatus: http.StatusBadGateway,
+			want:        submission.Unknown,
+		},
+		{
+			name:        "recognized validation fields",
+			finalStatus: http.StatusUnprocessableEntity,
+			finalBody:   `{"message":"remote-secret","errors":{"torrent":["remote-secret"],"screenshot_paths.0":["remote-secret"],"screenshot_paths.1":["remote-secret"],"remote-secret":["remote-secret"]}}`,
+			want:        submission.Rejected,
+			wantError:   "trackers: ASC rejected the upload (status 422): check screenshot_paths, torrent",
+		},
+		{
+			name:        "unrecognized validation field",
+			finalStatus: http.StatusUnprocessableEntity,
+			finalBody:   `{"errors":{"remote-secret":["remote-secret"]}}`,
+			want:        submission.Unknown,
+		},
+		{
+			name:        "unrecognized validation response",
+			finalStatus: http.StatusUnprocessableEntity,
+			want:        submission.Unknown,
+		},
+		{
+			name:        "incomplete validation response",
+			finalStatus: http.StatusUnprocessableEntity,
+			finalBody:   `{"errors":{"screenshot_paths":["remote-secret"]}}`,
+			incomplete:  true,
+			want:        submission.Unknown,
+		},
 		{
 			name:           "screenshot error",
 			want:           submission.NotSent,
@@ -155,7 +198,11 @@ name: "ambiguous server error",
 						}
 						if tc.finalStatus != 0 {
 							w.WriteHeader(tc.finalStatus)
-							_, _ = fmt.Fprint(w, `{"message":"Synthetic middleware response"}`)
+							body := tc.finalBody
+							if body == "" {
+								body = `{"message":"Synthetic middleware response"}`
+							}
+							_, _ = fmt.Fprint(w, body)
 							if tc.incomplete {
 								resp := w.Result()
 								resp.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
@@ -187,6 +234,12 @@ name: "ambiguous server error",
 			if outcome := submission.OutcomeOf(err); outcome != tc.want {
 				t.Fatalf("outcome = %v, want %v: %v", outcome, tc.want, err)
 			}
+			if err != nil && strings.Contains(err.Error(), "remote-secret") {
+				t.Fatal("upload error disclosed the remote response")
+			}
+			if tc.wantError != "" && (err == nil || err.Error() != tc.wantError) {
+				t.Fatalf("error = %v, want %q", err, tc.wantError)
+			}
 			wantCalls := []string{"GET " + ascUploadFormPath, "POST " + ascScreenshotPath}
 			if !tc.failScreenshot {
 				wantCalls = append(wantCalls, "POST "+ascUploadPath)
@@ -217,12 +270,12 @@ name: "ambiguous server error",
 func ascProtocolTorrent(t *testing.T, root, source string, files ...metainfo.FileInfo) []byte {
 	t.Helper()
 	info := metainfo.Info{
-Name: root,
- Source: source,
- PieceLength: 4,
- Pieces: make([]byte, metainfo.HashSize),
- Files: files,
-}
+		Name:        root,
+		Source:      source,
+		PieceLength: 4,
+		Pieces:      make([]byte, metainfo.HashSize),
+		Files:       files,
+	}
 	if len(files) == 0 {
 		info.Length = 2
 	}

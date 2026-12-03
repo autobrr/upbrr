@@ -186,6 +186,33 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 	if err != nil || blocked.Status != "blocked" || !strings.Contains(blocked.Message, "at least 2 local screenshots") {
 		t.Fatalf("missing screenshot status=%s message=%s err=%v", blocked.Status, blocked.Message, err)
 	}
+	req.Assets = &trackers.DescriptionAssets{Screenshots: images}
+	if err := os.Remove(images[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err = prepareDryRun(t.Context(), req)
+	if err != nil || blocked.Status != "blocked" || !strings.Contains(blocked.Message, "cannot open local image") ||
+		len(blocked.Files) != 4 || blocked.Files[2].Present || !blocked.Files[3].Present {
+		t.Fatalf("missing screenshot preview: %+v, err=%v", blocked.Files, err)
+	}
+	write(images[0].Path, "not an image")
+	blocked, err = prepareDryRun(t.Context(), req)
+	if err != nil || blocked.Status != "blocked" || !strings.Contains(blocked.Message, "use JPEG, PNG or WebP") ||
+		len(blocked.Files) != 4 || !blocked.Files[2].Present || !blocked.Files[3].Present {
+		t.Fatalf("invalid screenshot preview: %+v, err=%v", blocked.Files, err)
+	}
+
+	subject := api.NewTrackerValidationSubject(req.Meta, "ASC")
+	subject.Type, subject.Source = "ENCODE", "HDDVD"
+	failures, err := validationPolicy().Check(t.Context(), subject, api.NopLogger{})
+	if err != nil || len(failures) != 1 || failures[0].Rule != "required_quality" || failures[0].Disposition != api.RuleDispositionStrict {
+		t.Fatalf("unsupported encode pre-dupe result: %+v, err=%v", failures, err)
+	}
+	subject.Source = "DVD"
+	failures, err = validationPolicy().Check(t.Context(), subject, api.NopLogger{})
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("supported encode pre-dupe result: %+v, err=%v", failures, err)
+	}
 }
 
 func TestDefinitionBuildUploadDryRunBlockedWithoutCookies(t *testing.T) {
@@ -202,6 +229,7 @@ func TestDefinitionBuildUploadDryRunBlockedWithoutCookies(t *testing.T) {
 		Meta: api.UploadSubject{
 			SourcePath:  filepath.Join(tmp, "series.mkv"),
 			TorrentPath: torrentPath,
+			Type:        "WEBDL",
 			Release: api.ReleaseInfo{
 				Title:      "Series",
 				Year:       2024,
@@ -282,6 +310,7 @@ func TestDefinitionBuildUploadDryRunRejectsMissingQuestionnaireMetadata(t *testi
 		Meta: api.UploadSubject{
 			SourcePath:  filepath.Join(tmp, "movie.mkv"),
 			TorrentPath: torrentPath,
+			Type:        "WEBDL",
 			Release: api.ReleaseInfo{
 				Title:      "Movie",
 				Year:       2024,

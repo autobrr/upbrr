@@ -26,6 +26,9 @@ type TrackerCandidate struct {
 	Evidence          api.DupeReleaseEvidence
 	SourceFingerprint api.WorkflowFingerprint
 
+	// ResolutionConflicts preserves conflicting structured values without choosing a resolution.
+	ResolutionConflicts []string `json:",omitempty"`
+
 	// TrackerSlot preserves the adapter's opaque native evidence, including unknown components.
 	TrackerSlot      string
 	ID               string
@@ -102,6 +105,8 @@ func NormalizeCandidate(entry api.DupeEntry, _ string) TrackerCandidate {
 		HDR:               cloneHDRFacts(entry.HDR),
 		DetailsLink:       strings.TrimSpace(entry.Link),
 		privateDownload:   strings.TrimSpace(entry.Download),
+
+		ResolutionConflicts: slices.Clone(entry.ResolutionConflicts),
 	}
 	if candidate.FileCount == 0 {
 		candidate.FileCount = len(candidate.Files)

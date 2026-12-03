@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	cookiepkg "github.com/autobrr/upbrr/internal/cookies"
@@ -56,7 +57,7 @@ func submitASC(
 	}
 	finalFields := make(map[string][]string, len(fields)+1)
 	maps.Copy(finalFields, fields)
-	finalFields["screenshot_paths[]"] = paths
+	finalFields[screenshotField] = paths
 	result, err := postASCForm(ctx, session, ascUploadPath, finalFields, files)
 	location := ascSubmitRedirect(result)
 	if match := ascRegisteredPath.FindStringSubmatch(location); match != nil {
@@ -66,8 +67,8 @@ func submitASC(
 		}
 		return finishASCSubmission(ctx, session, match[1], artifactPath, submitted), nil
 	}
-	if strings.TrimSuffix(location, "/") == "/login" || ascResponseRejected(result) {
-		return api.UploadSummary{}, submission.NewError(submission.Rejected, fmt.Errorf("trackers: ASC rejected the upload (status %d)", result.StatusCode))
+	if rejection := ascRejection(result, location, finalFields, files); rejection != nil {
+		return api.UploadSummary{}, rejection
 	}
 	if err != nil {
 		return api.UploadSummary{}, err
@@ -187,27 +188,61 @@ func ascSubmitRedirect(result commonhttp.UploadExecution) string {
 		Path:   ascUploadPath,
 	}
 	target := base.ResolveReference(reference)
-	if target.Scheme != base.Scheme || !strings.EqualFold(target.Host, base.Host) || target.User != nil || target.Opaque != "" {
+	if target.Scheme != base.Scheme || !strings.EqualFold(target.Hostname(), base.Hostname()) ||
+		(target.Port() != "" && target.Port() != "443") || target.User != nil || target.Opaque != "" {
 		return ""
 	}
 	return target.EscapedPath()
 }
 
-func ascResponseRejected(result commonhttp.UploadExecution) bool {
-	if !result.BodyComplete {
-		return false
-	}
-	switch result.StatusCode {
-	case http.StatusUnauthorized, ascStatusPageExpired:
-		return true
-	case http.StatusUnprocessableEntity:
-		var validation struct {
-			Errors map[string][]string `json:"errors"`
+func ascRejection(result commonhttp.UploadExecution, location string, fields map[string][]string, files []commonhttp.FileField) error {
+	switch {
+	case strings.TrimSuffix(location, "/") == "/login":
+	case !result.BodyComplete:
+		return nil
+	case result.StatusCode == http.StatusUnauthorized, result.StatusCode == ascStatusPageExpired:
+	case result.StatusCode == http.StatusUnprocessableEntity:
+		invalid := ascInvalidFields(result.ProtocolBody, fields, files)
+		if len(invalid) == 0 {
+			return nil
 		}
-		return json.Unmarshal(result.ProtocolBody, &validation) == nil && len(validation.Errors) > 0
+		return submission.NewError(submission.Rejected,
+			fmt.Errorf("trackers: ASC rejected the upload (status %d): check %s", result.StatusCode, strings.Join(invalid, ", ")))
 	default:
-		return false
+		return nil
 	}
+	return submission.NewError(submission.Rejected, fmt.Errorf("trackers: ASC rejected the upload (status %d)", result.StatusCode))
+}
+
+func ascInvalidFields(body []byte, fields map[string][]string, files []commonhttp.FileField) []string {
+	var validation struct {
+		Errors map[string][]string `json:"errors"`
+	}
+	if json.Unmarshal(body, &validation) != nil {
+		return nil
+	}
+
+	// Report only fields from the multipart request, never error text or unexpected keys from ASC.
+	invalid := make(map[string]struct{})
+	for key, messages := range validation.Errors {
+		if len(messages) == 0 {
+			continue
+		}
+		field, index, indexed := strings.Cut(key, ".")
+		if indexed {
+			_, repeated := fields[field+"[]"]
+			if _, err := strconv.ParseUint(index, 10, 64); repeated && err == nil {
+				invalid[field] = struct{}{}
+			}
+			continue
+		}
+		_, scalar := fields[field]
+		_, repeated := fields[field+"[]"]
+		if scalar || repeated || slices.ContainsFunc(files, func(file commonhttp.FileField) bool { return file.FieldName == field }) {
+			invalid[strings.TrimSuffix(field, "[]")] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(invalid))
 }
 
 func finishASCSubmission(ctx context.Context, client *http.Client, id, artifactPath string, submitted []byte) api.UploadSummary {

@@ -18,16 +18,18 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+const unsupportedQualityReason = "release type or source has no ASC quality"
+
 func validationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.ValidationPolicyBinding{
-		ID: "standalone-asc-constructibility-v2",
+		ID: "standalone-asc-constructibility-v3",
 		Check: func(ctx context.Context, subject api.TrackerValidationSubject, _ api.Logger) ([]api.RuleFailure, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("context canceled: %w", err)
 			}
 			meta := standalone.UploadSubjectForValidation(subject)
 			answers := standalone.QuestionnaireAnswers(meta, "ASC")
-			failures := make([]api.RuleFailure, 0, 4)
+			failures := make([]api.RuleFailure, 0, 5)
 			if !meta.Anime && strings.TrimSpace(resolveIMDbIDText(meta)) == "" {
 				failures = append(failures, trackers.NewRuleFailure(
 					"required_provider_id",
@@ -43,6 +45,9 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 			}
 			if strings.TrimSpace(resolveOverview(meta, answers)) == "" {
 				failures = append(failures, trackers.NewQuestionnaireRuleFailure("required_overview", "missing overview"))
+			}
+			if resolveQualityID(meta) == "" {
+				failures = append(failures, trackers.NewRuleFailure("required_quality", unsupportedQualityReason, api.RuleDispositionStrict))
 			}
 			return failures, nil
 		},
@@ -62,7 +67,7 @@ func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, screen
 	case strings.TrimSpace(fields["year"]) == "":
 		return "missing year"
 	case payload.qualityID == "":
-		return "release type or source has no ASC quality"
+		return unsupportedQualityReason
 	case payload.containerID == "":
 		return "missing container"
 	case strings.TrimSpace(resolveOverview(meta, standalone.QuestionnaireAnswers(meta, "ASC"))) == "":
