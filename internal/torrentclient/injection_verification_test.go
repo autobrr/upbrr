@@ -4,6 +4,7 @@
 package torrentclient
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,7 +15,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	qbittorrent "github.com/autobrr/go-qbittorrent"
 	"github.com/autobrr/go-torrent/metainfo"
@@ -186,11 +186,14 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				}
 			}
 			switch {
-			case outcome == "unconfirmed add" || outcome == "refresh login failed":
-				// A failed add, including a rejected re-login, keeps the
-				// readback verdict rather than claiming the client never added it.
+			case outcome == "unconfirmed add":
 				if !errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
-					t.Fatalf("%s injection = %v", outcome, err)
+					t.Fatalf("unconfirmed injection = %v", err)
+				}
+			case outcome == "refresh login failed":
+				// A rejected re-login stops before the add, so the outcome is known.
+				if !errors.Is(err, errQbitLoginRejected) || errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
+					t.Fatalf("refresh login failure = %v", err)
 				}
 			case err != nil:
 				t.Fatal(err)
@@ -212,12 +215,13 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				}
 			}
 			// A live session is reused; only a session that expired during
-			// staging logs in again, through go-qbittorrent's 403 handling.
+			// staging logs in again, through go-qbittorrent's 403 handling, and
+			// a rejected re-login is not repeated toward the ban threshold.
 			wantLogins := int32(1)
-			if outcome == "expired session" {
+			if outcome == "expired session" || outcome == "refresh login failed" {
 				wantLogins = 2
 			}
-			if outcome != "refresh login failed" && logins.Load() != wantLogins {
+			if logins.Load() != wantLogins {
 				t.Fatalf("qbit logins = %d, want %d", logins.Load(), wantLogins)
 			}
 			if outcome == "fresh add" || outcome == "expired session" {
@@ -238,61 +242,83 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 	}
 }
 
-// A session that expired during link staging can need a re-login that outlasts
-// the version probe deadline; the probe must let it finish so the add keeps
-// seedMode.
-func TestQbitWebAPIVersionLetsSlowReloginFinish(t *testing.T) {
+// After link staging, the version probe meets an expired session first. A
+// re-login that the probe deadline cuts short must still finish so the add
+// keeps seedMode, and a rejected re-login, in either login dialect, must stop
+// the probe without more failed logins toward the client's ban threshold.
+func TestQbitWebAPIVersionAfterSessionExpiry(t *testing.T) {
 	t.Parallel()
-	var serverLogins atomic.Int32
-	var liveSID atomic.Value
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, cookieErr := r.Cookie("SID")
-		current, _ := liveSID.Load().(string)
-		live := cookieErr == nil && current != "" && cookie.Value == current
-		switch {
-		case r.URL.Path == "/api/v2/auth/login":
-			login := serverLogins.Add(1)
-			if login == 2 {
-				// Hold the first re-login until the probe deadline cancels it.
-				select {
-				case <-r.Context().Done():
-				case <-t.Context().Done():
+	for _, relogin := range []string{"cut short", "rejected", "legacy rejected"} {
+		t.Run(relogin, func(t *testing.T) {
+			t.Parallel()
+			probeCtx, cancelProbe := context.WithCancel(t.Context())
+			defer cancelProbe()
+			var serverLogins atomic.Int32
+			var liveSID atomic.Value
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cookie, cookieErr := r.Cookie("SID")
+				current, _ := liveSID.Load().(string)
+				live := cookieErr == nil && current != "" && cookie.Value == current
+				switch {
+				case r.URL.Path == "/api/v2/auth/login":
+					login := serverLogins.Add(1)
+					switch {
+					case login == 2 && relogin == "cut short":
+						// End the probe while this re-login is in flight, as its deadline would.
+						cancelProbe()
+						select {
+						case <-r.Context().Done():
+						case <-t.Context().Done():
+						}
+						return
+					case login == 2 && relogin == "rejected":
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					case login == 2 && relogin == "legacy rejected":
+						_, _ = w.Write([]byte("Fails."))
+						return
+					}
+					value := "fixture-session-" + strconv.Itoa(int(login))
+					liveSID.Store(value)
+					http.SetCookie(w, &http.Cookie{
+						Name:  "SID",
+						Value: value,
+						Path:  "/",
+					})
+					w.WriteHeader(http.StatusNoContent)
+				case !live:
+					w.WriteHeader(http.StatusForbidden)
+				case r.URL.Path == "/api/v2/app/webapiVersion":
+					_, _ = w.Write([]byte("2.16.0"))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			qbit := qbittorrent.NewClient(qbitInjectClientConfig(server.URL, "fixture", "fixture-password", config.TorrentClientConfig{Type: "qbit"}))
+			qbitHTTP := qbit.GetHTTPClient()
+			baseTransport := qbitHTTP.Transport
+			if baseTransport == nil {
+				baseTransport = http.DefaultTransport
+			}
+			var clientLogins qbitLoginTracker
+			qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &clientLogins}
+			if err := qbit.LoginCtx(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			liveSID.Store("")
+
+			version, err := qbitWebAPIVersion(t.Context(), probeCtx, qbit, &clientLogins)
+			if relogin == "cut short" {
+				if err != nil || version != "2.16.0" || serverLogins.Load() != 3 {
+					t.Fatalf("probe after cut-short re-login: version=%q logins=%d err=%v", version, serverLogins.Load(), err)
 				}
 				return
 			}
-			value := "fixture-session-" + strconv.Itoa(int(login))
-			liveSID.Store(value)
-			http.SetCookie(w, &http.Cookie{
-				Name:  "SID",
-				Value: value,
-				Path:  "/",
-			})
-			w.WriteHeader(http.StatusNoContent)
-		case !live:
-			w.WriteHeader(http.StatusForbidden)
-		case r.URL.Path == "/api/v2/app/webapiVersion":
-			_, _ = w.Write([]byte("2.16.0"))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	qbit := qbittorrent.NewClient(qbitInjectClientConfig(server.URL, "fixture", "fixture-password", config.TorrentClientConfig{Type: "qbit"}))
-	qbitHTTP := qbit.GetHTTPClient()
-	baseTransport := qbitHTTP.Transport
-	if baseTransport == nil {
-		baseTransport = http.DefaultTransport
-	}
-	var clientLogins atomic.Int32
-	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &clientLogins}
-	if err := qbit.LoginCtx(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	liveSID.Store("")
-
-	version, err := qbitWebAPIVersion(t.Context(), qbit, &clientLogins, 50*time.Millisecond)
-	if err != nil || version != "2.16.0" || serverLogins.Load() != 3 {
-		t.Fatalf("probe after slow re-login: version=%q logins=%d err=%v", version, serverLogins.Load(), err)
+			if !errors.Is(err, errQbitLoginRejected) || serverLogins.Load() != 2 {
+				t.Fatalf("probe after rejected re-login: logins=%d err=%v", serverLogins.Load(), err)
+			}
+		})
 	}
 }

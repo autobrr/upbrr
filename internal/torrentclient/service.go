@@ -56,12 +56,22 @@ const (
 	qbitLoginResponseMaxBytes    = 4 << 10
 )
 
+// errQbitLoginRejected marks a qBittorrent login that the client refused.
+var errQbitLoginRejected = errors.New("qbit login rejected")
+
+// qbitLoginTracker counts the login attempts and definitive login rejections
+// seen by qbitLoginValidatingTransport, so callers can tell a re-login.
+type qbitLoginTracker struct {
+	attempts atomic.Int32
+	rejected atomic.Int32
+}
+
 // qbitLoginValidatingTransport verifies direct qBittorrent login responses
 // before net/http can persist response cookies in the client's jar. When
-// logins is set, it counts login attempts so callers can tell a re-login.
+// logins is set, it records login attempts and rejections there.
 type qbitLoginValidatingTransport struct {
 	base   http.RoundTripper
-	logins *atomic.Int32
+	logins *qbitLoginTracker
 }
 
 // RoundTrip requires the exact qBittorrent success body for HTTP 200 login
@@ -69,13 +79,21 @@ type qbitLoginValidatingTransport struct {
 func (t qbitLoginValidatingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	login := strings.HasSuffix(req.URL.Path, "/api/v2/auth/login")
 	if login && t.logins != nil {
-		t.logins.Add(1)
+		t.logins.attempts.Add(1)
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
 		return nil, fmt.Errorf("qbit HTTP request: %w", err)
 	}
-	if !login || resp.StatusCode != http.StatusOK {
+	if !login {
+		return resp, nil
+	}
+	// qBittorrent 5.2+ refuses credentials with 401; any version answers a
+	// banned address with 403. Older versions refuse with 200 "Fails.".
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		t.rejectLogin()
+	}
+	if resp.StatusCode != http.StatusOK {
 		return resp, nil
 	}
 
@@ -91,10 +109,17 @@ func (t qbitLoginValidatingTransport) RoundTrip(req *http.Request) (*http.Respon
 		return nil, errors.New("qbit login response exceeds limit")
 	}
 	if string(body) != "Ok." {
+		t.rejectLogin()
 		return nil, errors.New("qbit login response was not successful")
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp, nil
+}
+
+func (t qbitLoginValidatingTransport) rejectLogin() {
+	if t.logins != nil {
+		t.logins.rejected.Add(1)
+	}
 }
 
 // NewService returns a torrent-client service without tracker-specific search policies.
@@ -491,7 +516,7 @@ func (s *Service) injectQbit(
 	}
 	// The transport sees the response before http.Client stores Set-Cookie
 	// values, so a transient body cannot create an authenticated session.
-	var qbitLogins atomic.Int32
+	var qbitLogins qbitLoginTracker
 	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &qbitLogins}
 
 	var staging linkStagingResult
@@ -577,7 +602,17 @@ func (s *Service) injectQbit(
 	addOptions := options.Prepare()
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
 	if options.SkipHashCheck {
-		version, versionErr := qbitWebAPIVersion(qbitCtx, qbit, &qbitLogins, qbitVersionProbeTimeout)
+		probeCtx, stopProbe := context.WithTimeout(qbitCtx, qbitVersionProbeTimeout)
+		version, versionErr := qbitWebAPIVersion(qbitCtx, probeCtx, qbit, &qbitLogins)
+		stopProbe()
+		if errors.Is(versionErr, errQbitLoginRejected) {
+			// No add was sent. Stop here rather than spend more failed logins
+			// on the add and readback toward the client's ban threshold.
+			if verification == nil {
+				s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
+			}
+			return fmt.Errorf("clients: %s qbit login: %w", name, versionErr)
+		}
 		if versionErr == nil && semver.Compare("v"+strings.TrimSpace(version), "v2.16.0") >= 0 {
 			delete(addOptions, "skip_checking")
 			addOptions["seedMode"] = "true"
@@ -650,23 +685,25 @@ func (s *Service) injectQbit(
 	return internalerrors.ErrInvalidInput
 }
 
-// qbitWebAPIVersion probes the WebAPI version within probeTimeout. After link
+// qbitWebAPIVersion probes the WebAPI version under probeCtx. After link
 // staging, the first request on an expired session gets HTTP 403:
 // go-qbittorrent logs in again but, with one HTTP attempt, does not resend the
 // request, and the probe deadline can cut a slow login short. While a failed
-// probe triggered a login, probe again under the caller's deadline, so the
-// login finishes before the single add. The add itself is never retried.
-func qbitWebAPIVersion(ctx context.Context, qbit *qbittorrent.Client, logins *atomic.Int32, probeTimeout time.Duration) (string, error) {
-	probeCtx, stopProbe := context.WithTimeout(ctx, probeTimeout)
-	defer stopProbe()
-	before := logins.Load()
+// probe triggered a login, probe again under ctx, so the login finishes before
+// the single add. A rejected login stops the probe with errQbitLoginRejected.
+// The add itself is never retried.
+func qbitWebAPIVersion(ctx, probeCtx context.Context, qbit *qbittorrent.Client, logins *qbitLoginTracker) (string, error) {
+	attempts, rejected := logins.attempts.Load(), logins.rejected.Load()
 	version, err := qbit.GetWebAPIVersionCtx(probeCtx)
 	for range qbitVersionProbeLoginRetries {
-		if err == nil || logins.Load() == before || ctx.Err() != nil {
+		if err == nil || logins.attempts.Load() == attempts || logins.rejected.Load() != rejected || ctx.Err() != nil {
 			break
 		}
-		before = logins.Load()
+		attempts = logins.attempts.Load()
 		version, err = qbit.GetWebAPIVersionCtx(ctx)
+	}
+	if err != nil && logins.rejected.Load() != rejected {
+		return "", fmt.Errorf("%w: %w", errQbitLoginRejected, err)
 	}
 	if err != nil {
 		return "", fmt.Errorf("qbit webapi version probe: %w", err)
