@@ -111,19 +111,6 @@ func startASCSubmitSession(ctx context.Context, client *http.Client, cookies map
 	return session, nil
 }
 
-func ascXSRFToken(client *http.Client, target *url.URL) string {
-	for _, cookie := range client.Jar.Cookies(target) {
-		if cookie.Name == "XSRF-TOKEN" {
-			value, err := url.QueryUnescape(cookie.Value)
-			if err == nil {
-				return strings.TrimSpace(value)
-			}
-			break
-		}
-	}
-	return ""
-}
-
 func postASCScreenshot(ctx context.Context, client *http.Client, screenshot commonhttp.FileField) (string, error) {
 	result, err := postASCForm(ctx, client, ascScreenshotPath, nil, []commonhttp.FileField{screenshot})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -36,6 +37,19 @@ func loadSessionCookies(ctx context.Context, dbPath string) (map[string]string, 
 		cookies[cookie.Name] = cookie.Value
 	}
 	return cookies, nil
+}
+
+func ascXSRFToken(client *http.Client, target *url.URL) string {
+	for _, cookie := range client.Jar.Cookies(target) {
+		if cookie.Name == "XSRF-TOKEN" {
+			value, err := url.QueryUnescape(cookie.Value)
+			if err == nil {
+				return strings.TrimSpace(value)
+			}
+			break
+		}
+	}
+	return ""
 }
 
 func resolveAuthSession(ctx context.Context, _ config.TrackerConfig, dbPath string, _ api.TrackerAuthLoginRequest) error {
