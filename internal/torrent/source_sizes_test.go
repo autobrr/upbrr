@@ -4,6 +4,8 @@
 package torrent
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -51,6 +53,18 @@ func TestCompareSourceFileSizes(t *testing.T) {
 			}},
 		},
 		{
+			name:  "renamed copy of one selected file",
+			scope: api.SubmissionContentScopeSingleFile,
+			local: []SubmissionContentFile{{TorrentPath: "Video.mkv", Size: 8}},
+			files: []metainfo.FileInfo{{Path: []string{"Renamed.Video.mkv"}, Length: 9}},
+			want:  api.TorrentSourceSizeMismatched,
+			diffs: []api.TorrentSourceSizeDifference{{
+				Path:         "Video.mkv",
+				LocalBytes:   8,
+				TorrentBytes: 9,
+			}},
+		},
+		{
 			name:  "disc requires the correct relative path",
 			scope: api.SubmissionContentScopeFullDisc,
 			local: []SubmissionContentFile{{TorrentPath: "BDMV/STREAM/00001.m2ts", Size: 8}},
@@ -71,5 +85,53 @@ func TestCompareSourceFileSizes(t *testing.T) {
 				t.Fatalf("comparison = %s, %+v; want %s, %+v", status, diffs, tc.want, tc.diffs)
 			}
 		})
+	}
+}
+
+func TestSameSourceFilesRequiresTheSameFileOnDisk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "Video.mkv")
+	if err := os.WriteFile(source, []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkedRoot := filepath.Join(dir, "linked")
+	copyRoot := filepath.Join(dir, "copy")
+	for _, root := range []string{linkedRoot, copyRoot} {
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(source, filepath.Join(linkedRoot, "Renamed.Video.mkv")); err != nil {
+		t.Skipf("hardlinks unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(copyRoot, "Renamed.Video.mkv"), []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inventory := SubmissionContentInventory{
+		Scope: api.SubmissionContentScopeSingleFile,
+		Files: []SubmissionContentFile{{
+			LocalPath:   source,
+			TorrentPath: "Video.mkv",
+			Size:        5,
+		}},
+	}
+	folder := metainfo.Info{
+		Name:        "Release",
+		PieceLength: 1 << 14,
+		Pieces:      make([]byte, metainfo.HashSize),
+		Files:       []metainfo.FileInfo{{Path: []string{"Renamed.Video.mkv"}, Length: 5}},
+	}
+	single := metainfo.Info{
+		Name:        "Renamed.Video.mkv",
+		PieceLength: 1 << 14,
+		Pieces:      make([]byte, metainfo.HashSize),
+		Length:      5,
+	}
+	if !SameSourceFiles(inventory, folder, linkedRoot) || !SameSourceFiles(inventory, single, filepath.Join(linkedRoot, "Renamed.Video.mkv")) {
+		t.Fatal("hardlinked torrent data was not recognized as the selected file")
+	}
+	if SameSourceFiles(inventory, folder, copyRoot) || SameSourceFiles(inventory, folder, filepath.Join(dir, "missing")) {
+		t.Fatal("a same-sized copy or missing data was reported as the selected file")
 	}
 }

@@ -1574,3 +1574,42 @@ func TestCLISharedModifiedReleaseConfirmationSubmitsOneDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestPrintCLIClientTorrentsShowsPieceSizeAndSameFiles(t *testing.T) {
+	var output bytes.Buffer
+	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{Groups: []api.ClientTorrentGroup{
+		{
+			Status:   api.TorrentSourceSizeMatched,
+			Reusable: true,
+			Torrents: []api.ClientTorrentLocation{{
+				Client:      "qui",
+				Name:        "Example.Release.2026.mkv",
+				InfoHash:    "aaaa",
+				PieceLength: 1 << 24,
+				SameFiles:   true,
+				Reusable:    true,
+				Selected:    true,
+			}},
+		},
+		{
+			Status: api.TorrentSourceSizeMatched,
+			Torrents: []api.ClientTorrentLocation{{
+				Client:      "qui",
+				Name:        "Example.Release.2026.DD5.1-GRP.mkv",
+				InfoHash:    "bbbb",
+				PieceLength: 1 << 19,
+			}},
+		},
+	}})
+	want := strings.Join([]string{
+		"Client torrents",
+		"  Matching the selected files (reusable):",
+		"    * Example.Release.2026.mkv on qui (aaaa; piece 16 MiB; same file on disk)",
+		"  Matching the selected files (not reusable):",
+		"    - Example.Release.2026.DD5.1-GRP.mkv on qui (bbbb; piece 0.5 MiB)",
+		"",
+	}, "\n")
+	if output.String() != want {
+		t.Fatalf("output =\n%s\nwant:\n%s", output.String(), want)
+	}
+}

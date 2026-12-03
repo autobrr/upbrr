@@ -800,6 +800,53 @@ func qbitSavePathForSource[S ~[]string](meta api.ClientSubject, localPaths S, re
 	return qbitSavePath(filepath.Dir(mappedSource)), true, nil
 }
 
+// hostContentPath maps a client-reported content path to this host through the
+// most specific configured remote_path, or keeps it when it is already a local
+// absolute path. Other paths are not reachable here and report false.
+func hostContentPath[S ~[]string](value string, localPaths S, remotePaths S) (string, bool) {
+	remote := normalizeClientContentPath(value)
+	if remote == "" {
+		return "", false
+	}
+	bestSpecificity := -1
+	bestMapped := ""
+	for _, pair := range pathMappingPairs(localPaths, remotePaths) {
+		root := strings.TrimSuffix(normalizeClientContentPath(pair.remote), "/")
+		if root == "" || len(root) <= bestSpecificity {
+			continue
+		}
+		rel, ok := clientPathBelow(root, remote)
+		if !ok {
+			continue
+		}
+		bestSpecificity = len(root)
+		bestMapped = filepath.Join(pair.local, filepath.FromSlash(rel))
+	}
+	if bestSpecificity >= 0 {
+		return bestMapped, true
+	}
+	local := filepath.FromSlash(remote)
+	return local, filepath.IsAbs(local)
+}
+
+// clientPathBelow returns target's slash-relative path under root. Both are
+// cleaned client paths, so the result never contains "..". Windows-style client
+// paths compare without case.
+func clientPathBelow(root string, target string) (string, bool) {
+	if clientContentPathsEqual(root, target) {
+		return ".", true
+	}
+	if len(target) <= len(root)+1 || target[len(root)] != '/' {
+		return "", false
+	}
+	head := target[:len(root)]
+	windows := windowsClientPath(root) || windowsClientPath(target)
+	if head != root && (!windows || !strings.EqualFold(head, root)) {
+		return "", false
+	}
+	return target[len(root)+1:], true
+}
+
 // pathMappingPair is one trimmed local_path/remote_path mapping that kept its
 // original positional relationship from the client configuration.
 type pathMappingPair struct {

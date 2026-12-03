@@ -24,6 +24,7 @@ import (
 	"github.com/autobrr/upbrr/internal/config"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
 	"github.com/autobrr/upbrr/internal/logging"
+	pathutil "github.com/autobrr/upbrr/internal/pathing"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -672,6 +673,39 @@ func TestMappedRemotePathIsCaseInsensitiveOnWindows(t *testing.T) {
 	want := filepath.Join("/remote/cross-seed", "EXAMPLE", "Example.Release.2026.mkv")
 	if got != want {
 		t.Fatalf("expected mapped path %q, got %q", want, got)
+	}
+}
+
+func TestHostContentPathMapsClientPathsToThisHost(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	general, crossSeed := filepath.Join(root, "general"), filepath.Join(root, "cross-seed")
+	locals := config.StringList{general, crossSeed}
+	remotes := config.StringList{"/remote", "/remote/cross-seed/"}
+	for remote, want := range map[string]string{
+		"/remote/cross-seed/EXAMPLE/Example.mkv": filepath.Join(crossSeed, "EXAMPLE", "Example.mkv"),
+		"/remote/Example.mkv":                    filepath.Join(general, "Example.mkv"),
+		"/remote":                                general,
+	} {
+		if got, ok := hostContentPath(remote, locals, remotes); !ok || got != want {
+			t.Errorf("hostContentPath(%q) = %q, %t; want %q", remote, got, ok, want)
+		}
+	}
+	// A sibling sharing a root's prefix, or a path cleaned out of it, is never
+	// mapped below a local root; it is used only if already absolute here.
+	for _, remote := range []string{"/remote-other/Example.mkv", "/remote/../escape/Example.mkv"} {
+		got, ok := hostContentPath(remote, locals, remotes)
+		if ok && (pathutil.IsWithinRoot(general, got) || pathutil.IsWithinRoot(crossSeed, got)) {
+			t.Errorf("hostContentPath(%q) mapped below a local root: %q", remote, got)
+		}
+	}
+	if _, ok := hostContentPath("", locals, remotes); ok {
+		t.Error("empty client path was mapped")
+	}
+	local := filepath.Join(root, "Example.mkv")
+	if got, ok := hostContentPath(local, nil, config.StringList(nil)); !ok || got != local {
+		t.Fatalf("local client path = %q, %t", got, ok)
 	}
 }
 

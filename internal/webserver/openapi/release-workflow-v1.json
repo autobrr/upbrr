@@ -1314,6 +1314,9 @@
               "$ref": "#/components/schemas/TorrentSourceSizeDifference"
             }
           },
+          "reusable": {
+            "type": "boolean"
+          },
           "status": {
             "$ref": "#/components/schemas/TorrentSourceSizeStatus"
           },
@@ -1340,6 +1343,15 @@
           },
           "name": {
             "type": "string"
+          },
+          "pieceLength": {
+            "type": "integer"
+          },
+          "reusable": {
+            "type": "boolean"
+          },
+          "sameFiles": {
+            "type": "boolean"
           },
           "savePath": {
             "type": "string"

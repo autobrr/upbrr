@@ -317,6 +317,7 @@ export type ClientSearchPolicy = Readonly<{
 
 export type ClientTorrentGroup = Readonly<{
   differences?: readonly TorrentSourceSizeDifference[];
+  reusable?: boolean;
   status: TorrentSourceSizeStatus;
   torrents: readonly ClientTorrentLocation[];
 }>;
@@ -325,6 +326,9 @@ export type ClientTorrentLocation = Readonly<{
   client: string;
   infoHash: string;
   name: string;
+  pieceLength?: number;
+  reusable?: boolean;
+  sameFiles?: boolean;
   savePath?: string;
   selected?: boolean;
 }>;

@@ -15,6 +15,7 @@ import (
 const (
 	torrentSourceMatchedHash    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	torrentSourceMismatchedHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	torrentSourceRenamedHash    = "cccccccccccccccccccccccccccccccccccccccc"
 )
 
 func torrentSourceTestSources() api.ClientTorrentSources {
@@ -38,7 +39,17 @@ func torrentSourceTestSources() api.ClientTorrentSources {
 				TorrentBytes: 4,
 			}},
 		},
-	}, "", "", false)
+		{
+			Client:   "client-two",
+			Name:     "Renamed.mkv",
+			InfoHash: torrentSourceRenamedHash,
+			SavePath: "/data/renamed",
+			Status:   api.TorrentSourceSizeMatched,
+		},
+	}, []api.ClientTorrentCandidate{{
+		Client:   "client-one",
+		InfoHash: torrentSourceMatchedHash,
+	}}, "", "", false)
 }
 
 // torrentSourceTestPreparer blocks until preparation is pinned or told to ignore clients.
@@ -104,7 +115,8 @@ func TestPreparationPinsChosenClientTorrent(t *testing.T) {
 			wantValues := []string{
 				api.TorrentSourceOptionValue("client-one", torrentSourceMatchedHash), api.TorrentSourceIgnoreClients, api.TorrentSourceConflictCancel,
 			}
-			if action.Kind != api.RequiredActionSelectTorrentSource || action.TorrentSources == nil || len(action.TorrentSources.Groups) != 2 ||
+			if action.Kind != api.RequiredActionSelectTorrentSource || action.TorrentSources == nil || len(action.TorrentSources.Groups) != 3 ||
+				!action.TorrentSources.Groups[0].Reusable || action.TorrentSources.Groups[1].Reusable ||
 				!slices.Equal(values, wantValues) {
 				t.Fatalf("torrent source action = %#v options=%v", action, values)
 			}
@@ -181,6 +193,10 @@ func TestTorrentSourceChoiceRejectsUnofferedTorrentAndCancels(t *testing.T) {
 	}
 	if _, err := resolve(api.TorrentSourceOptionValue("client-two", torrentSourceMismatchedHash)); err == nil {
 		t.Fatal("a torrent with other file sizes was accepted as the source")
+	}
+	// A same-sized torrent without a reusable export would only fail its pin.
+	if _, err := resolve(api.TorrentSourceOptionValue("client-two", torrentSourceRenamedHash)); err == nil {
+		t.Fatal("a torrent without a reusable export was offered as the source")
 	}
 	canceled, err := resolve(api.TorrentSourceConflictCancel)
 	if err != nil || canceled.Workflow.Status != api.WorkflowStatusCanceled {

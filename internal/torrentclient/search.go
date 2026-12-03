@@ -604,6 +604,22 @@ func (s *Service) searchQbitClient(
 		}
 	}
 
+	// Renamed copies of the selected files, such as hardlinked cross-seeds, are
+	// found by exact total size alongside the name search when sizes are compared.
+	var sourceBytes int64
+	if inventory != nil {
+		for _, file := range inventory.Files {
+			sourceBytes += file.Size
+		}
+	}
+	sizeMatches := func(torrent qbittorrent.Torrent) bool {
+		total := torrent.TotalSize
+		if total <= 0 {
+			total = torrent.Size
+		}
+		return sourceBytes > 0 && total == sourceBytes
+	}
+
 	var torrents []qbittorrent.Torrent
 	if useProxy {
 		var items []qbittorrent.Torrent
@@ -622,6 +638,9 @@ func (s *Service) searchQbitClient(
 			items, err = fetchProxyTorrents(ctx, httpClient, parsed.String())
 		} else {
 			items, err = searchProxyTorrentTerms(ctx, httpClient, proxyBaseURL, searchTerms)
+			if err == nil && sourceBytes > 0 {
+				items, err = appendProxySizeMatches(ctx, httpClient, proxyBaseURL, items, sizeMatches)
+			}
 		}
 		if err != nil {
 			return api.ClientSearchResult{}, nil, err
@@ -654,6 +673,7 @@ func (s *Service) searchQbitClient(
 	matches := make([]api.TorrentMatch, 0)
 	dataVerifiedByHash := make(map[string]bool)
 	nameMatched := 0
+	sizeMatched := 0
 
 	for _, torrent := range torrents {
 		select {
@@ -667,7 +687,10 @@ func (s *Service) searchQbitClient(
 				continue
 			}
 		} else if !torrentMatchesMeta(torrent, meta) {
-			continue
+			if !sizeMatches(torrent) {
+				continue
+			}
+			sizeMatched++
 		}
 		nameMatched++
 
@@ -721,7 +744,7 @@ func (s *Service) searchQbitClient(
 		}
 	}
 
-	s.logger.Tracef("clients: %s name-matched %d of %d torrents", name, nameMatched, len(torrents))
+	s.logger.Tracef("clients: %s name-matched %d of %d torrents (size-only=%d)", name, nameMatched, len(torrents), sizeMatched)
 
 	if len(matches) == 0 {
 		s.logger.Debugf("clients: %s no matching torrent names (checked %d)", name, len(torrents))
@@ -733,7 +756,10 @@ func (s *Service) searchQbitClient(
 	if !useProxy {
 		clientEndpoint = clientCfg.QbitHost()
 	}
-	selection, err := s.selectValidTorrent(ctx, meta, matches, dataVerifiedByHash, qbitClient, httpClient, clientEndpoint, useProxy, inventory)
+	hostPath := func(contentPath string) (string, bool) {
+		return hostContentPath(contentPath, clientCfg.LocalPath, clientCfg.RemotePath)
+	}
+	selection, err := s.selectValidTorrent(ctx, meta, matches, dataVerifiedByHash, qbitClient, httpClient, clientEndpoint, useProxy, inventory, hostPath)
 	if err != nil {
 		return api.ClientSearchResult{}, nil, err
 	}
@@ -1039,6 +1065,41 @@ func searchProxyTorrentTerms(ctx context.Context, client *http.Client, proxyBase
 			}
 			torrents = append(torrents, torrent)
 		}
+	}
+	return torrents, nil
+}
+
+// appendProxySizeMatches adds every proxy torrent accepted by sizeMatches that
+// the name search did not return. Unlike the name search it lists all torrents,
+// so unregistered and tracker-down torrents are included.
+func appendProxySizeMatches(
+	ctx context.Context,
+	client *http.Client,
+	proxyBase string,
+	torrents []qbittorrent.Torrent,
+	sizeMatches func(qbittorrent.Torrent) bool,
+) ([]qbittorrent.Torrent, error) {
+	parsed, err := buildProxySearchURL(proxyBase, "")
+	if err != nil {
+		return nil, err
+	}
+	parsed.Path = strings.TrimSuffix(parsed.Path, "/search") + "/info"
+	parsed.RawQuery = ""
+	all, err := fetchProxyTorrents(ctx, client, parsed.String())
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(torrents))
+	for _, item := range torrents {
+		seen[normalizeQbitHash(item.Hash)] = struct{}{}
+	}
+	for _, item := range all {
+		hash := normalizeQbitHash(item.Hash)
+		if _, ok := seen[hash]; ok || hash == "" || !sizeMatches(item) {
+			continue
+		}
+		seen[hash] = struct{}{}
+		torrents = append(torrents, item)
 	}
 	return torrents, nil
 }
@@ -1535,6 +1596,7 @@ func (s *Service) selectValidTorrent(
 	clientEndpoint string,
 	useProxy bool,
 	inventory *torrent.SubmissionContentInventory,
+	hostPath func(contentPath string) (string, bool),
 ) (validatedTorrentSelection, error) {
 	selection := validatedTorrentSelection{}
 	if len(matches) == 0 {
@@ -1555,6 +1617,10 @@ func (s *Service) selectValidTorrent(
 			if artifact, err := metainfo.Load(bytes.NewReader(data)); err == nil && strings.EqualFold(artifact.HashInfoBytes().String(), hash) {
 				if info, err := artifact.UnmarshalInfo(); err == nil {
 					evidence.Status, evidence.Differences = torrent.CompareSourceFileSizes(*inventory, info)
+					evidence.PieceLength = info.PieceLength
+					if local, ok := hostPath(match.ContentPath); ok && evidence.Status == api.TorrentSourceSizeMatched {
+						evidence.SameFiles = torrent.SameSourceFiles(*inventory, info, local)
+					}
 				}
 			}
 		}

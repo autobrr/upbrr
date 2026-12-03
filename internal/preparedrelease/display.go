@@ -62,7 +62,9 @@ func clientTorrentDisplay(evidence preparationstate.ClientEvidenceSnapshot) *api
 	if evidence.Policy.InfoHash != "" && len(evidence.Result.TorrentCandidates) == 1 {
 		client, hash = evidence.Result.TorrentCandidates[0].Client, evidence.Result.TorrentCandidates[0].InfoHash
 	}
-	sources := api.GroupClientTorrents(evidence.Result.TorrentSourceSizes, client, hash, evidence.Result.SourceSizeSearchIncomplete)
+	sources := api.GroupClientTorrents(
+		evidence.Result.TorrentSourceSizes, evidence.Result.TorrentCandidates, client, hash, evidence.Result.SourceSizeSearchIncomplete,
+	)
 	return &sources
 }
 

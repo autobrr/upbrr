@@ -28,9 +28,21 @@ func TestGroupClientTorrentsBySizeAgreement(t *testing.T) {
 			Status:   TorrentSourceSizeUnavailable,
 		},
 		{
+			Client:   "one",
+			InfoHash: "0",
+			SavePath: "/data/0",
+			Status:   TorrentSourceSizeMatched,
+		},
+		{
 			Client:   "two",
 			InfoHash: "b",
 			SavePath: "/data/b",
+			Status:   TorrentSourceSizeMatched,
+		},
+		{
+			Client:   "two",
+			InfoHash: "z",
+			SavePath: "/data/z",
 			Status:   TorrentSourceSizeMatched,
 		},
 		{
@@ -47,10 +59,21 @@ func TestGroupClientTorrentsBySizeAgreement(t *testing.T) {
 			Differences: difference(5),
 		},
 		{
+			Client:      "one",
+			InfoHash:    "A",
+			SavePath:    "/data/a",
+			Status:      TorrentSourceSizeMatched,
+			PieceLength: 1 << 24,
+			SameFiles:   true,
+		},
+	}, []ClientTorrentCandidate{
+		{
 			Client:   "one",
-			InfoHash: "A",
-			SavePath: "/data/a",
-			Status:   TorrentSourceSizeMatched,
+			InfoHash: "a",
+		},
+		{
+			Client:   "two",
+			InfoHash: "z",
 		},
 	}, "one", "a", true)
 	got := make([][]string, 0, len(sources.Groups))
@@ -61,7 +84,7 @@ func TestGroupClientTorrentsBySizeAgreement(t *testing.T) {
 		}
 		got = append(got, hashes)
 	}
-	want := [][]string{{"A", "b"}, {"d", "c"}, {"e"}, {"u"}}
+	want := [][]string{{"A", "z"}, {"0", "b"}, {"d", "c"}, {"e"}, {"u"}}
 	if len(got) != len(want) || !sources.SearchIncomplete {
 		t.Fatalf("groups = %v incomplete=%t", got, sources.SearchIncomplete)
 	}
@@ -75,8 +98,13 @@ func TestGroupClientTorrentsBySizeAgreement(t *testing.T) {
 			}
 		}
 	}
-	if !sources.Groups[0].Torrents[0].Selected || sources.Groups[0].Torrents[0].SavePath != "/data/a" || sources.Groups[0].Torrents[1].Selected {
-		t.Fatalf("selected torrent = %+v", sources.Groups[0].Torrents)
+	if !sources.Groups[0].Reusable || sources.Groups[1].Reusable || sources.Groups[2].Reusable {
+		t.Fatalf("group reusability = %+v", sources.Groups)
+	}
+	pinned, sibling := sources.Groups[0].Torrents[0], sources.Groups[1].Torrents[1]
+	if !pinned.Selected || pinned.SavePath != "/data/a" || pinned.PieceLength != 1<<24 || !pinned.SameFiles || !pinned.Reusable ||
+		sibling.Selected || sibling.Reusable || sibling.SameFiles {
+		t.Fatalf("matched torrents = %+v %+v", sources.Groups[0].Torrents, sources.Groups[1].Torrents)
 	}
 	client, hash, ok := ParseTorrentSourceOptionValue(TorrentSourceOptionValue("client:with:colons", "ABC"))
 	if !ok || client != "client:with:colons" || hash != "abc" {

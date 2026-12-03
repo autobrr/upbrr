@@ -67,8 +67,15 @@ describe("WorkflowRequiredActions", () => {
         groups: [
           {
             status: "matched",
+            reusable: true,
             torrents: [
-              { name: "Matching source", client: "One", infoHash: "good", savePath: "/data/a" },
+              {
+                name: "Matching source",
+                client: "One",
+                infoHash: "good",
+                savePath: "/data/a",
+                reusable: true,
+              },
             ],
           },
           {
@@ -87,7 +94,7 @@ describe("WorkflowRequiredActions", () => {
         onSelectTorrentSource={select}
       />,
     );
-    const matching = screen.getByRole("region", { name: "Matches the selected files" });
+    const matching = screen.getByRole("region", { name: "Matches the selected files — reusable" });
     expect(within(matching).getByText(/\/data\/a/)).toBeVisible();
     const differing = screen.getByRole("region", { name: "Different file sizes" });
     expect(within(differing).getByText(/Movie.mkv: local 100 B; torrent 125 B/)).toBeVisible();

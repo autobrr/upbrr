@@ -1122,13 +1122,29 @@ describe("InputPage", () => {
               groups: [
                 {
                   status: "matched",
+                  reusable: true,
                   torrents: [
                     {
                       client: "One",
                       infoHash: "good",
                       name: "Example.Release",
                       savePath: "/data/a",
+                      pieceLength: 16777216,
+                      sameFiles: true,
+                      reusable: true,
                       selected: true,
+                    },
+                  ],
+                },
+                {
+                  status: "matched",
+                  torrents: [
+                    {
+                      client: "One",
+                      infoHash: "renamed",
+                      name: "Example.Release.DD5.1-GRP.mkv",
+                      savePath: "/data/cross-seed",
+                      pieceLength: 524288,
                     },
                   ],
                 },
@@ -1140,9 +1156,15 @@ describe("InputPage", () => {
     };
     rerender(<InputPage facet={facet} {...inputPageProps()} />);
     fireEvent.click(screen.getByText("Client torrents"));
-    const matched = screen.getByRole("region", { name: "Matches the selected files" });
-    expect(within(matched).getByText(/pinned for upload/)).toBeVisible();
-    expect(within(matched).getByText(/\/data\/a/)).toBeVisible();
+    const reusable = screen.getByRole("region", { name: "Matches the selected files — reusable" });
+    expect(within(reusable).getByText(/pinned for upload/)).toBeVisible();
+    expect(within(reusable).getByText(/\/data\/a/)).toBeVisible();
+    expect(within(reusable).getByText("Piece 16 MiB · Same file on disk")).toBeVisible();
+    const notReusable = screen.getByRole("region", {
+      name: "Matches the selected files — not reusable",
+    });
+    expect(within(notReusable).getByText(/\/data\/cross-seed/)).toBeVisible();
+    expect(within(notReusable).getByText("Piece 0.5 MiB")).toBeVisible();
   });
 
   it("shows the prepared BDInfo summary instead of MediaInfo for Blu-ray discs", () => {

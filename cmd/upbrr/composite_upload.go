@@ -682,7 +682,11 @@ func printCLIClientTorrents(output io.Writer, heading string, sources *api.Clien
 	for _, group := range sources.Groups {
 		switch group.Status {
 		case api.TorrentSourceSizeMatched:
-			fmt.Fprintln(output, "  Matching the selected files:")
+			if group.Reusable {
+				fmt.Fprintln(output, "  Matching the selected files (reusable):")
+			} else {
+				fmt.Fprintln(output, "  Matching the selected files (not reusable):")
+			}
 		case api.TorrentSourceSizeMismatched:
 			fmt.Fprintln(output, "  Different file sizes:")
 			for _, size := range group.Differences {
@@ -701,13 +705,29 @@ func printCLIClientTorrents(output io.Writer, heading string, sources *api.Clien
 			if torrent.SavePath != "" {
 				location = " at " + terminalLine(torrent.SavePath)
 			}
-			fmt.Fprintf(output, "    %s %s on %s%s (%s)\n",
-				marker, terminalLine(torrent.Name), terminalLine(torrent.Client), location, terminalLine(torrent.InfoHash))
+			var details []string
+			if torrent.PieceLength > 0 {
+				details = append(details, "piece "+formatPieceMiB(torrent.PieceLength))
+			}
+			if torrent.SameFiles {
+				details = append(details, "same file on disk")
+			}
+			suffix := ""
+			if len(details) > 0 {
+				suffix = "; " + strings.Join(details, "; ")
+			}
+			fmt.Fprintf(output, "    %s %s on %s%s (%s%s)\n",
+				marker, terminalLine(torrent.Name), terminalLine(torrent.Client), location, terminalLine(torrent.InfoHash), suffix)
 		}
 	}
 	if sources.SearchIncomplete {
 		fmt.Fprintln(output, "  Some clients or torrents could not be checked.")
 	}
+}
+
+// formatPieceMiB renders a piece length in MiB without rounding power-of-two sizes.
+func formatPieceMiB(bytes int64) string {
+	return strconv.FormatFloat(float64(bytes)/(1<<20), 'f', -1, 64) + " MiB"
 }
 
 // errUnattendedTorrentSource names the explicit flag that resolves a size disagreement.

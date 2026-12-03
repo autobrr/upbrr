@@ -50,6 +50,11 @@ func torrentSourceActionOptions(sources api.ClientTorrentSources) []api.Required
 			continue
 		}
 		for _, torrent := range group.Torrents {
+			// A torrent found only by size may name its files differently; its
+			// export cannot supply this source, so choosing it would fail.
+			if !torrent.Reusable {
+				continue
+			}
 			label := fmt.Sprintf("Use %s on %s", torrent.Name, torrent.Client)
 			if torrent.SavePath != "" {
 				label += " at " + torrent.SavePath

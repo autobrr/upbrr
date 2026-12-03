@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,11 +75,17 @@ func TestRequestedInfoHashHydrationPreservesAnnounceOnlyTrackerMatch(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The size search lists every torrent; the exact lookup filters by hash.
+			var forwarded atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v2/torrents/info":
-					if r.URL.Query().Get("hashes") != hash {
-						t.Error("hydration did not forward the requested infohash")
+					switch hashes := r.URL.Query().Get("hashes"); hashes {
+					case hash:
+						forwarded.Store(true)
+					case "":
+					default:
+						t.Errorf("hydration requested another infohash: %s", hashes)
 					}
 					_ = json.NewEncoder(w).Encode([]qbittorrent.Torrent{{
 						Hash:        hash,
@@ -120,6 +127,9 @@ func TestRequestedInfoHashHydrationPreservesAnnounceOnlyTrackerMatch(t *testing.
 			}))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !forwarded.Load() {
+				t.Fatal("hydration did not forward the requested infohash")
 			}
 			if state.InfoHash != hash || (!policy.wrapped && state.DiscoveredTorrentPath == "") || state.ClientEvidence.Policy.InfoHash != hash ||
 				len(state.TrackerIDs) != 0 || !slices.Contains(state.MatchedEvidenceTrackers, "BLU") {

@@ -25,7 +25,9 @@ func ResolveSources(evidence Evidence, policy api.ClientSearchPolicy, sourcePath
 		}) {
 			return evidence, 0, &api.TorrentSourceSelectionRequiredError{
 				SourcePath: sourcePath,
-				Sources:    api.GroupClientTorrents(evidence.TorrentSourceSizes, "", "", evidence.SourceSizeSearchIncomplete),
+				Sources: api.GroupClientTorrents(
+					evidence.TorrentSourceSizes, evidence.TorrentCandidates, "", "", evidence.SourceSizeSearchIncomplete,
+				),
 			}
 		}
 		return evidence, 0, nil
