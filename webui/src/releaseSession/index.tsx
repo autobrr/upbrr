@@ -41,6 +41,7 @@ import type { ReleaseSessionPorts } from "./ports";
 import { productionReleaseSessionPorts } from "./production";
 import { useProviderSearch } from "./providerSearch";
 import {
+  hasDifferentSourceDraft,
   initialSessionState,
   pendingCorrectionReview,
   sameScreenshotPlanAuthority,
@@ -2320,10 +2321,9 @@ export function ReleaseSessionProvider({
 
   const runPreparation = (operation: "prepare" | "reset") => {
     const sourcePath = state.sourceDraft.trim() || state.selectedSource;
-    const intent =
-      state.selectedSource && sourcePath !== state.selectedSource
-        ? emptyPreparationIntent()
-        : state.preparationIntent;
+    const intent = hasDifferentSourceDraft(state)
+      ? { ...emptyPreparationIntent(), sourceLookupURL: state.draftSourceLookup }
+      : state.preparationIntent;
     return runPreparationFor(operation, sourcePath, intent);
   };
 
@@ -3882,6 +3882,9 @@ export function ReleaseSessionProvider({
     input: {
       view: {
         sourceDraft: state.sourceDraft,
+        sourceLookupURL: hasDifferentSourceDraft(state)
+          ? state.draftSourceLookup
+          : state.preparationIntent.sourceLookupURL,
         selectedSource: state.selectedSource,
         status: state.preparation.status,
         error: state.preparation.error || workflowView.error,
