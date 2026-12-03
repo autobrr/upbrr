@@ -41,22 +41,16 @@ export const inferSourcePathMode = (path: string): SourcePathMode => {
 };
 
 /**
- * Compares host filesystem paths after separator normalization.
- *
- * Case folding is caller-controlled so browser UI comparisons can match the
- * server runtime instead of the user's browser platform.
+ * Compares Unix paths literally and normalizes Windows separators and case.
  */
 export const sameSourcePath = (
   left: string,
   right: string,
   caseInsensitivePaths: boolean,
 ): boolean => {
-  const normalize = (value: string) => value.trim().replaceAll("\\", "/");
-  const normalizedLeft = normalize(left);
-  const normalizedRight = normalize(right);
-  return caseInsensitivePaths
-    ? normalizedLeft.toLowerCase() === normalizedRight.toLowerCase()
-    : normalizedLeft === normalizedRight;
+  if (!caseInsensitivePaths) return left === right;
+  const normalize = (value: string) => value.trim().replaceAll("\\", "/").toLowerCase();
+  return normalize(left) === normalize(right);
 };
 
 /**
@@ -125,12 +119,56 @@ export const addSourcePathHistoryEntry = (
   );
 };
 
+const browseSearchMaxQueryBytes = 1024;
+
 // Match Go's per-rune lowercase, without contextual sigma or dotted-I expansion.
 const normalizeBrowseSearch = (value: string): string =>
   Array.from(value, (character) => (character === "İ" ? "i" : character.toLowerCase()))
     .join("")
     .replace(/[._\-[\](){}\p{White_Space}]+/gu, " ")
     .replace(/^ | $/g, "");
+
+/**
+ * Returns whether an input value should trigger a recursive browse-roots search.
+ * Explicit host paths, normalized-empty queries, and queries exceeding the
+ * backend 1024-byte limit do not trigger a roots search.
+ */
+export const isBrowseRootSearchQuery = (value: string, windowsHost: boolean): boolean => {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    (windowsHost && /^[a-z]:/i.test(trimmed))
+  ) {
+    return false;
+  }
+  if (!normalizeBrowseSearch(trimmed)) {
+    return false;
+  }
+  return new TextEncoder().encode(trimmed).length <= browseSearchMaxQueryBytes;
+};
+
+const sourcePathBasename = (path: string, windowsHost: boolean): string => {
+  const normalized = windowsHost ? path.replaceAll("\\", "/") : path;
+  const trimmed = normalized.replace(/\/+$/, "");
+  return trimmed.slice(trimmed.lastIndexOf("/") + 1);
+};
+
+/** Filters remembered source-path history using the shared browse name and path matcher. */
+export const filterSourcePathHistory = (
+  entries: readonly SourcePathHistoryEntry[],
+  search: string,
+  windowsHost: boolean,
+): SourcePathHistoryEntry[] =>
+  filterBrowseEntries(
+    entries.map((entry) => ({
+      entry,
+      name: sourcePathBasename(entry.path, windowsHost),
+      path: entry.path,
+    })),
+    search,
+  ).map(({ entry }) => entry);
 
 const foldBrowseSearch = (value: string): string =>
   value
