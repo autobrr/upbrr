@@ -488,6 +488,9 @@ func (s e2eMetadataService) CollectPreparationEvidence(ctx context.Context, requ
 			if err == nil {
 				evidence, _, err = clientdiscovery.ResolveSources(evidence, input.Search, sourcePath)
 			}
+			if err == nil && input.Controls.RequireTorrentSourceChoice {
+				err = clientdiscovery.SourceSelectionRequired(evidence, sourcePath)
+			}
 			if err != nil {
 				return preparationstate.State{}, fmt.Errorf("e2e metadata: discover client evidence: %w", err)
 			}
@@ -890,10 +893,9 @@ func e2eClientEvidenceSnapshot(
 	forced := input.Controls.ForceRecheck != nil && *input.Controls.ForceRecheck &&
 		disposition == preparationstate.ClientEvidenceDispositionSearched
 	return preparationstate.CloneClientEvidenceSnapshot(preparationstate.ClientEvidenceSnapshot{
-		Disposition:         disposition,
-		Policy:              input.Search,
-		ForcedRecheck:       forced,
-		SourceSizeScannedAt: evidence.SourceSizeScannedAt,
+		Disposition:   disposition,
+		Policy:        input.Search,
+		ForcedRecheck: forced,
 		Result: api.ClientSearchResult{
 			SourceSizeInventory:        evidence.SourceSizeInventory,
 			TorrentSourceSizes:         evidence.TorrentSourceSizes,
@@ -908,6 +910,7 @@ func e2eClientEvidenceSnapshot(
 			PieceSizeConstraint:        evidence.PieceSizeConstraint,
 			FoundPreferredPiece:        evidence.FoundPreferredPiece,
 			MatchedTrackers:            evidence.MatchedTrackers,
+			MetadataMatchedTrackers:    evidence.MetadataMatchedTrackers,
 		},
 	})
 }

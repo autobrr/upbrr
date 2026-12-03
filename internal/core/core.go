@@ -68,6 +68,9 @@ type Core struct {
 
 func applyMetadataDefaults(input api.PrepareInput, configured config.MetadataConfig) api.PrepareInput {
 	input.Search.Skip = input.Search.Skip || configured.SkipAutoTorrent
+	if strings.TrimSpace(input.Search.InfoHash) != "" {
+		input.Search.IgnoreSource = false
+	}
 	input.Policy.KeepImages = input.Policy.KeepImages || configured.KeepImages
 	input.Policy.OnlyID = input.Policy.OnlyID || configured.OnlyID
 	return input

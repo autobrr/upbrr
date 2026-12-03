@@ -10,15 +10,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/autobrr/upbrr/internal/clientdiscovery"
-	"github.com/autobrr/upbrr/internal/torrent"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
 // errTorrentSourceChanged asks for a new preparation instead of deciding at upload.
 var errTorrentSourceChanged = errors.New("client torrents changed since preparation; prepare the input again")
+var errTorrentSourceRequiresHash = errors.New("creating a new torrent from the local files requires hashing")
 
 // verifyWorkflowTorrentSource re-checks preparation's client torrent decision
 // before the reuse probe can take an existing artifact. It never prompts: a
@@ -27,45 +26,24 @@ var errTorrentSourceChanged = errors.New("client torrents changed since preparat
 func (b workflowUploadPlanBuilder) verifyWorkflowTorrentSource(
 	ctx context.Context, subject api.UploadSubject, torrentSubject api.TorrentSubject,
 ) (*api.ClientTorrentCandidate, *clientdiscovery.Evidence, error) {
-	if b.clients == nil || !subject.ClientSearchPerformed || strings.EqualFold(filepath.Ext(torrentSubject.SourcePath), ".torrent") {
+	if b.clients == nil || !subject.ClientSearchPerformed || subject.ClientSearchPolicy.IgnoreSource ||
+		strings.EqualFold(filepath.Ext(torrentSubject.SourcePath), ".torrent") {
 		return nil, nil, nil
 	}
 	policy := subject.ClientSearchPolicy
-	var found clientdiscovery.Evidence
-	if retained := subject.ClientSourceSizeScan; retained != nil && !torrentSubject.ForceRecheck {
-		age := time.Since(retained.ScannedAt)
-		if age >= 0 && age < workflowUploadPlanTTL {
-			_, fingerprint, err := torrent.ResolveSourceSizeInventory(torrentSubject)
-			if err != nil {
-				return nil, nil, fmt.Errorf("resolve retained torrent source inventory: %w", err)
-			}
-			if fingerprint != "" && fingerprint == retained.Inventory {
-				found = clientdiscovery.Evidence{
-					Disposition:                clientdiscovery.DispositionSearched,
-					SourceSizeInventory:        fingerprint,
-					TorrentSourceSizes:         slices.Clone(retained.Candidates),
-					SourceSizeSearchIncomplete: retained.SearchIncomplete,
-					TorrentCandidates:          slices.Clone(torrentSubject.ClientTorrentCandidates),
-				}
-			}
-		}
-	}
-	if found.SourceSizeInventory == "" {
-		policy.Skip = false
-		fresh, err := clientdiscovery.New(b.clients, api.NopLogger{}).Discover(ctx, clientdiscovery.SearchInput{
-			SourcePath:         torrentSubject.SourcePath,
-			FileList:           torrentSubject.FileList,
-			DiscType:           torrentSubject.DiscType,
-			KeepFolder:         torrentSubject.KeepFolder,
-			Policy:             policy,
-			ForceRecheck:       new(torrentSubject.ForceRecheck),
-			FindAllCandidates:  true,
-			CompareSourceSizes: true,
-		})
-		if err != nil {
-			return nil, nil, fmt.Errorf("verify client torrent sizes: %w", err)
-		}
-		found = fresh
+	policy.Skip = false
+	found, err := clientdiscovery.New(b.clients, api.NopLogger{}).Discover(ctx, clientdiscovery.SearchInput{
+		SourcePath:         torrentSubject.SourcePath,
+		FileList:           torrentSubject.FileList,
+		DiscType:           torrentSubject.DiscType,
+		KeepFolder:         torrentSubject.KeepFolder,
+		Policy:             policy,
+		ForceRecheck:       new(torrentSubject.ForceRecheck),
+		FindAllCandidates:  true,
+		CompareSourceSizes: true,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("verify client torrent sizes: %w", err)
 	}
 	resolved, _, err := clientdiscovery.ResolveSources(found, policy, torrentSubject.SourcePath)
 	if err != nil {

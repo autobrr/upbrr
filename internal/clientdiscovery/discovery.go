@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
 	"github.com/autobrr/upbrr/internal/logging"
@@ -62,7 +61,6 @@ type Evidence struct {
 	// TorrentCandidates carries captured alternatives with their own infohashes.
 	TorrentCandidates          []api.ClientTorrentCandidate
 	SourceSizeInventory        api.WorkflowFingerprint
-	SourceSizeScannedAt        time.Time
 	TorrentSourceSizes         []api.TorrentSourceSizeEvidence
 	SourceSizeSearchIncomplete bool
 	// TorrentDataVerified reports that TorrentPath belongs to a complete client
@@ -79,7 +77,8 @@ type Evidence struct {
 	// FoundPreferredPiece records the preferred reusable piece size when found.
 	FoundPreferredPiece string
 	// MatchedTrackers contains deduplicated, uppercase tracker names in sorted order.
-	MatchedTrackers []string
+	MatchedTrackers         []string
+	MetadataMatchedTrackers []string
 }
 
 // Module hides client availability, skip semantics, normalization, and error
@@ -128,9 +127,9 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 	}
 
 	logger.Debugf("client discovery: decision=start files=%d disc=%t", len(input.FileList), strings.TrimSpace(input.DiscType) != "")
-	started := time.Now()
 	result, err := m.clients.SearchPathedTorrents(ctx, api.ClientSubject{
 		InfoHash:           input.Policy.InfoHash,
+		SourceClient:       strings.TrimSpace(input.Policy.SourceClient),
 		SourcePath:         strings.TrimSpace(input.SourcePath),
 		FileList:           append([]string(nil), input.FileList...),
 		DiscType:           strings.TrimSpace(input.DiscType),
@@ -157,9 +156,6 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 		evidence.TorrentDataVerified = false
 	}
 	evidence.Disposition = DispositionSearched
-	if input.CompareSourceSizes && evidence.SourceSizeInventory != "" {
-		evidence.SourceSizeScannedAt = started
-	}
 	logger.Debugf(
 		"client discovery: decision=complete matched=%t trackers=%d ids=%d reusable_torrent=%t",
 		evidence.FoundTrackerMatch,
@@ -191,6 +187,7 @@ func normalizeEvidence(value api.ClientSearchResult) Evidence {
 		PieceSizeConstraint:        strings.TrimSpace(value.PieceSizeConstraint),
 		FoundPreferredPiece:        strings.TrimSpace(value.FoundPreferredPiece),
 		MatchedTrackers:            normalizeTrackers(value.MatchedTrackers),
+		MetadataMatchedTrackers:    normalizeTrackers(value.MetadataMatchedTrackers),
 	}
 }
 

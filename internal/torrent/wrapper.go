@@ -33,14 +33,17 @@ type singleFileExtraction struct {
 	tailBytes  int64
 }
 
-// CanExtractSingleFile reports whether a v1 file set contains a unique matching
-// source on a piece boundary. It never reads media bytes or writes artifacts.
-func CanExtractSingleFile(infoBytes []byte, subject api.TorrentSubject) bool {
+// SingleFileExtraction reports whether a v1 file set can supply the selected
+// file and whether that conversion needs a new final piece hash.
+func SingleFileExtraction(infoBytes []byte, subject api.TorrentSubject) (extractable, needsTailHash bool) {
 	if strings.TrimSpace(subject.DiscType) != "" {
-		return false
+		return false, false
 	}
 	plan, err := planSingleFileExtraction(infoBytes, subject)
-	return err == nil && plan != nil
+	if err != nil || plan == nil {
+		return false, false
+	}
+	return true, plan.tailBytes > 0
 }
 
 func planSingleFileExtraction(infoBytes []byte, subject api.TorrentSubject) (*singleFileExtraction, error) {

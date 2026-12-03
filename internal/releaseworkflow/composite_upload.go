@@ -1061,7 +1061,7 @@ func (m *Module) runCompositeUpload(
 			}
 		}
 	}
-	if err := m.hydrateCompositePreparedRelease(ctx, ownerID, initial, session, state.PreparationDemand); err != nil {
+	if err := m.hydrateCompositePreparedRelease(ctx, ownerID, initial, state); err != nil {
 		return CommandResult{}, err
 	}
 	for range compositeUploadTransitionLimit {
@@ -1366,8 +1366,7 @@ func (m *Module) hydrateCompositePreparedRelease(
 	ctx context.Context,
 	ownerID string,
 	current CommandResult,
-	session *compositeUploadSession,
-	requirements api.MetadataRequirementSet,
+	state *State,
 ) error {
 	if err := requireCompatibleContinuationPreparation(current.Release); err != nil {
 		return err
@@ -1375,12 +1374,13 @@ func (m *Module) hydrateCompositePreparedRelease(
 	if current.Release == nil {
 		return nil
 	}
-	if session == nil || session.Intent.Preparation == nil {
+	if state.Composite == nil || state.Composite.Intent.Preparation == nil {
 		return fmt.Errorf("%w: composite preparation intent is unavailable", ErrInvalidTransition)
 	}
-	input := *session.Intent.Preparation
+	input := *state.Composite.Intent.Preparation
+	applyTorrentSourceSelection(state, &input)
 	input.SourcePath = current.Release.Release.Source.SourcePath
-	input.MetadataRequirements = requirements
+	input.MetadataRequirements = state.PreparationDemand
 	input.Force = false
 	input.ExternalFreshness = api.ExternalFreshnessReuse
 	input.RequirePrepared = true

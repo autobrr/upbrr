@@ -53,13 +53,17 @@ func (s *Service) discoverClientEvidence(
 	if discovery == nil {
 		discovery = clientdiscovery.New(nil, s.logger)
 	}
+	forceRecheck := input.Controls.ForceRecheck
+	if input.Search.IgnoreSource {
+		forceRecheck = nil
+	}
 	evidence, err := discovery.Discover(ctx, clientdiscovery.SearchInput{
 		SourcePath:         sourcePath,
 		FileList:           fileList,
 		DiscType:           discType,
 		KeepFolder:         input.Policy.KeepFolder,
 		Policy:             input.Search,
-		ForceRecheck:       input.Controls.ForceRecheck,
+		ForceRecheck:       forceRecheck,
 		CompareSourceSizes: true,
 	})
 	if err != nil {
@@ -68,6 +72,9 @@ func (s *Service) discoverClientEvidence(
 	evidence, differing, err := clientdiscovery.ResolveSources(evidence, input.Search, sourcePath)
 	if err != nil {
 		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: resolve client torrent source: %w", err)
+	}
+	if input.Controls.RequireTorrentSourceChoice {
+		return clientdiscovery.Evidence{}, clientdiscovery.SourceSelectionRequired(evidence, sourcePath)
 	}
 	if differing > 0 {
 		s.logger.Warnf("client discovery: decision=keep source=pinned excluded=%d reason=size_mismatch", differing)
@@ -105,8 +112,12 @@ func applyClientEvidenceSnapshot(state *preparationstate.State, snapshot prepara
 	state.TorrentComments = cloneTorrentMatches(evidence.TorrentComments)
 	state.PieceSizeConstraint = evidence.PieceSizeConstraint
 	state.FoundPreferredPiece = evidence.FoundPreferredPiece
-	state.MatchedEvidenceTrackers = mergeNormalizedTrackers(state.MatchedEvidenceTrackers, evidence.MatchedTrackers)
-	state.EvidenceTrackers = mergeNormalizedTrackers(state.EvidenceTrackers, evidence.MatchedTrackers)
+	metadataTrackers := evidence.MatchedTrackers
+	if evidence.SourceSizeInventory != "" {
+		metadataTrackers = evidence.MetadataMatchedTrackers
+	}
+	state.MatchedEvidenceTrackers = mergeNormalizedTrackers(state.MatchedEvidenceTrackers, metadataTrackers)
+	state.EvidenceTrackers = mergeNormalizedTrackers(state.EvidenceTrackers, metadataTrackers)
 }
 
 func clientEvidenceSnapshot(input api.PrepareInput, evidence clientdiscovery.Evidence) preparationstate.ClientEvidenceSnapshot {
@@ -124,6 +135,7 @@ func clientEvidenceSnapshot(input api.PrepareInput, evidence clientdiscovery.Evi
 		PieceSizeConstraint:        evidence.PieceSizeConstraint,
 		FoundPreferredPiece:        evidence.FoundPreferredPiece,
 		MatchedTrackers:            append([]string(nil), evidence.MatchedTrackers...),
+		MetadataMatchedTrackers:    evidence.MetadataMatchedTrackers,
 	}
 	disposition := preparationstate.ClientEvidenceDispositionUnknown
 	switch evidence.Disposition {
@@ -134,13 +146,13 @@ func clientEvidenceSnapshot(input api.PrepareInput, evidence clientdiscovery.Evi
 	case clientdiscovery.DispositionUnavailable:
 		disposition = preparationstate.ClientEvidenceDispositionUnavailable
 	}
-	forced := input.Controls.ForceRecheck != nil && *input.Controls.ForceRecheck && disposition == preparationstate.ClientEvidenceDispositionSearched
+	forced := !input.Search.IgnoreSource && input.Controls.ForceRecheck != nil &&
+		*input.Controls.ForceRecheck && disposition == preparationstate.ClientEvidenceDispositionSearched
 	return preparationstate.CloneClientEvidenceSnapshot(preparationstate.ClientEvidenceSnapshot{
-		Disposition:         disposition,
-		Policy:              input.Search,
-		ForcedRecheck:       forced,
-		SourceSizeScannedAt: evidence.SourceSizeScannedAt,
-		Result:              result,
+		Disposition:   disposition,
+		Policy:        input.Search,
+		ForcedRecheck: forced,
+		Result:        result,
 	})
 }
 

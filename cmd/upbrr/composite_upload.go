@@ -280,7 +280,7 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		return feedback, false, fmt.Errorf("upbrr: release media blocked (interaction=%s): %s", s.intent.interaction, action.Prompt)
 	}
 	if action.Kind == api.RequiredActionSelectTorrentSource {
-		printCLIClientTorrents(s.streams.out, "Client torrents disagree with the selected files' sizes:", action.TorrentSources)
+		printCLIClientTorrents(s.streams.out, "Client torrent comparison:", action.TorrentSources)
 		if s.intent.interaction == api.InteractionModeUnattended {
 			return feedback, false, errUnattendedTorrentSource
 		}

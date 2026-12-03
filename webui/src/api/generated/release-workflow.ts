@@ -311,8 +311,10 @@ export type ClientOverrides = Readonly<{
 
 export type ClientSearchPolicy = Readonly<{
   Client?: string | null;
+  IgnoreSource?: boolean;
   InfoHash?: string;
   Skip: boolean;
+  SourceClient?: string;
 }>;
 
 export type ClientTorrentGroup = Readonly<{

@@ -170,16 +170,6 @@ func (m *Module) ResolveUploadSubject(ctx context.Context, input api.UploadSubje
 		cloned.ClientSearchPolicy.Client = new(*subject.ClientSearchPolicy.Client)
 	}
 	cloned.ClientSearchPerformed = subject.ClientSearchPerformed
-	if evidence := resources.clientEvidence; evidence.Disposition == preparationstate.ClientEvidenceDispositionSearched &&
-		evidence.Result.SourceSizeInventory != "" {
-		result := preparationstate.CloneClientEvidenceSnapshot(evidence).Result
-		cloned.ClientSourceSizeScan = &api.TorrentSourceSizeScan{
-			Inventory:        result.SourceSizeInventory,
-			ScannedAt:        evidence.SourceSizeScannedAt,
-			Candidates:       result.TorrentSourceSizes,
-			SearchIncomplete: result.SourceSizeSearchIncomplete,
-		}
-	}
 	cloned.StaffUploadTokens = maps.Clone(input.StaffUploadTokens)
 	return cloned, nil
 }

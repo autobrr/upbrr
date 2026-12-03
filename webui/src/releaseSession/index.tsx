@@ -2150,7 +2150,12 @@ export function ReleaseSessionProvider({
         publishWorkflowCurrent(current, "ready");
         return Boolean(controls.acceptPendingInput && !controller.signal.aborted);
       }
-      if (pendingCorrectionReview(current)) {
+      if (
+        pendingCorrectionReview(current) ||
+        current.workflow.requiredActions?.some(
+          (action) => action.kind === "select_torrent_source" && action.status === "pending",
+        )
+      ) {
         const accepted = applyActiveInputSnapshot(
           activeSnapshotWithCurrent(current),
           "ready",
@@ -3834,29 +3839,20 @@ export function ReleaseSessionProvider({
         if (!runtimeInfoReady || action.kind !== "select_torrent_source") {
           return Promise.resolve(false);
         }
-        return runBackendWorkflow((current, commandID, signal) => {
-          const retained = current.workflow.requiredActions?.find(
-            (candidate) =>
-              candidate.id === action.id &&
-              candidate.kind === action.kind &&
-              candidate.status === "pending" &&
-              candidate.workflowRevision === action.workflowRevision &&
-              candidate.options?.some((option) => option.value === selection),
-          );
-          if (!retained || current.workflow.revision !== retained.workflowRevision) {
-            return Promise.resolve(current);
-          }
-          return activePorts.workflow.continue(
-            {
-              authority: {
-                workflowId: current.workflow.id,
-                expectedRevision: retained.workflowRevision,
-              },
-              goal: "input_ready",
-              intent: {
-                interaction: "interactive",
-                skipRemoteDuplicates: current.dupes?.skipRemote,
-              },
+        return runBackendWorkflow(
+          (current, commandID, signal) => {
+            const retained = current.workflow.requiredActions?.find(
+              (candidate) =>
+                candidate.id === action.id &&
+                candidate.kind === action.kind &&
+                candidate.status === "pending" &&
+                candidate.workflowRevision === action.workflowRevision &&
+                candidate.options?.some((option) => option.value === selection),
+            );
+            if (!retained || current.workflow.revision !== retained.workflowRevision) {
+              return Promise.resolve(current);
+            }
+            return continueBackendGoal(current, "input_ready", {}, commandID, signal, {
               answers: [
                 {
                   actionId: retained.id,
@@ -3864,11 +3860,19 @@ export function ReleaseSessionProvider({
                   selectedValues: [selection],
                 },
               ],
-              idempotencyKey: commandID,
+            });
+          },
+          {
+            onSuccess: (current) => {
+              applyActiveInputSnapshot(
+                activeSnapshotWithCurrent(current),
+                "ready",
+                stateRef.current.inputEditRevision,
+                true,
+              );
             },
-            signal,
-          );
-        });
+          },
+        );
       },
       retryFailedUploads: () => {
         if (!mutationsAllowed) return Promise.resolve(false);

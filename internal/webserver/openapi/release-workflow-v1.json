@@ -1294,11 +1294,17 @@
               }
             ]
           },
+          "IgnoreSource": {
+            "type": "boolean"
+          },
           "InfoHash": {
             "type": "string"
           },
           "Skip": {
             "type": "boolean"
+          },
+          "SourceClient": {
+            "type": "string"
           }
         },
         "required": [

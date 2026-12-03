@@ -518,8 +518,6 @@ type UploadSubject struct {
 	ClientSearchPolicy ClientSearchPolicy `json:"-"`
 	// ClientSearchPerformed allows further client search only if preparation searched.
 	ClientSearchPerformed bool `json:"-"`
-	// ClientSourceSizeScan is private, inventory-bound evidence from preparation.
-	ClientSourceSizeScan *TorrentSourceSizeScan `json:"-"`
 	// ClientTorrentDataVerified reports that ClientTorrentPath and InfoHash came
 	// from a complete client record bound to the prepared source path.
 	ClientTorrentDataVerified bool
@@ -2127,6 +2125,7 @@ type TorrentSubject struct {
 type ClientSubject struct {
 	// InfoHash optionally selects one client torrent; exports still require source validation.
 	InfoHash        string
+	SourceClient    string
 	SourcePath      string
 	FileList        []string
 	DiscType        string
@@ -2823,6 +2822,7 @@ type ClientSearchResult struct {
 	PieceSizeConstraint        string
 	FoundPreferredPiece        string
 	MatchedTrackers            []string
+	MetadataMatchedTrackers    []string
 	TorrentPath                string
 	// TorrentCandidates retains alternative captured exports for later policy selection.
 	TorrentCandidates []ClientTorrentCandidate
@@ -2838,6 +2838,10 @@ type ClientTorrentCandidate struct {
 	Path          string
 	InfoHash      string
 	ContentSHA256 string
+	// AlternativeLayout retains an export for a layout other than the requested layout.
+	AlternativeLayout bool
+	// NeedsTailHash means file extraction needs a new final piece hash.
+	NeedsTailHash bool
 }
 
 type TorrentMatch struct {

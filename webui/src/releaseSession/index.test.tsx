@@ -4445,9 +4445,9 @@ describe("useReleaseSession", () => {
     },
   );
 
-  it("answers a torrent source choice by continuing preparation only", async () => {
+  it("reaches Input readiness after a torrent conflict on fresh preparation", async () => {
     const workflowID = "workflow-torrent-source";
-    window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);
+    const sourcePath = "C:\\media\\Example";
     const action = {
       createdAt: "2026-07-20T00:00:00Z",
       id: "torrent-source-action",
@@ -4463,16 +4463,48 @@ describe("useReleaseSession", () => {
       workflow: { ...base.workflow, status: "blocked", requiredActions: [action] },
       continuation: { ...base.continuation, requiredActions: [action] },
     };
-    const continueWorkflow = vi.fn(async () => workflowCurrent(workflowID, 8));
+    const prepared = workflowCurrentFromPreview(
+      workflowCurrent(workflowID, 8),
+      preview(sourcePath, 1),
+    );
+    const ready: ReleaseWorkflowCurrent = {
+      ...prepared,
+      workflow: { ...prepared.workflow, revision: 9 },
+      inputReadiness: preparedQuestionnaireWorkflow(workflowID, sourcePath).inputReadiness,
+    };
+    const continueWorkflow = vi.fn(
+      async (request: Parameters<ReleaseSessionPorts["workflow"]["continue"]>[0]) => {
+        if (request.authority?.expectedRevision === 7) {
+          return request.answers?.length ? prepared : retained;
+        }
+        return ready;
+      },
+    );
     const { result, unmount } = renderHook(useReleaseSession, {
       wrapper: wrapperFor(
         portsFor({
-          resumeWorkflowID: workflowID,
+          activeInput: {
+            open: async () => ({
+              state: "active",
+              revision: 1,
+              inputId: "input-torrent-source",
+              sourceVersion: "source-one",
+              sourcePath,
+              current: retained,
+            }),
+          },
           workflow: workflowPorts({ current: async () => retained, continue: continueWorkflow }),
         }),
       ),
     });
-    await waitFor(() => expect(result.current.workflow.view.status).toBe("ready"));
+    act(() => result.current.input.updateSourceDraft(sourcePath));
+    await act(async () => {
+      await result.current.input.prepare();
+    });
+    expect(result.current.workflow.view.status).toBe("ready");
+    expect(result.current.input.view.error).toBe("");
+    expect(result.current.input.view.preview).toBeNull();
+    continueWorkflow.mockClear();
     await act(async () => {
       await result.current.workflow.selectTorrentSource(
         { ...action, workflowRevision: 6 },
@@ -4485,7 +4517,8 @@ describe("useReleaseSession", () => {
         true,
       );
     });
-    expect(continueWorkflow).toHaveBeenCalledExactlyOnceWith(
+    expect(continueWorkflow).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         authority: { workflowId: workflowID, expectedRevision: 7 },
         goal: "input_ready",
@@ -4495,6 +4528,16 @@ describe("useReleaseSession", () => {
       }),
       expect.any(AbortSignal),
     );
+    expect(continueWorkflow).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        authority: { workflowId: workflowID, expectedRevision: 8 },
+        goal: "input_ready",
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(result.current.input.view.preview?.SourcePath).toBe(sourcePath);
+    expect(result.current.input.view.readiness).toEqual(ready.inputReadiness);
     unmount();
     window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
   });

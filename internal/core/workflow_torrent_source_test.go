@@ -4,12 +4,13 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/autobrr/upbrr/internal/torrent"
 	"github.com/autobrr/upbrr/pkg/api"
@@ -94,48 +95,54 @@ func TestWorkflowTorrentSourceVerifiesPinnedExportWithoutPrompting(t *testing.T)
 	}
 }
 
-func TestWorkflowTorrentSourceReusesExactPreparationScan(t *testing.T) {
+func TestWorkflowTorrentSourceRechecksClientWithUnchangedLocalFiles(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source, _ := issue860CandidateFixture(t)
 	subject := api.TorrentSubject{SourcePath: source}
-	inventory, complete, err := torrent.ResolveSubmissionContentInventory(subject)
-	if err != nil || !complete {
-		t.Fatalf("source inventory missing: %v", err)
-	}
-	fingerprint, err := api.CanonicalWorkflowFingerprint(inventory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	retained := &api.TorrentSourceSizeScan{Inventory: fingerprint, ScannedAt: time.Now()}
 	clients := &issue860Client{}
 	builder := workflowUploadPlanBuilder{clients: clients}
-	upload := api.UploadSubject{ClientSearchPerformed: true, ClientSourceSizeScan: retained}
-
-	// Even a scan with no client candidates is evidence, not an absent scan.
+	upload := api.UploadSubject{ClientSearchPerformed: true}
 	_, scan, err := builder.verifyWorkflowTorrentSource(ctx, upload, subject)
-	if err != nil || scan == nil || clients.searches != 0 {
-		t.Fatalf("exact preparation scan was not reused: searches=%d scan=%v err=%v", clients.searches, scan, err)
+	if err != nil || scan == nil || clients.searches != 1 {
+		t.Fatalf("first comparison: searches=%d scan=%v err=%v", clients.searches, scan, err)
 	}
-	retained.Candidates = []api.TorrentSourceSizeEvidence{{Status: api.TorrentSourceSizeMismatched}}
-	if _, _, err = builder.verifyWorkflowTorrentSource(ctx, upload, subject); !errors.Is(err, errTorrentSourceChanged) || clients.searches != 0 {
-		t.Fatalf("known disagreement lost or searched again: searches=%d err=%v", clients.searches, err)
+	execution := &workflowUploadExecution{verifyTorrentSource: func(ctx context.Context) error {
+		_, _, err := builder.verifyWorkflowTorrentSource(ctx, upload, subject)
+		return err
+	}}
+	clients.result.TorrentSourceSizes = []api.TorrentSourceSizeEvidence{{Status: api.TorrentSourceSizeMismatched}}
+	if err := execution.VerifyTorrentSource(ctx); !errors.Is(err, errTorrentSourceChanged) || clients.searches != 2 {
+		t.Fatalf("new disagreement after review was missed: searches=%d err=%v", clients.searches, err)
 	}
-	retained.ScannedAt = time.Now().Add(-workflowUploadPlanTTL)
-	if _, _, err = builder.verifyWorkflowTorrentSource(ctx, upload, subject); err != nil || clients.searches != 1 {
-		t.Fatalf("expired inventory scan was reused: searches=%d err=%v", clients.searches, err)
-	}
-	retained.ScannedAt = time.Now()
-	// The canonical inventory changes when a selected local file changes length.
-	f, err := os.OpenFile(inventory.Files[0].LocalPath, os.O_WRONLY|os.O_APPEND, 0)
+}
+
+func TestWorkflowIgnoreClientSourceHashesLocalFiles(t *testing.T) {
+	t.Parallel()
+	source, candidates := issue860CandidateFixture(t)
+	root := t.TempDir()
+	cache, err := torrent.TempTorrentPath(root, source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, writeErr := f.WriteString("x")
-	if err := errors.Join(writeErr, f.Close()); err != nil {
+	data, err := os.ReadFile(candidates[0].Path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = builder.verifyWorkflowTorrentSource(ctx, upload, subject); err != nil || clients.searches != 2 {
-		t.Fatalf("changed inventory reused stale evidence: searches=%d err=%v", clients.searches, err)
+	if err = os.MkdirAll(filepath.Dir(cache), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(cache, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clients := &issue860Client{}
+	builder := workflowUploadPlanBuilder{torrents: torrent.NewService(api.NopLogger{}, root), clients: clients}
+	upload := api.UploadSubject{ClientSearchPolicy: api.ClientSearchPolicy{IgnoreSource: true}}
+	hashed := false
+	ctx := api.WithUploadProgressReporter(t.Context(), func(update api.UploadProgressUpdate) {
+		hashed = hashed || update.TotalPieces > 0
+	})
+	if _, err := builder.prepareWorkflowTorrent(ctx, upload, api.TorrentSubject{SourcePath: source}, nil); err != nil || !hashed || clients.searches != 0 {
+		t.Fatalf("ignore did not generate a local torrent: hashed=%t searches=%d err=%v", hashed, clients.searches, err)
 	}
 }

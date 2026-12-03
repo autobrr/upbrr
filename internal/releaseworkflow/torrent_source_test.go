@@ -49,6 +49,10 @@ func torrentSourceTestSources() api.ClientTorrentSources {
 	}, []api.ClientTorrentCandidate{{
 		Client:   "client-one",
 		InfoHash: torrentSourceMatchedHash,
+	}, {
+		Client:            "client-two",
+		InfoHash:          torrentSourceRenamedHash,
+		AlternativeLayout: true,
 	}}, "", "", false)
 }
 
@@ -58,7 +62,7 @@ func torrentSourceTestPreparer(record func(api.PrepareInput)) ReleasePreparerFun
 	base := preparer.PrepareFunc
 	preparer.PrepareFunc = func(ctx context.Context, input api.PrepareInput) (api.PrepareResult, error) {
 		record(input)
-		if input.Search.InfoHash == "" && input.Search.Client == nil {
+		if input.Search.InfoHash == "" && !input.Search.IgnoreSource {
 			return api.PrepareResult{}, &api.TorrentSourceSelectionRequiredError{SourcePath: input.SourcePath, Sources: torrentSourceTestSources()}
 		}
 		return base(ctx, input)
@@ -74,6 +78,7 @@ func TestPreparationPinsChosenClientTorrent(t *testing.T) {
 		restateInput bool
 		wantHash     string
 		wantClient   string
+		wantIgnore   bool
 	}{
 		{
 			name:         "torrent",
@@ -85,7 +90,7 @@ func TestPreparationPinsChosenClientTorrent(t *testing.T) {
 		{
 			name:       "ignore clients",
 			choice:     api.TorrentSourceIgnoreClients,
-			wantClient: "none",
+			wantIgnore: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -151,7 +156,8 @@ func TestPreparationPinsChosenClientTorrent(t *testing.T) {
 			last := inputs[len(inputs)-1]
 			mu.Unlock()
 			if prepared.Release == nil || prepared.Workflow.Status != api.WorkflowStatusActive ||
-				last.Search.InfoHash != test.wantHash || last.Search.Client == nil || *last.Search.Client != test.wantClient {
+				last.Search.InfoHash != test.wantHash || last.Search.SourceClient != test.wantClient || last.Search.IgnoreSource != test.wantIgnore ||
+				last.Search.Client != nil {
 				t.Fatalf("prepared status=%s release=%t search=%#v", prepared.Workflow.Status, prepared.Release != nil, last.Search)
 			}
 
@@ -164,6 +170,14 @@ func TestPreparationPinsChosenClientTorrent(t *testing.T) {
 			})
 			if err != nil || repeated.Workflow.Revision != prepared.Workflow.Revision {
 				t.Fatalf("pinned preparation was not stable: revision %d -> %d err=%v", prepared.Workflow.Revision, repeated.Workflow.Revision, err)
+			}
+			if _, err := module.Continue(t.Context(), testOwnerID, api.ContinueReleaseWorkflowRequest{
+				Authority:      &api.WorkflowAuthority{WorkflowID: prepared.Workflow.ID, ExpectedRevision: prepared.Workflow.Revision},
+				IdempotencyKey: "assess-prepared-source",
+				Goal:           api.WorkflowGoalTrackersAssessed,
+				Intent:         api.WorkflowIntent{Preparation: &input},
+			}); err != nil {
+				t.Fatalf("continuation lost the accepted search policy: %v", err)
 			}
 		})
 	}
@@ -211,9 +225,15 @@ func TestTorrentSourceChoiceRejectsUnofferedTorrentAndCancels(t *testing.T) {
 func TestChosenTorrentThatCannotBeUsedIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	preparer := testPreparer()
-	preparer.PrepareFunc = func(_ context.Context, input api.PrepareInput) (api.PrepareResult, error) {
+	base := preparer.PrepareFunc
+	sawPin := false
+	preparer.PrepareFunc = func(ctx context.Context, input api.PrepareInput) (api.PrepareResult, error) {
 		if input.Search.InfoHash != "" {
+			sawPin = true
 			return api.PrepareResult{}, &api.ClientTorrentPinError{InfoHash: input.Search.InfoHash, Reason: "it was not found in the searched clients"}
+		}
+		if sawPin && !input.Controls.RequireTorrentSourceChoice {
+			return base(ctx, input)
 		}
 		return api.PrepareResult{}, &api.TorrentSourceSelectionRequiredError{SourcePath: input.SourcePath, Sources: torrentSourceTestSources()}
 	}
@@ -271,7 +291,7 @@ func TestExplicitInfoHashOverridesRecordedTorrentChoice(t *testing.T) {
 func TestCompositeTorrentSourceFeedbackResumesPreparation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	module, _, uploads := newCompositeUploadTestModule(t)
+	module, repository, uploads := newCompositeUploadTestModule(t)
 	var mu sync.Mutex
 	var pinned []api.ClientSearchPolicy
 	module.preparer = torrentSourceTestPreparer(func(input api.PrepareInput) {
@@ -308,7 +328,14 @@ func TestCompositeTorrentSourceFeedbackResumesPreparation(t *testing.T) {
 	mu.Lock()
 	last := pinned[len(pinned)-1]
 	mu.Unlock()
-	if prepared.Release == nil || last.InfoHash != torrentSourceMatchedHash || last.Client == nil || *last.Client != "client-one" {
+	if prepared.Release == nil || last.InfoHash != torrentSourceMatchedHash || last.SourceClient != "client-one" || last.Client != nil {
 		t.Fatalf("composite did not prepare with the chosen torrent: release=%t search=%#v", prepared.Release != nil, last)
+	}
+	state, err := repository.Load(ctx, testOwnerID, prepared.Workflow.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := module.hydrateCompositePreparedRelease(ctx, testOwnerID, prepared, &state); err != nil {
+		t.Fatalf("composite worker could not hydrate the selected source: %v", err)
 	}
 }

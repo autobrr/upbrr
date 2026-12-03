@@ -4357,7 +4357,17 @@ func (m *Module) prepareRelease(
 		state.TorrentSourceSelection = nil
 		command.Input.Search = requestedSearch
 		resolved.Input.Search = requestedSearch
+		resolved.Input.Controls.RequireTorrentSourceChoice = true
+		resolved.Input.Force = true
 		prepared, err = m.preparer.PrepareResolved(ctx, resolved)
+		if err == nil {
+			err = &api.TorrentSourceSelectionRequiredError{SourcePath: command.Input.SourcePath}
+		}
+		if required, ok := errors.AsType[*api.TorrentSourceSelectionRequiredError](err); ok {
+			next := *required
+			next.Prompt = "The selected client torrent is unavailable. Choose a torrent source again."
+			err = &next
+		}
 	}
 	if err != nil {
 		if stale, ok := errors.AsType[*api.StaleContentCorrectionsError](err); ok {
@@ -4514,6 +4524,7 @@ func (m *Module) prepareRelease(
 	state.Workflow.RequiredActions = nil
 	state.Workflow.Failures = nil
 	retainedInput := command.Input
+	retainedInput.Search = requestedSearch
 	retainedInput.ExternalFreshness = api.ExternalFreshnessReuse
 	state.PreparationInput = &retainedInput
 	state.PreparationDemand = command.Input.MetadataRequirements
@@ -8767,6 +8778,12 @@ func (m *Module) preparedUploadsForExecution(
 			Message:   "Workflow inputs no longer match the exact reviewed upload plan. Prepare and review uploads again.",
 			Recovery:  api.OperationRecoveryReviewAgain,
 		}, ErrInvalidTransition)
+	}
+	if verifier, ok := prepared.execution.(interface{ VerifyTorrentSource(context.Context) error }); ok {
+		if err := verifier.VerifyTorrentSource(ctx); err != nil {
+			_ = prepared.Release()
+			return preparedUploads{}, fmt.Errorf("release workflow recheck reviewed torrent source: %w", err)
+		}
 	}
 	result := *prepared
 	return result, nil

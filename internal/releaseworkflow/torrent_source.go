@@ -33,16 +33,15 @@ func applyTorrentSourceSelection(state *State, input *api.PrepareInput) bool {
 		return false
 	}
 	if selection.Ignore {
-		input.Search.Client = new("none")
+		input.Search.IgnoreSource = true
 		return true
 	}
 	input.Search.InfoHash = selection.InfoHash
-	input.Search.Client = new(selection.Client)
+	input.Search.SourceClient = selection.Client
 	return true
 }
 
-// torrentSourceActionOptions offers only torrents whose sizes match the selected
-// files, because a pinned torrent must be reusable for this source.
+// torrentSourceActionOptions offers exports usable with the strict pin policy.
 func torrentSourceActionOptions(sources api.ClientTorrentSources) []api.RequiredActionOption {
 	var options []api.RequiredActionOption
 	for _, group := range sources.Groups {
@@ -50,9 +49,7 @@ func torrentSourceActionOptions(sources api.ClientTorrentSources) []api.Required
 			continue
 		}
 		for _, torrent := range group.Torrents {
-			// A torrent found only by size may name its files differently; its
-			// export cannot supply this source, so choosing it would fail.
-			if !torrent.Reusable {
+			if !torrent.Pinnable {
 				continue
 			}
 			label := fmt.Sprintf("Use %s on %s", torrent.Name, torrent.Client)
@@ -94,11 +91,10 @@ func (m *Module) blockForTorrentSourceSelection(
 		Kind:             api.RequiredActionSelectTorrentSource,
 		Status:           api.RequiredActionStatusPending,
 		WorkflowRevision: nextRevision,
-		Prompt: "Client torrents disagree with the selected files' sizes. " +
-			"Choose the torrent to use; it is carried through upload and other torrents must match its sizes.",
-		TorrentSources: &sources,
-		Options:        torrentSourceActionOptions(sources),
-		CreatedAt:      now,
+		Prompt:           required.Error(),
+		TorrentSources:   &sources,
+		Options:          torrentSourceActionOptions(sources),
+		CreatedAt:        now,
 	}}
 	state.Workflow.Failures = nil
 	return nil

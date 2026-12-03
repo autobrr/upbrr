@@ -81,7 +81,7 @@ func TestSizeSearchFindsRenamedHardlinkedTorrents(t *testing.T) {
 				{
 					Hash:        "dddddddddddddddddddddddddddddddddddddddd",
 					Name:        "Unrelated.mkv",
-					ContentPath: source,
+					ContentPath: filepath.Join(filepath.Dir(source), "Unrelated.mkv"),
 					TotalSize:   info.Size() + 1,
 				},
 			})

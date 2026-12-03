@@ -253,7 +253,9 @@ func (m *Module) Continue(
 				input = state.PreparationInput
 			}
 			if input != nil {
-				if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, *input, state.PreparationDemand); err != nil {
+				effective := *input
+				applyTorrentSourceSelection(&state, &effective)
+				if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, effective, state.PreparationDemand); err != nil {
 					return CommandResult{}, err
 				}
 			}
@@ -308,7 +310,9 @@ func (m *Module) Continue(
 	}
 	if current.Release != nil && request.Intent.Preparation != nil &&
 		continuationPreparationSatisfied(current.Release, request.Intent.Preparation) {
-		if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, *request.Intent.Preparation, state.PreparationDemand); err != nil {
+		effective := *request.Intent.Preparation
+		applyTorrentSourceSelection(&state, &effective)
+		if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, effective, state.PreparationDemand); err != nil {
 			return CommandResult{}, err
 		}
 	}

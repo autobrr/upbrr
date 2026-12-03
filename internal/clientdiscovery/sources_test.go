@@ -89,6 +89,20 @@ func TestResolveSourcesUsesPinnedTorrentStrictly(t *testing.T) {
 		resolved.TorrentPath != "pinned.torrent" || !resolved.TorrentDataVerified {
 		t.Fatalf("pinned exact torrent lost: %+v err=%v", resolved, err)
 	}
+	withUnavailable := comparedEvidence()
+	withUnavailable.TorrentSourceSizes = append([]api.TorrentSourceSizeEvidence{{
+		Client:   "default",
+		InfoHash: pinnedHash,
+		Status:   api.TorrentSourceSizeUnavailable,
+	}}, withUnavailable.TorrentSourceSizes...)
+	resolved, _, err = ResolveSources(withUnavailable, api.ClientSearchPolicy{InfoHash: pinnedHash}, "Example.mkv")
+	if err != nil || len(resolved.TorrentCandidates) != 1 || resolved.TorrentCandidates[0].Client != "one" {
+		t.Fatalf("unavailable default masked the valid copy: %+v, %v", resolved.TorrentCandidates, err)
+	}
+	summary := api.GroupClientTorrents(resolved.TorrentSourceSizes, resolved.TorrentCandidates, "one", pinnedHash, false)
+	if len(summary.Groups[0].Torrents) != 2 || !summary.Groups[0].Torrents[1].Reusable || summary.Groups[0].Torrents[1].Selected {
+		t.Fatalf("pin changed its sibling's layout eligibility: %+v", summary.Groups[0])
+	}
 
 	for _, test := range []struct {
 		name   string

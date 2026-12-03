@@ -6,7 +6,6 @@ package preparationstate
 import (
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -32,11 +31,10 @@ const (
 // generation. It is never persisted in public prepared-release storage or
 // exposed through transport DTOs.
 type ClientEvidenceSnapshot struct {
-	Disposition         ClientEvidenceDisposition
-	Policy              api.ClientSearchPolicy
-	ForcedRecheck       bool
-	SourceSizeScannedAt time.Time
-	Result              api.ClientSearchResult
+	Disposition   ClientEvidenceDisposition
+	Policy        api.ClientSearchPolicy
+	ForcedRecheck bool
+	Result        api.ClientSearchResult
 }
 
 // CloneClientEvidenceSnapshot returns a fully detached private snapshot.
@@ -44,6 +42,7 @@ func CloneClientEvidenceSnapshot(value ClientEvidenceSnapshot) ClientEvidenceSna
 	value.Policy.Client = cloneClientEvidenceString(value.Policy.Client)
 	value.Result.TrackerIDs = cloneClientEvidenceStringMap(value.Result.TrackerIDs)
 	value.Result.MatchedTrackers = append([]string(nil), value.Result.MatchedTrackers...)
+	value.Result.MetadataMatchedTrackers = slices.Clone(value.Result.MetadataMatchedTrackers)
 	value.Result.TorrentComments = cloneClientEvidenceTorrentMatches(value.Result.TorrentComments)
 	value.Result.TorrentCandidates = append([]api.ClientTorrentCandidate(nil), value.Result.TorrentCandidates...)
 	value.Result.TorrentSourceSizes = slices.Clone(value.Result.TorrentSourceSizes)

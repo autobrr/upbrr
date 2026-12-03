@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 )
 
 // TorrentSourceSizeStatus reports what the selected files establish about one client torrent.
@@ -41,15 +40,8 @@ type TorrentSourceSizeEvidence struct {
 	// SameFiles reports that every selected file is this torrent's file on disk,
 	// such as a hardlink, rather than only a file of the same size.
 	SameFiles bool `json:"sameFiles,omitempty"`
-}
-
-// TorrentSourceSizeScan retains a size comparison for one exact local inventory.
-// An empty candidate list is meaningful when the scan actually ran.
-type TorrentSourceSizeScan struct {
-	Inventory        WorkflowFingerprint
-	ScannedAt        time.Time
-	Candidates       []TorrentSourceSizeEvidence
-	SearchIncomplete bool
+	// Reusable survives narrowing the upload candidates to a selected source.
+	Reusable bool `json:"-"`
 }
 
 // ClientTorrentLocation identifies one client torrent and where the client saves it.
@@ -65,6 +57,7 @@ type ClientTorrentLocation struct {
 	// Reusable marks a torrent whose file layout matches the selected source, so
 	// its export can be used for this release.
 	Reusable bool `json:"reusable,omitempty"`
+	Pinnable bool `json:"-"`
 	// Selected marks the torrent pinned by --infohash or an explicit choice.
 	Selected bool `json:"selected,omitempty"`
 }
@@ -120,9 +113,11 @@ func GroupClientTorrents(
 	sources := ClientTorrentSources{Groups: []ClientTorrentGroup{}, SearchIncomplete: incomplete}
 	index := make(map[string]int)
 	for _, item := range evidence {
-		reusable := item.Status == TorrentSourceSizeMatched && slices.ContainsFunc(candidates, func(candidate ClientTorrentCandidate) bool {
-			return strings.EqualFold(candidate.InfoHash, item.InfoHash) && (candidate.Client == "" || candidate.Client == item.Client)
+		candidateIndex := slices.IndexFunc(candidates, func(candidate ClientTorrentCandidate) bool {
+			return !candidate.AlternativeLayout && strings.EqualFold(candidate.InfoHash, item.InfoHash) &&
+				(candidate.Client == "" || candidate.Client == item.Client)
 		})
+		reusable := item.Status == TorrentSourceSizeMatched && (item.Reusable || candidateIndex >= 0)
 		var builder strings.Builder
 		builder.WriteString(string(item.Status))
 		if reusable {
@@ -155,6 +150,7 @@ func GroupClientTorrents(
 			PieceLength: item.PieceLength,
 			SameFiles:   item.SameFiles,
 			Reusable:    reusable,
+			Pinnable:    reusable && candidateIndex >= 0 && !candidates[candidateIndex].NeedsTailHash,
 			Selected: selectedHash != "" && strings.EqualFold(item.InfoHash, selectedHash) &&
 				(selectedClient == "" || item.Client == selectedClient),
 		})
@@ -188,9 +184,13 @@ func GroupClientTorrents(
 type TorrentSourceSelectionRequiredError struct {
 	SourcePath string
 	Sources    ClientTorrentSources
+	Prompt     string
 }
 
-func (*TorrentSourceSelectionRequiredError) Error() string {
+func (e *TorrentSourceSelectionRequiredError) Error() string {
+	if e.Prompt != "" {
+		return e.Prompt
+	}
 	return "client torrents disagree with the selected files' sizes; choose the torrent to use"
 }
 

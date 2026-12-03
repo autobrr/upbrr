@@ -41,7 +41,7 @@ test("CLI full upload approves trackers before downstream work", async () => {
       releaseWorkflowParityFixture.expectedTrackerUploads,
     );
     expect(workspace.fake.counters.clientSearches).toBe(
-      releaseWorkflowParityFixture.expectedClientSearches,
+      releaseWorkflowParityFixture.expectedClientSearchesForReviewedUpload,
     );
     expect(workspace.fake.counters.clientInjections).toBe(0);
   } finally {
@@ -132,7 +132,7 @@ test("CLI skips an auth-blocked tracker while uploading a ready sibling", async 
     );
     expect(workspace.fake.counters.trackerUploads).toBe(1);
     expect(workspace.fake.counters.clientSearches).toBe(
-      releaseWorkflowParityFixture.expectedClientSearches,
+      releaseWorkflowParityFixture.expectedClientSearchesForReviewedUpload,
     );
     expect(workspace.fake.counters.clientInjections).toBe(0);
     expect(await readE2EAuthCounters(workspace)).toEqual({
