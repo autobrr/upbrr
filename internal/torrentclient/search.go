@@ -149,17 +149,11 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 	if meta.CompareSourceSizes {
 		meta.FindAllCandidates = true
 	}
-	if meta.RequireInfoHash && (meta.InfoHash == "" || meta.FindAllCandidates || namedSearchClient(meta.ClientOverrides) == "") {
-		return api.ClientSearchResult{}, internalerrors.ErrInvalidInput
-	}
 	if meta.InfoHash != "" && !meta.FindAllCandidates {
 		if selected, found, lookupErr := s.searchRequestedTorrent(ctx, meta); lookupErr != nil {
 			return api.ClientSearchResult{}, lookupErr
 		} else if found {
 			return selected, nil
-		}
-		if meta.RequireInfoHash {
-			return api.ClientSearchResult{}, internalerrors.ErrNotFound
 		}
 		if name := namedSearchClient(meta.ClientOverrides); name != "" {
 			s.logger.Errorf(
@@ -177,8 +171,13 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 	if infoHashRetry {
 		clients = resolveInfoHashSearchClients(s.cfg, meta.ClientOverrides)
 	}
-	// Policy-driven retries keep the lookup's client scope but remove its hash
-	// filter when the preferred artifact cannot satisfy tracker limits.
+	// A size comparison searches the pinned hash exactly and its name-matched
+	// siblings. Policy-driven retries keep the lookup's client scope but remove
+	// its hash filter when the preferred artifact cannot satisfy tracker limits.
+	pinned := ""
+	if meta.CompareSourceSizes {
+		pinned = meta.InfoHash
+	}
 	meta.InfoHash = ""
 
 	result = api.ClientSearchResult{PieceSizeConstraint: "16MiB"}
@@ -235,6 +234,21 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 		}
 
 		clientResult, matches, err := s.searchQbitClient(ctx, name, clientCfg, meta, inventory)
+		if err == nil && pinned != "" {
+			pinnedMeta := meta
+			pinnedMeta.InfoHash = pinned
+			pinnedResult, pinnedMatches, pinErr := s.searchQbitClient(ctx, name, clientCfg, pinnedMeta, inventory)
+			switch {
+			case pinErr == nil:
+				clientResult, matches = mergePinnedClientResult(pinned, pinnedResult, pinnedMatches, clientResult, matches)
+			case ctx.Err() != nil || errors.Is(pinErr, internalerrors.ErrClientRecheckFailed):
+				err = pinErr
+			default:
+				// Keep this client's sibling evidence; the pin is then unverified here.
+				result.SourceSizeSearchIncomplete = true
+				s.logger.Debugf("clients: pinned torrent lookup unavailable client=%s", name)
+			}
+		}
 		if err != nil {
 			if (infoHashRetry || meta.CompareSourceSizes) && ctx.Err() == nil && !errors.Is(err, internalerrors.ErrClientRecheckFailed) {
 				result.SourceSizeSearchIncomplete = result.SourceSizeSearchIncomplete || meta.CompareSourceSizes
@@ -262,8 +276,11 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 
 		if clientResult.TorrentPath != "" {
 			if candidate, err := metainfo.LoadFromFile(clientResult.TorrentPath); err == nil {
-				if info, err := candidate.UnmarshalInfo(); err == nil &&
-					(result.TorrentPath == "" || shouldReplaceBest(info.PieceLength, bestPiece)) {
+				// A pinned exact torrent outranks siblings with better piece sizes.
+				pinnedPath := pinned != "" && strings.EqualFold(normalizeQbitHash(clientResult.InfoHash), pinned)
+				bestPinned := pinned != "" && strings.EqualFold(normalizeQbitHash(result.InfoHash), pinned)
+				if info, err := candidate.UnmarshalInfo(); err == nil && !bestPinned &&
+					(result.TorrentPath == "" || pinnedPath || shouldReplaceBest(info.PieceLength, bestPiece)) {
 					bestPiece = info.PieceLength
 					result.InfoHash = clientResult.InfoHash
 					result.TorrentPath = clientResult.TorrentPath
@@ -304,6 +321,34 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 	logPathedSearchMatches(s.logger, allMatches)
 
 	return result, nil
+}
+
+// mergePinnedClientResult replaces name-search evidence for the pinned hash with
+// the exact lookup, whose export validation is strict about the source layout.
+func mergePinnedClientResult(
+	pinned string,
+	exact api.ClientSearchResult,
+	exactMatches []api.TorrentMatch,
+	scanned api.ClientSearchResult,
+	scannedMatches []api.TorrentMatch,
+) (api.ClientSearchResult, []api.TorrentMatch) {
+	samePinned := func(hash string) bool { return strings.EqualFold(normalizeQbitHash(hash), pinned) }
+	scanned.TorrentSourceSizes = append(slices.Clone(exact.TorrentSourceSizes), slices.DeleteFunc(
+		slices.Clone(scanned.TorrentSourceSizes),
+		func(item api.TorrentSourceSizeEvidence) bool { return samePinned(item.InfoHash) },
+	)...)
+	scanned.TorrentCandidates = append(slices.Clone(exact.TorrentCandidates), slices.DeleteFunc(
+		slices.Clone(scanned.TorrentCandidates),
+		func(item api.ClientTorrentCandidate) bool { return samePinned(item.InfoHash) },
+	)...)
+	if exact.TorrentPath != "" || samePinned(scanned.InfoHash) {
+		scanned.InfoHash, scanned.TorrentPath, scanned.TorrentDataVerified = exact.InfoHash, exact.TorrentPath, exact.TorrentDataVerified
+	}
+	matches := append(slices.Clone(exactMatches), slices.DeleteFunc(
+		slices.Clone(scannedMatches),
+		func(match api.TorrentMatch) bool { return samePinned(match.Hash) },
+	)...)
+	return scanned, matches
 }
 
 // searchRequestedTorrent tries the default client before other available clients.
@@ -1495,13 +1540,15 @@ func (s *Service) selectValidTorrent(
 	if len(matches) == 0 {
 		return selection, nil
 	}
-	recordSizes := func(match api.TorrentMatch, hash string, data []byte) (matched bool) {
+	// recordSizes reports matched without an inventory so ordinary discovery is unchanged.
+	recordSizes := func(match api.TorrentMatch, hash string, data []byte) api.TorrentSourceSizeStatus {
 		if inventory == nil || len(inventory.Files) == 0 {
-			return true
+			return api.TorrentSourceSizeMatched
 		}
 		evidence := api.TorrentSourceSizeEvidence{
 			Name:     redaction.RedactValue(match.Name, nil),
 			InfoHash: hash,
+			SavePath: redaction.RedactValue(strings.TrimSpace(match.SavePath), nil),
 			Status:   api.TorrentSourceSizeUnavailable,
 		}
 		if len(data) > 0 {
@@ -1512,7 +1559,7 @@ func (s *Service) selectValidTorrent(
 			}
 		}
 		selection.sizes = append(selection.sizes, evidence)
-		return evidence.Status == api.TorrentSourceSizeMatched
+		return evidence.Status
 	}
 	considerClientMatch := func(match api.TorrentMatch, contentValidated bool) bool {
 		// Folder-only hints identify a container, not the selected file. They
@@ -1745,7 +1792,9 @@ func (s *Service) selectValidTorrent(
 			continue
 		}
 
-		sizesMatch := recordSizes(match, normalizedHash, data)
+		// A size mismatch still records existing-client duplicate evidence,
+		// but the export can never become a reuse candidate.
+		sizes := recordSizes(match, normalizedHash, data)
 		validation := validateTorrentData(meta, normalizedHash, data)
 		if !validation.clientMatch {
 			if validation.reason != "" {
@@ -1758,7 +1807,7 @@ func (s *Service) selectValidTorrent(
 			s.logger.Tracef("clients: exported torrent infohash mismatch for %s", normalizedHash)
 			continue
 		}
-		if !considerClientMatch(match, validation.matchesSourceContent()) || !sizesMatch {
+		if !considerClientMatch(match, validation.matchesSourceContent()) || sizes != api.TorrentSourceSizeMatched {
 			continue
 		}
 		if err := forceRecheckValidated(normalizedHash); err != nil {

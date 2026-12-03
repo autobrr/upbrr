@@ -5,59 +5,101 @@ package releaseworkflow
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-type torrentSourceDecision struct {
-	Release api.ReleaseSnapshotRef
-	Action  api.RequiredActionID
-	Choice  TorrentSourceChoice
+// torrentSourceSelection records the preparation answer for one source. An
+// answered selection pins InfoHash on Client, or Ignore excludes every client.
+type torrentSourceSelection struct {
+	SourcePath string
+	Action     api.RequiredActionID
+	Answered   bool
+	Ignore     bool
+	Client     string
+	InfoHash   string
 }
 
-// blockForTorrentSourceConflict exposes a comparison as a global required
-// action rather than permitting any lane to execute or create a fallback.
-func (m *Module) blockForTorrentSourceConflict(state *State, revision api.WorkflowRevision, now time.Time, cause error) (CommandResult, error) {
-	var conflict *TorrentSourceConflictError
-	if !errors.As(cause, &conflict) || state.Workflow.Release == nil {
-		return CommandResult{}, cause
+// applyTorrentSourceSelection pins an answered choice for the same source. An
+// explicit infohash in the request remains authoritative.
+func applyTorrentSourceSelection(state *State, input *api.PrepareInput) bool {
+	selection := state.TorrentSourceSelection
+	if selection == nil || !selection.Answered || strings.TrimSpace(input.Search.InfoHash) != "" ||
+		strings.TrimSpace(selection.SourcePath) != strings.TrimSpace(input.SourcePath) {
+		return false
 	}
-	id, err := m.newID("torrent-source")
+	if selection.Ignore {
+		input.Search.Client = new("none")
+		return true
+	}
+	input.Search.InfoHash = selection.InfoHash
+	input.Search.Client = new(selection.Client)
+	return true
+}
+
+// torrentSourceActionOptions offers only torrents whose sizes match the selected
+// files, because a pinned torrent must be reusable for this source.
+func torrentSourceActionOptions(sources api.ClientTorrentSources) []api.RequiredActionOption {
+	var options []api.RequiredActionOption
+	for _, group := range sources.Groups {
+		if group.Status != api.TorrentSourceSizeMatched {
+			continue
+		}
+		for _, torrent := range group.Torrents {
+			label := fmt.Sprintf("Use %s on %s", torrent.Name, torrent.Client)
+			if torrent.SavePath != "" {
+				label += " at " + torrent.SavePath
+			}
+			options = append(options, api.RequiredActionOption{
+				Value: api.TorrentSourceOptionValue(torrent.Client, torrent.InfoHash),
+				Label: label + " (" + torrent.InfoHash + ")",
+			})
+		}
+	}
+	return append(options,
+		api.RequiredActionOption{Value: api.TorrentSourceIgnoreClients, Label: "Don't use a client torrent; create a new torrent from the local files"},
+		api.RequiredActionOption{Value: api.TorrentSourceConflictCancel, Label: "Cancel"},
+	)
+}
+
+// blockForTorrentSourceSelection replaces workflow failures with one pending,
+// revision-bound torrent choice and marks preparation blocked.
+func (m *Module) blockForTorrentSourceSelection(
+	state *State,
+	nextRevision api.WorkflowRevision,
+	now time.Time,
+	input api.PrepareInput,
+	required *api.TorrentSourceSelectionRequiredError,
+) error {
+	actionID, err := m.newID("action")
 	if err != nil {
-		return CommandResult{}, err
+		return err
 	}
-	prompt := "Compare the torrent source sizes below, then select a matching reusable torrent or cancel."
-	if len(conflict.Options) == 1 {
-		prompt = "No matching torrent can be reused. Check the source sizes below, then cancel."
-	}
-	action := api.RequiredAction{
-		ID:                    api.RequiredActionID(id),
-		Kind:                  api.RequiredActionSelectTorrentSource,
-		Status:                api.RequiredActionStatusPending,
-		WorkflowRevision:      revision,
-		CreatedAt:             now,
-		Prompt:                prompt,
-		TorrentSourceConflict: &conflict.Conflict,
-		Options:               conflict.Options,
-	}
-	state.TorrentSourceDecision = &torrentSourceDecision{
-		Release: *state.Workflow.Release,
-		Action:  action.ID,
-		Choice:  TorrentSourceChoice{Fingerprint: conflict.Fingerprint},
-	}
-	state.Workflow.DryRun = nil
-	state.Workflow.RequiredActions = slices.DeleteFunc(state.Workflow.RequiredActions, func(a api.RequiredAction) bool {
-		return a.Kind == api.RequiredActionSelectTorrentSource
-	})
-	state.Workflow.RequiredActions = append(state.Workflow.RequiredActions, action)
+	sources := required.Sources
+	state.TorrentSourceSelection = &torrentSourceSelection{SourcePath: strings.TrimSpace(input.SourcePath), Action: api.RequiredActionID(actionID)}
+	retained := input
+	state.PreparationInput = &retained
 	state.Workflow.Status = api.WorkflowStatusBlocked
-	return CommandResult{}, nil
+	state.Workflow.RequiredActions = []api.RequiredAction{{
+		ID:               api.RequiredActionID(actionID),
+		Kind:             api.RequiredActionSelectTorrentSource,
+		Status:           api.RequiredActionStatusPending,
+		WorkflowRevision: nextRevision,
+		Prompt: "Client torrents disagree with the selected files' sizes. " +
+			"Choose the torrent to use; it is carried through upload and other torrents must match its sizes.",
+		TorrentSources: &sources,
+		Options:        torrentSourceActionOptions(sources),
+		CreatedAt:      now,
+	}}
+	state.Workflow.Failures = nil
+	return nil
 }
 
+// resolveTorrentSourceAction records the choice. The next preparation applies it.
 func (m *Module) resolveTorrentSourceAction(
 	ctx context.Context,
 	ownerID string,
@@ -66,9 +108,8 @@ func (m *Module) resolveTorrentSourceAction(
 	answer api.RequiredActionAnswer,
 ) (CommandResult, error) {
 	action := state.Workflow.RequiredActions[index]
-	decision := state.TorrentSourceDecision
-	if decision == nil || decision.Action != action.ID || decision.Choice.Value != "" ||
-		state.Workflow.Release == nil || decision.Release != *state.Workflow.Release ||
+	selection := state.TorrentSourceSelection
+	if selection == nil || selection.Action != action.ID || selection.Answered ||
 		answer.WorkflowRevision != action.WorkflowRevision || len(answer.SelectedValues) != 1 ||
 		answer.TextValue != nil || answer.Confirmed != nil {
 		return CommandResult{}, fmt.Errorf("%w: torrent source requires a current explicit choice", ErrInvalidTransition)
@@ -77,18 +118,22 @@ func (m *Module) resolveTorrentSourceAction(
 	if !slices.ContainsFunc(action.Options, func(option api.RequiredActionOption) bool { return option.Value == value }) {
 		return CommandResult{}, fmt.Errorf("%w: torrent source choice is not available", ErrInvalidTransition)
 	}
-	if value == api.TorrentSourceConflictCancel {
-		// Cancellation clears the current result reference with its dependencies.
-		// The prior immutable upload result remains in state.UploadResults.
+	switch value {
+	case api.TorrentSourceConflictCancel:
 		return m.cancelWorkflow(ctx, ownerID, state)
+	case api.TorrentSourceIgnoreClients:
+		selection.Ignore = true
+	default:
+		client, infoHash, ok := api.ParseTorrentSourceOptionValue(value)
+		if !ok {
+			return CommandResult{}, fmt.Errorf("%w: torrent source choice is malformed", ErrInvalidTransition)
+		}
+		selection.Client, selection.InfoHash = client, infoHash
 	}
-	decision.Choice.Value = value
+	selection.Answered = true
 	state.Workflow.RequiredActions = slices.Delete(state.Workflow.RequiredActions, index, index+1)
 	if !hasPendingRequiredAction(state.Workflow.RequiredActions) {
 		state.Workflow.Status = api.WorkflowStatusActive
-		if state.Workflow.UploadResult != nil {
-			state.Workflow.Status = api.WorkflowStatusCompleted
-		}
 	}
 	return CommandResult{}, nil
 }

@@ -483,8 +483,11 @@ func (s e2eMetadataService) CollectPreparationEvidence(ctx context.Context, requ
 				KeepFolder:         input.Policy.KeepFolder,
 				Policy:             input.Search,
 				ForceRecheck:       input.Controls.ForceRecheck,
-				CompareSourceSizes: input.Search.InfoHash == "" && (input.Controls.ForceRecheck == nil || !*input.Controls.ForceRecheck),
+				CompareSourceSizes: true,
 			})
+			if err == nil {
+				evidence, _, err = clientdiscovery.ResolveSources(evidence, input.Search, sourcePath)
+			}
 			if err != nil {
 				return preparationstate.State{}, fmt.Errorf("e2e metadata: discover client evidence: %w", err)
 			}
@@ -853,8 +856,11 @@ func (s e2eMetadataService) HydrateClientEvidence(
 		KeepFolder:         request.Input.Policy.KeepFolder,
 		Policy:             request.Input.Search,
 		ForceRecheck:       request.Input.Controls.ForceRecheck,
-		CompareSourceSizes: request.Input.Search.InfoHash == "" && (request.Input.Controls.ForceRecheck == nil || !*request.Input.Controls.ForceRecheck),
+		CompareSourceSizes: true,
 	})
+	if err == nil {
+		evidence, _, err = clientdiscovery.ResolveSources(evidence, request.Input.Search, request.Manifest.SourcePath)
+	}
 	if err != nil {
 		return preparationstate.ClientEvidenceSnapshot{}, fmt.Errorf("e2e metadata: hydrate client evidence: %w", err)
 	}

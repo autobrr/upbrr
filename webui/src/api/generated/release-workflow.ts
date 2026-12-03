@@ -315,6 +315,25 @@ export type ClientSearchPolicy = Readonly<{
   Skip: boolean;
 }>;
 
+export type ClientTorrentGroup = Readonly<{
+  differences?: readonly TorrentSourceSizeDifference[];
+  status: TorrentSourceSizeStatus;
+  torrents: readonly ClientTorrentLocation[];
+}>;
+
+export type ClientTorrentLocation = Readonly<{
+  client: string;
+  infoHash: string;
+  name: string;
+  savePath?: string;
+  selected?: boolean;
+}>;
+
+export type ClientTorrentSources = Readonly<{
+  groups: readonly ClientTorrentGroup[];
+  searchIncomplete?: boolean;
+}>;
+
 export type ComparisonAnalysisSummary = Readonly<{
   complete: boolean;
   coveredSeconds: number;
@@ -1901,6 +1920,7 @@ export type PreparedReleaseDisplay = Readonly<{
   ReleaseName: string;
   TVDBNamingAvailable?: boolean;
   TrackerData: readonly TrackerPreview[];
+  clientTorrents?: ClientTorrentSources | null;
   comparisonSourceCapabilities?: ComparisonSourceCapabilities | null;
   hdrTargets?: readonly HDRAnalysisTarget[];
 }>;
@@ -2582,7 +2602,7 @@ export type RequiredAction = Readonly<{
   prompt: string;
   releaseRule?: string;
   status: RequiredActionStatus;
-  torrentSourceConflict?: TorrentSourceConflict | null;
+  torrentSources?: ClientTorrentSources | null;
   trackerId?: TrackerID;
   workflowRevision: WorkflowRevision;
 }>;
@@ -2980,23 +3000,10 @@ export type TorrentOverrides = Readonly<{
   Rehash?: boolean | null;
 }>;
 
-export type TorrentSourceConflict = Readonly<{
-  candidates: readonly TorrentSourceSizeEvidence[];
-  searchIncomplete?: boolean;
-}>;
-
 export type TorrentSourceSizeDifference = Readonly<{
   localBytes: number;
   path: string;
   torrentBytes: number;
-}>;
-
-export type TorrentSourceSizeEvidence = Readonly<{
-  client: string;
-  differences?: readonly TorrentSourceSizeDifference[];
-  infoHash: string;
-  name: string;
-  status: TorrentSourceSizeStatus;
 }>;
 
 export type TorrentSourceSizeStatus = "matched" | "mismatched" | "unavailable";

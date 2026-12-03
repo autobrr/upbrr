@@ -4153,7 +4153,7 @@ func (m *Module) cancelWorkflow(ctx context.Context, ownerID string, state *Stat
 	case api.WorkflowStatusDraft, api.WorkflowStatusActive, api.WorkflowStatusBlocked, api.WorkflowStatusFailed:
 	}
 	state.Workflow.Release = nil
-	state.TorrentSourceDecision = nil
+	state.TorrentSourceSelection = nil
 	state.Workflow.InputReadiness = nil
 	state.Workflow.TrackerCatalog = nil
 	state.Workflow.TrackerRuntime = nil
@@ -4313,6 +4313,10 @@ func (m *Module) prepareRelease(
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow fingerprint preparation request: %w", err)
 	}
+	// The selection is applied after fingerprinting so the caller's unchanged
+	// intent still satisfies continuation, while preparation stays pinned.
+	requestedSearch := command.Input.Search
+	pinnedBySelection := applyTorrentSourceSelection(state, &command.Input)
 	if m.inputReadiness != nil && len(command.TrackerIDs) > 0 {
 		requirements, err := m.inputReadiness.Requirements(ctx, normalizeContinuationTrackerIDs(command.TrackerIDs))
 		if err != nil {
@@ -4347,6 +4351,14 @@ func (m *Module) prepareRelease(
 		resolved.ExplicitFields = facts.ExplicitCorrectionFields
 	}
 	prepared, err := m.preparer.PrepareResolved(ctx, resolved)
+	if _, unusable := errors.AsType[*api.ClientTorrentPinError](err); unusable && pinnedBySelection {
+		// A chosen torrent that disappeared or changed is asked about again
+		// with fresh evidence; an explicit --infohash still fails strictly.
+		state.TorrentSourceSelection = nil
+		command.Input.Search = requestedSearch
+		resolved.Input.Search = requestedSearch
+		prepared, err = m.preparer.PrepareResolved(ctx, resolved)
+	}
 	if err != nil {
 		if stale, ok := errors.AsType[*api.StaleContentCorrectionsError](err); ok {
 			corrections, cloneErr := stale.Corrections.Clone()
@@ -4361,6 +4373,14 @@ func (m *Module) prepareRelease(
 				stale.CurrentBinding,
 			)
 			if actionErr := m.blockForCorrectionConfirmation(state, nextRevision, now, stale.CurrentBinding); actionErr != nil {
+				return CommandResult{}, actionErr
+			}
+			return CommandResult{}, nil
+		}
+		if required, ok := errors.AsType[*api.TorrentSourceSelectionRequiredError](err); ok {
+			input := command.Input
+			input.Search = requestedSearch
+			if actionErr := m.blockForTorrentSourceSelection(state, nextRevision, now, input, required); actionErr != nil {
 				return CommandResult{}, actionErr
 			}
 			return CommandResult{}, nil
@@ -8106,10 +8126,6 @@ func (m *Module) prepareUploads(
 	options.TrackerIDs = targets.TrackerIDs()
 	options.TrackerApproval = targets.TrackerApproval()
 	options.AuthorityFingerprint = targets.authority
-	if selection := state.TorrentSourceDecision; selection != nil && selection.Choice.Value != "" &&
-		workflow.Release != nil && selection.Release == *workflow.Release {
-		options.TorrentSourceChoice = &selection.Choice
-	}
 	inputFingerprint, err := m.uploadPlanBuilder.Fingerprint(ctx, projections, dupes, media, descriptions, options)
 	if err != nil {
 		return preparedUploads{}, fmt.Errorf("release workflow fingerprint upload execution: %w", err)
@@ -8229,7 +8245,7 @@ func (m *Module) dryRunUploads(
 		now,
 	)
 	if err != nil {
-		return m.blockForTorrentSourceConflict(state, nextRevision, now, err)
+		return CommandResult{}, err
 	}
 	retained := false
 	defer func() {
@@ -8653,7 +8669,7 @@ func (m *Module) executeUploads(
 	}
 	prepared, err := m.preparedUploadsForExecution(ctx, ownerID, state, command.NoSeed, command.TrackerIDs, now)
 	if err != nil {
-		return m.blockForTorrentSourceConflict(state, nextRevision, now, err)
+		return CommandResult{}, err
 	}
 	defer func() { _ = prepared.Release() }()
 	skipUnattendedUploadTrackers(&prepared.plan, command)
@@ -8789,7 +8805,7 @@ func (m *Module) retryFailedUploads(
 	}
 	prepared, err := m.prepareUploads(ctx, ownerID, state, UploadPlanBuildOptions{NoSeed: command.NoSeed, TrackerIDs: targets}, now)
 	if err != nil {
-		return m.blockForTorrentSourceConflict(state, nextRevision, now, err)
+		return CommandResult{}, err
 	}
 	defer func() { _ = prepared.execution.Release() }()
 	retried, executionErr := prepared.execution.Execute(ctx, prepared.trackerIDs)

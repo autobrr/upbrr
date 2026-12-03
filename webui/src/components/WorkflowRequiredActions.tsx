@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026, Audionut and the autobrr contributors.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { ClientTorrentGroups } from "./ClientTorrentGroups";
 import { pageStyle } from "./ui/pageStyle";
 import type { RequiredAction, WorkflowContinuation } from "../api/generated/release-workflow";
 import type { ReleaseRoute } from "../releaseSession/types";
@@ -104,31 +105,12 @@ export function WorkflowRequiredActions({
               <p className="text-muted-foreground text-xs">
                 Action: {action.kind.replaceAll("_", " ")}
               </p>
-              {action.kind === "select_torrent_source" && action.torrentSourceConflict ? (
+              {action.kind === "select_torrent_source" && action.torrentSources ? (
                 <>
-                  <ul className="grid gap-2 break-words text-sm">
-                    {action.torrentSourceConflict.candidates.map((candidate) => (
-                      <li key={JSON.stringify([candidate.client, candidate.infoHash])}>
-                        <strong>{candidate.name}</strong> on {candidate.client} (
-                        {candidate.infoHash}): {candidate.status}
-                        {candidate.differences?.length ? (
-                          <ul className="ml-4 list-disc">
-                            {candidate.differences.map((size) => (
-                              <li key={size.path}>
-                                {size.path}: local {size.localBytes} B; torrent {size.torrentBytes}{" "}
-                                B (difference {size.torrentBytes - size.localBytes} B)
-                              </li>
-                            ))}
-                          </ul>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
-                  {action.torrentSourceConflict.searchIncomplete && (
-                    <p>Some clients or torrents could not be checked.</p>
-                  )}
+                  <ClientTorrentGroups sources={action.torrentSources} />
                   <p className="text-muted-foreground text-sm">
-                    Selecting a source does not upload. Retry the previous step after selecting.
+                    The chosen torrent is used for this release; preparation continues after
+                    choosing.
                   </p>
                   <div className="flex flex-wrap gap-2">
                     {action.options?.map((option) => (

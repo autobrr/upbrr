@@ -131,39 +131,37 @@ func (b workflowUploadPlanBuilder) Fingerprint(
 		options.NoSeed = true
 	}
 	fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
-		ProjectionSet       api.TrackerReleaseProjectionSetRef
-		Projection          api.WorkflowFingerprint
-		ProjectionPolicy    api.WorkflowFingerprint
-		ExecutionMode       api.WorkflowExecutionMode
-		Dupes               api.DupeAssessmentRef
-		DupeInput           api.WorkflowFingerprint
-		Media               api.MediaArtifactSetRef
-		MediaCapture        api.WorkflowFingerprint
-		Descriptions        api.DescriptionSetRef
-		Description         api.WorkflowFingerprint
-		NoSeed              bool
-		RehashCooldown      int
-		TrackerIDs          []api.TrackerID
-		TrackerApproval     *api.TrackerApprovalSnapshotRef
-		Authority           api.WorkflowFingerprint
-		TorrentSourceChoice *releaseworkflow.TorrentSourceChoice `json:",omitempty"`
+		ProjectionSet    api.TrackerReleaseProjectionSetRef
+		Projection       api.WorkflowFingerprint
+		ProjectionPolicy api.WorkflowFingerprint
+		ExecutionMode    api.WorkflowExecutionMode
+		Dupes            api.DupeAssessmentRef
+		DupeInput        api.WorkflowFingerprint
+		Media            api.MediaArtifactSetRef
+		MediaCapture     api.WorkflowFingerprint
+		Descriptions     api.DescriptionSetRef
+		Description      api.WorkflowFingerprint
+		NoSeed           bool
+		RehashCooldown   int
+		TrackerIDs       []api.TrackerID
+		TrackerApproval  *api.TrackerApprovalSnapshotRef
+		Authority        api.WorkflowFingerprint
 	}{
-		ProjectionSet:       api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
-		Projection:          projections.InputFingerprint,
-		ProjectionPolicy:    projections.PolicyFingerprint,
-		ExecutionMode:       api.NormalizeWorkflowExecutionMode(projections.ExecutionMode),
-		Dupes:               api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
-		DupeInput:           dupes.InputFingerprint,
-		Media:               api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
-		MediaCapture:        media.CaptureFingerprint,
-		Descriptions:        api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
-		Description:         descriptions.InputFingerprint,
-		NoSeed:              options.NoSeed,
-		RehashCooldown:      b.config.TorrentCreation.RehashCooldown,
-		TrackerIDs:          append([]api.TrackerID(nil), options.TrackerIDs...),
-		TrackerApproval:     options.TrackerApproval,
-		Authority:           options.AuthorityFingerprint,
-		TorrentSourceChoice: options.TorrentSourceChoice,
+		ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
+		Projection:       projections.InputFingerprint,
+		ProjectionPolicy: projections.PolicyFingerprint,
+		ExecutionMode:    api.NormalizeWorkflowExecutionMode(projections.ExecutionMode),
+		Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
+		DupeInput:        dupes.InputFingerprint,
+		Media:            api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
+		MediaCapture:     media.CaptureFingerprint,
+		Descriptions:     api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
+		Description:      descriptions.InputFingerprint,
+		NoSeed:           options.NoSeed,
+		RehashCooldown:   b.config.TorrentCreation.RehashCooldown,
+		TrackerIDs:       append([]api.TrackerID(nil), options.TrackerIDs...),
+		TrackerApproval:  options.TrackerApproval,
+		Authority:        options.AuthorityFingerprint,
 	})
 	if err != nil {
 		return "", fmt.Errorf("workflow upload plan fingerprint: %w", err)
@@ -358,17 +356,14 @@ func (b workflowUploadPlanBuilder) Build(
 	var pendingTorrent api.TorrentPublication
 	var pendingTorrentScopes []string
 	if len(eligible) > 0 && b.torrents != nil {
-		selected, sourceScan, err := b.inspectWorkflowTorrentSource(
-			ctx,
-			subject.ClientSearchPolicy,
-			torrentSubject,
-			subject.ClientSourceSizeScan,
-			options.TorrentSourceChoice,
-		)
+		selected, sourceScan, err := b.verifyWorkflowTorrentSource(ctx, subject, torrentSubject)
 		if err != nil {
 			return api.UploadPlan{}, nil, err
 		}
-		torrentSubject.ConfirmedClientTorrent = selected
+		// A forced rehash still verifies the pin but generates a fresh torrent.
+		if rehash := torrentSubject.TorrentOverrides.Rehash; rehash == nil || !*rehash {
+			torrentSubject.ConfirmedClientTorrent = selected
+		}
 		torrentResult, err := b.prepareWorkflowTorrent(ctx, subject, torrentSubject, sourceScan)
 		if err != nil {
 			return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: prepare torrent: %w", err)

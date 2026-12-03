@@ -87,10 +87,9 @@ func (s *cliWorkflowSession) completeComposite(
 	)
 	for range 64 {
 		if s.current.Workflow.Status == api.WorkflowStatusCanceled {
-			fmt.Fprintln(s.streams.out, "Upload canceled.")
+			fmt.Fprintln(s.streams.out, "Workflow canceled.")
 			return 0, nil
 		}
-		action := firstPendingCLICompositeAction(s.current.Continuation.RequiredActions)
 		if s.current.Workflow.AllSelectedTrackersAlreadyUploaded() {
 			fmt.Fprintln(s.streams.out, "Already uploaded to all selected trackers.")
 			return 0, nil
@@ -100,7 +99,7 @@ func (s *cliWorkflowSession) completeComposite(
 			printCLIWorkflowDryRun(s.streams.out, *s.current.DryRun, s.intent.noSeed, s.current.Projections, s.core.LiveTestEnabled())
 			return 0, nil
 		}
-		if !s.submissionSuppressed && s.current.UploadResult != nil && (action == nil || action.Kind != api.RequiredActionSelectTorrentSource) {
+		if !s.submissionSuppressed && s.current.UploadResult != nil {
 			return printCLIWorkflowUploadResult(s.streams.out, s.current.UploadResult)
 		}
 		if operation := s.current.Operation; operation != nil && operation.Status == api.StageStatusCompleted &&
@@ -113,6 +112,7 @@ func (s *cliWorkflowSession) completeComposite(
 			return 0, nil
 		}
 
+		action := firstPendingCLICompositeAction(s.current.Continuation.RequiredActions)
 		if action == nil {
 			return 0, cliWorkflowContinuationError(s.current, s.intent.interaction)
 		}
@@ -280,7 +280,10 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		return feedback, false, fmt.Errorf("upbrr: release media blocked (interaction=%s): %s", s.intent.interaction, action.Prompt)
 	}
 	if action.Kind == api.RequiredActionSelectTorrentSource {
-		printCLITorrentSourceConflict(s.streams.out, action.TorrentSourceConflict)
+		printCLIClientTorrents(s.streams.out, "Client torrents disagree with the selected files' sizes:", action.TorrentSources)
+		if s.intent.interaction == api.InteractionModeUnattended {
+			return feedback, false, errUnattendedTorrentSource
+		}
 	}
 	if s.intent.interaction == api.InteractionModeUnattended &&
 		action.Kind != api.RequiredActionAuthorizeRules && action.Kind != api.RequiredActionResolveTrackerPreparation &&
@@ -668,25 +671,50 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 	return feedback, false, nil
 }
 
-// printCLITorrentSourceConflict reports selected-file evidence even when no prompt is allowed.
-func printCLITorrentSourceConflict(output io.Writer, conflict *api.TorrentSourceConflict) {
-	if conflict == nil {
+// printCLIClientTorrents lists compared client torrents grouped by declared
+// file sizes, with save locations, even when no prompt is allowed.
+func printCLIClientTorrents(output io.Writer, heading string, sources *api.ClientTorrentSources) {
+	if sources == nil || len(sources.Groups) == 0 {
 		return
 	}
 	terminalLine := func(text string) string { return strings.Join(strings.Fields(safeTerminalText(text)), " ") }
-	fmt.Fprintln(output, "Torrent source size conflict:")
-	for _, candidate := range conflict.Candidates {
-		fmt.Fprintf(output, "  %s on %s (%s): %s\n",
-			terminalLine(candidate.Name), terminalLine(candidate.Client), terminalLine(candidate.InfoHash), candidate.Status)
-		for _, size := range candidate.Differences {
-			fmt.Fprintf(output, "    %s: local %d B; torrent %d B (difference %+d B)\n",
-				terminalLine(size.Path), size.LocalBytes, size.TorrentBytes, size.TorrentBytes-size.LocalBytes)
+	fmt.Fprintln(output, heading)
+	for _, group := range sources.Groups {
+		switch group.Status {
+		case api.TorrentSourceSizeMatched:
+			fmt.Fprintln(output, "  Matching the selected files:")
+		case api.TorrentSourceSizeMismatched:
+			fmt.Fprintln(output, "  Different file sizes:")
+			for _, size := range group.Differences {
+				fmt.Fprintf(output, "    %s: local %d B; torrent %d B (difference %+d B)\n",
+					terminalLine(size.Path), size.LocalBytes, size.TorrentBytes, size.TorrentBytes-size.LocalBytes)
+			}
+		case api.TorrentSourceSizeUnavailable:
+			fmt.Fprintln(output, "  Sizes could not be compared:")
+		}
+		for _, torrent := range group.Torrents {
+			marker := "-"
+			if torrent.Selected {
+				marker = "*"
+			}
+			location := ""
+			if torrent.SavePath != "" {
+				location = " at " + terminalLine(torrent.SavePath)
+			}
+			fmt.Fprintf(output, "    %s %s on %s%s (%s)\n",
+				marker, terminalLine(torrent.Name), terminalLine(torrent.Client), location, terminalLine(torrent.InfoHash))
 		}
 	}
-	if conflict.SearchIncomplete {
-		fmt.Fprintln(output, "Some clients or torrents could not be checked.")
+	if sources.SearchIncomplete {
+		fmt.Fprintln(output, "  Some clients or torrents could not be checked.")
 	}
 }
+
+// errUnattendedTorrentSource names the explicit flag that resolves a size disagreement.
+var errUnattendedTorrentSource = errors.New(
+	"upbrr: unattended preparation found client torrents whose file sizes differ from the selected files; " +
+		"pass --infohash to choose the torrent, or use --unattended_confirm/--uac to choose interactively",
+)
 
 func selectCLICompositeOption(
 	reader *bufio.Reader,

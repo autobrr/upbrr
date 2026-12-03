@@ -2101,7 +2101,7 @@ type TorrentSubject struct {
 	ClientTorrentInfoHash string
 	// ClientTorrentCandidates are captured client artifacts available for policy selection.
 	ClientTorrentCandidates []ClientTorrentCandidate
-	// ConfirmedClientTorrent limits preparation to this explicitly selected export.
+	// ConfirmedClientTorrent limits reuse to the export pinned during preparation.
 	ConfirmedClientTorrent *ClientTorrentCandidate
 	// ClientTorrentDataVerified records complete, source-path-bound client evidence.
 	// Ordinary artifact reuse does not require this evidence.
@@ -2126,9 +2126,7 @@ type TorrentSubject struct {
 // URLs identify torrent artifacts and do not replace these source facts.
 type ClientSubject struct {
 	// InfoHash optionally selects one client torrent; exports still require source validation.
-	InfoHash string
-	// RequireInfoHash rejects a missing or unusable exact hash instead of falling back to ordinary search.
-	RequireInfoHash bool
+	InfoHash        string
 	SourcePath      string
 	FileList        []string
 	DiscType        string

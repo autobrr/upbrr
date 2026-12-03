@@ -547,31 +547,13 @@ type RegisteredArtifactAuthority struct {
 // UploadPlanBuildOptions controls side effects and execution policy for one
 // retained upload preparation.
 type UploadPlanBuildOptions struct {
-	TorrentSourceChoice *TorrentSourceChoice
-	DryRun              bool
+	DryRun bool
 	// ReviewOnly defers client injection until a registered tracker torrent exists.
 	ReviewOnly           bool
 	NoSeed               bool
 	TrackerIDs           []api.TrackerID
 	TrackerApproval      *api.TrackerApprovalSnapshotRef
 	AuthorityFingerprint api.WorkflowFingerprint
-}
-
-// TorrentSourceChoice binds an explicit candidate decision to refreshed conflict evidence.
-type TorrentSourceChoice struct {
-	Fingerprint api.WorkflowFingerprint
-	Value       string
-}
-
-// TorrentSourceConflictError suspends preparation before choosing or creating metainfo.
-type TorrentSourceConflictError struct {
-	Fingerprint api.WorkflowFingerprint
-	Conflict    api.TorrentSourceConflict
-	Options     []api.RequiredActionOption
-}
-
-func (*TorrentSourceConflictError) Error() string {
-	return "local file sizes differ from a torrent found in a configured client"
 }
 
 // UploadPlanBuilder creates the public review projection and the exact private
@@ -701,7 +683,8 @@ type modifiedReleaseDecision struct {
 }
 
 type State struct {
-	TorrentSourceDecision *torrentSourceDecision `json:",omitempty"`
+	// TorrentSourceSelection pins a client torrent chosen during preparation.
+	TorrentSourceSelection *torrentSourceSelection `json:",omitempty"`
 	// ModifiedReleaseDecision is invalid outside its exact prepared generation.
 	ModifiedReleaseDecision *modifiedReleaseDecision `json:",omitempty"`
 	OwnerID                 string

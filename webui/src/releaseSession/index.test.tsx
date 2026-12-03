@@ -4445,7 +4445,7 @@ describe("useReleaseSession", () => {
     },
   );
 
-  it("settles a torrent source conflict without continuing to dry run or upload", async () => {
+  it("answers a torrent source choice by continuing preparation only", async () => {
     const workflowID = "workflow-torrent-source";
     window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);
     const action = {
@@ -4488,7 +4488,7 @@ describe("useReleaseSession", () => {
     expect(continueWorkflow).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         authority: { workflowId: workflowID, expectedRevision: 7 },
-        goal: "descriptions_ready",
+        goal: "input_ready",
         answers: [
           { actionId: action.id, workflowRevision: 7, selectedValues: ["matching-source"] },
         ],

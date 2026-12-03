@@ -166,20 +166,6 @@ func TestInfoHashSelectsExactClientTorrentBeforeOrdinaryDiscovery(t *testing.T) 
 		order = nil
 		orderMu.Unlock()
 	}
-	_, err = NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t)).SearchPathedTorrents(t.Context(), api.ClientSubject{
-		InfoHash:        hash,
-		SourcePath:      source,
-		FileList:        []string{source},
-		RequireInfoHash: true,
-		ClientOverrides: api.ClientOverrides{Client: new("z-default"), ForceRecheck: new(true)},
-	})
-	orderMu.Lock()
-	if !errors.Is(err, internalerrors.ErrNotFound) || strings.Join(order, ",") != "default" {
-		t.Errorf("missing pinned torrent fell back to another search: order=%v err=%v", order, err)
-	}
-	order = nil
-	orderMu.Unlock()
-
 	recheckClient := newClient("recheck", true)
 	defer recheckClient.Close()
 	cfg.TorrentClients["z-default"] = config.TorrentClientConfig{Type: "qbit", URL: recheckClient.URL}
@@ -700,5 +686,43 @@ func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) 
 	incomplete, err := clients.SearchPathedTorrents(t.Context(), subject)
 	if err != nil || !incomplete.SourceSizeSearchIncomplete || slices.Contains(incomplete.MatchedTrackers, "PTP") {
 		t.Fatalf("folder export failure: incomplete=%t remaining matches=%v err=%v", incomplete.SourceSizeSearchIncomplete, incomplete.MatchedTrackers, err)
+	}
+}
+
+func TestPinnedLookupReplacesNameSearchEvidence(t *testing.T) {
+	t.Parallel()
+	const pinned = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const sibling = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	exact := api.ClientSearchResult{
+		InfoHash:           pinned,
+		TorrentSourceSizes: []api.TorrentSourceSizeEvidence{{InfoHash: pinned, Status: api.TorrentSourceSizeMismatched}},
+	}
+	scanned := api.ClientSearchResult{
+		InfoHash:    pinned,
+		TorrentPath: "weak.torrent",
+		TorrentSourceSizes: []api.TorrentSourceSizeEvidence{
+			{InfoHash: strings.ToUpper(pinned), Status: api.TorrentSourceSizeMatched},
+			{InfoHash: sibling, Status: api.TorrentSourceSizeMatched},
+		},
+		TorrentCandidates: []api.ClientTorrentCandidate{{InfoHash: pinned, Path: "weak.torrent"}, {InfoHash: sibling, Path: "sibling.torrent"}},
+	}
+	merged, matches := mergePinnedClientResult(pinned, exact, []api.TorrentMatch{{Hash: pinned, Name: "exact"}}, scanned,
+		[]api.TorrentMatch{{Hash: pinned, Name: "weak"}, {Hash: sibling, Name: "sibling"}})
+	// Only the strict exact lookup describes the pinned hash; its sibling is kept.
+	if len(merged.TorrentSourceSizes) != 2 || merged.TorrentSourceSizes[0].Status != api.TorrentSourceSizeMismatched ||
+		merged.TorrentSourceSizes[1].InfoHash != sibling {
+		t.Fatalf("sizes = %+v", merged.TorrentSourceSizes)
+	}
+	if len(merged.TorrentCandidates) != 1 || merged.TorrentCandidates[0].InfoHash != sibling || merged.TorrentPath != "" {
+		t.Fatalf("weak export for the pinned hash survived: candidates=%+v path=%q", merged.TorrentCandidates, merged.TorrentPath)
+	}
+	if len(matches) != 2 || matches[0].Name != "exact" || matches[1].Name != "sibling" {
+		t.Fatalf("matches = %+v", matches)
+	}
+	// A sibling's exact torrent never outranks the pinned exact torrent.
+	scanned.InfoHash, scanned.TorrentPath = sibling, "sibling.torrent"
+	exact.TorrentPath = "pinned.torrent"
+	if merged, _ = mergePinnedClientResult(pinned, exact, nil, scanned, nil); merged.InfoHash != pinned || merged.TorrentPath != "pinned.torrent" {
+		t.Fatalf("sibling replaced the pinned exact torrent: hash=%s path=%q", merged.InfoHash, merged.TorrentPath)
 	}
 }

@@ -3852,7 +3852,7 @@ export function ReleaseSessionProvider({
                 workflowId: current.workflow.id,
                 expectedRevision: retained.workflowRevision,
               },
-              goal: "descriptions_ready",
+              goal: "input_ready",
               intent: {
                 interaction: "interactive",
                 skipRemoteDuplicates: current.dupes?.skipRemote,

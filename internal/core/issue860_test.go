@@ -5,7 +5,9 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +63,6 @@ func TestPreparedWorkflowSearchesCompatibleAlternative(t *testing.T) {
 		name             string
 		explicitInfoHash bool
 	}{
-		{name: "explicit infohash", explicitInfoHash: true},
 		{name: "client auto search skipped"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -212,8 +213,8 @@ func (c *issue860Client) Inject(context.Context, api.ClientSubject, api.TorrentR
 func (c *issue860Client) SearchPathedTorrents(_ context.Context, subject api.ClientSubject) (api.ClientSearchResult, error) {
 	c.searches++
 	c.subject = subject
-	if !subject.FindAllCandidates && !subject.RequireInfoHash {
-		panic("policy-driven search must request alternatives unless rechecking the pinned torrent")
+	if !subject.FindAllCandidates {
+		panic("policy-driven search must request alternatives")
 	}
 	return c.result, c.err
 }
@@ -394,6 +395,80 @@ func TestWorkflowNoHashSkipsOnlyIncompatibleTrackerPolicies(t *testing.T) {
 	input.ForceRecheck = true
 	if _, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input, nil); err == nil {
 		t.Fatal("all-policy skip ignored mismatched media during explicit recheck")
+	}
+}
+
+// TestPinnedInfoHashNeverFallsBackToAlternative keeps --infohash strict: a
+// pinned torrent that no tracker can use stops before any other torrent or hashing.
+func TestPinnedInfoHashNeverFallsBackToAlternative(t *testing.T) {
+	t.Parallel()
+	source, candidates := issue860CandidateFixture(t)
+	for index := range candidates {
+		data, err := os.ReadFile(candidates[index].Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidates[index].ContentSHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	repository, err := db.Open(filepath.Join(t.TempDir(), "prepared.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+	if err := repository.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := preparedrelease.New(repository, workflowMediaIdentityResolver{}, issue860Collector{candidate: candidates[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := prepared.Prepare(t.Context(), api.PrepareInput{SourcePath: source, Search: api.ClientSearchPolicy{InfoHash: candidates[0].InfoHash}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := &issue860Client{result: api.ClientSearchResult{TorrentCandidates: candidates}}
+	retained := &workflowRetainedUploadServiceFake{torrentPaths: map[api.TrackerID]string{"PTP": candidates[1].Path}}
+	builder := workflowUploadPlanBuilder{
+		resolver: prepared,
+		trackers: retained,
+		torrents: torrent.NewService(nil, t.TempDir()),
+		clients:  clients,
+	}
+	var pieceWork atomic.Int64
+	ctx := api.WithUploadProgressReporter(t.Context(), func(update api.UploadProgressUpdate) {
+		if update.TotalPieces > 0 {
+			pieceWork.Add(1)
+		}
+	})
+	build := func(torrentOverrides api.TorrentOverrides) error {
+		_, execution, err := builder.Build(ctx,
+			api.TrackerReleaseProjectionSet{
+				ReleaseRef: api.ReleaseRef{SourcePath: source, Generation: facts.Release.Generation},
+				Projections: []api.TrackerReleaseProjection{{
+					TrackerID:   "PTP",
+					Readiness:   api.ReadinessStatusReady,
+					UploadReady: true,
+				}},
+			},
+			api.DupeAssessment{Results: []api.TrackerDupeAssessment{{
+				TrackerID: "PTP",
+				Decision:  api.DupeDecisionNoMatch,
+				Status:    api.StageStatusCompleted,
+			}}},
+			workflowDupePrivateEvidence{}, api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, api.DescriptionSet{},
+			api.DescriptionInstructions{Options: api.UploadOptions{SkipAutoTorrent: true}, Torrent: torrentOverrides},
+			releaseworkflow.UploadPlanBuildOptions{DryRun: true, NoSeed: true}, time.Now())
+		if execution != nil {
+			_ = execution.Release()
+		}
+		return err
+	}
+	if err := build(api.TorrentOverrides{}); !errors.Is(err, internalerrors.ErrNotFound) || retained.subject.TorrentPath != "" || pieceWork.Load() != 0 {
+		t.Fatalf("pinned torrent fell back: path=%q pieces=%d err=%v", retained.subject.TorrentPath, pieceWork.Load(), err)
+	}
+	// An explicit rehash keeps the pin for metadata but generates a fresh torrent.
+	if err := build(api.TorrentOverrides{Rehash: new(true)}); err != nil || retained.subject.TorrentPath == "" || pieceWork.Load() == 0 {
+		t.Fatalf("rehash with a pinned torrent did not generate: path=%q pieces=%d err=%v", retained.subject.TorrentPath, pieceWork.Load(), err)
 	}
 }
 

@@ -4,8 +4,6 @@
 package torrent
 
 import (
-	"context"
-	"fmt"
 	"strings"
 
 	"github.com/autobrr/go-torrent/metainfo"
@@ -54,37 +52,4 @@ func CompareSourceFileSizes(inventory SubmissionContentInventory, info metainfo.
 		status = api.TorrentSourceSizeMismatched
 	}
 	return status, differences
-}
-
-// ReusableClientSource reports whether the captured export can supply at least
-// one selected tracker without hashing any data or publishing an artifact.
-func (s *Service) ReusableClientSource(ctx context.Context, subject api.TorrentSubject, selected api.ClientTorrentCandidate) (bool, error) {
-	if selected.Path == "" || selected.InfoHash == "" || selected.ContentSHA256 == "" {
-		return false, nil
-	}
-	subject.ClientTorrentPath = ""
-	subject.ClientTorrentInfoHash = ""
-	subject.ClientTorrentCandidates = []api.ClientTorrentCandidate{selected}
-	subject.ForceRecheck = false
-	for _, tracker := range subject.Trackers {
-		if err := ctx.Err(); err != nil {
-			return false, fmt.Errorf("check reusable client source: %w", err)
-		}
-		subject.Trackers = []string{tracker}
-		policy := resolveTrackerPolicy(subject, s.registry)
-		if validateCandidateTorrentPolicy(selected.Path, policy, subject, s.logger) == nil &&
-			validateCandidateTorrentContent(ctx, selected.Path, subject, s.logger) == nil {
-			return true, nil
-		}
-		if s.tmpRoot != "" {
-			extraction, err := prepareSingleFileExtraction(selected.Path, subject, policy, s.logger)
-			if err != nil {
-				return false, err
-			}
-			if extraction != nil && extraction.plan.tailBytes == 0 {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
 }

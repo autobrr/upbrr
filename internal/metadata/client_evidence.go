@@ -5,6 +5,7 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -26,7 +27,9 @@ func (s *Service) collectClientEvidence(
 	evidence, err := s.discoverClientEvidence(ctx, input, state.SourcePath, state.FileList, state.DiscType)
 	unavailable := err != nil || evidence.Disposition == clientdiscovery.DispositionUnavailable
 	message := "Client discovery complete."
-	if err != nil {
+	if _, choose := errors.AsType[*api.TorrentSourceSelectionRequiredError](err); choose {
+		message = "Client torrents disagree on file sizes; choose the torrent to use."
+	} else if err != nil {
 		message = "Client discovery failed."
 	} else if unavailable {
 		message = "Client evidence unavailable."
@@ -57,10 +60,17 @@ func (s *Service) discoverClientEvidence(
 		KeepFolder:         input.Policy.KeepFolder,
 		Policy:             input.Search,
 		ForceRecheck:       input.Controls.ForceRecheck,
-		CompareSourceSizes: input.Search.InfoHash == "" && (input.Controls.ForceRecheck == nil || !*input.Controls.ForceRecheck),
+		CompareSourceSizes: true,
 	})
 	if err != nil {
 		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: discover client evidence: %w", err)
+	}
+	evidence, differing, err := clientdiscovery.ResolveSources(evidence, input.Search, sourcePath)
+	if err != nil {
+		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: resolve client torrent source: %w", err)
+	}
+	if differing > 0 {
+		s.logger.Warnf("client discovery: decision=keep source=pinned excluded=%d reason=size_mismatch", differing)
 	}
 	return evidence, nil
 }

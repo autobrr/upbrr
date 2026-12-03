@@ -13,6 +13,7 @@ import {
 import { PillCheckbox } from "../../components/ui/checkbox";
 import { TrackerIconImage } from "../../components/ui/tracker-icon";
 import RenderedDescription from "../../components/RenderedDescription";
+import { ClientTorrentGroups } from "../../components/ClientTorrentGroups";
 import type { TrackerIconCache } from "../../hooks/useTrackerIcons";
 import { trackerIconFor } from "../../hooks/useTrackerIcons";
 import type { InputFacet } from "../../releaseSession/types";
@@ -1615,6 +1616,19 @@ export default function InputPage(props: Props) {
                   No MediaInfo report is available for this source.
                 </p>
               )}
+            </div>
+          </details>
+        ) : null}
+
+        {view.preview?.Display.clientTorrents?.groups.length ? (
+          <details className={editDropdownClass} data-client-torrents>
+            <summary
+              className={`${disclosureSummaryClass} border border-foreground/20 bg-card text-foreground`}
+            >
+              Client torrents
+            </summary>
+            <div className="mt-3 min-w-0">
+              <ClientTorrentGroups sources={view.preview.Display.clientTorrents} />
             </div>
           </details>
         ) : null}

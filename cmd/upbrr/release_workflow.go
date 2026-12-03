@@ -516,6 +516,9 @@ func newCLIWorkflowSession(
 	if err := session.resolvePlaylistAction(ctx, input, session.intent.interaction, reader, cfg); err != nil {
 		return nil, err
 	}
+	if err := session.resolveTorrentSourceAction(ctx, input, reader); err != nil {
+		return nil, err
+	}
 	if session.current.Release == nil {
 		if pendingCLIWorkflowAction(session.current.Workflow.RequiredActions, api.RequiredActionConfirmCorrections) != nil {
 			ready = true
@@ -572,6 +575,40 @@ func (s *cliWorkflowSession) resolvePlaylistAction(
 			Preparation:      &input,
 		},
 	})
+}
+
+// resolveTorrentSourceAction asks which client torrent preparation pins. The
+// choice resumes the same preparation; it does not alter the stored request.
+func (s *cliWorkflowSession) resolveTorrentSourceAction(ctx context.Context, input api.PrepareInput, reader *bufio.Reader) error {
+	action := pendingCLIWorkflowAction(s.current.Workflow.RequiredActions, api.RequiredActionSelectTorrentSource)
+	if action == nil {
+		return nil
+	}
+	printCLIClientTorrents(s.streams.out, "Client torrents disagree with the selected files' sizes:", action.TorrentSources)
+	if s.intent.interaction == api.InteractionModeUnattended {
+		return errUnattendedTorrentSource
+	}
+	s.bindAction(ctx, *action, action.Prompt)
+	selected, err := selectCLICompositeOption(reader, s.streams.out, *action, "Torrent source")
+	if err != nil {
+		return err
+	}
+	if err := s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
+		IdempotencyKey: s.nextIdempotencyKey("prepare-torrent-source"),
+		Goal:           api.WorkflowGoalPrepared,
+		Intent:         api.WorkflowIntent{Preparation: &input},
+		Answers: []api.RequiredActionAnswer{{
+			ActionID:         action.ID,
+			WorkflowRevision: action.WorkflowRevision,
+			SelectedValues:   []string{selected},
+		}},
+	}); err != nil {
+		return err
+	}
+	if selected == api.TorrentSourceConflictCancel {
+		return errors.New("upbrr: canceled at torrent source selection")
+	}
+	return nil
 }
 
 func pendingCLIWorkflowAction(actions []api.RequiredAction, kind api.RequiredActionKind) *api.RequiredAction {

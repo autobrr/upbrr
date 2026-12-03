@@ -1105,6 +1105,46 @@ describe("InputPage", () => {
     expect(screen.getByText("Matroska")).toBeVisible();
   });
 
+  it("lists prepared client torrents with the pinned torrent and its save location", () => {
+    const base = readyInputFacet(1);
+    const { rerender } = render(<InputPage facet={base} {...inputPageProps()} />);
+    expect(screen.queryByText("Client torrents")).toBeNull();
+    const preview = base.view.preview!;
+    const facet: InputFacet = {
+      ...base,
+      view: {
+        ...base.view,
+        preview: {
+          ...preview,
+          Display: {
+            ...preview.Display,
+            clientTorrents: {
+              groups: [
+                {
+                  status: "matched",
+                  torrents: [
+                    {
+                      client: "One",
+                      infoHash: "good",
+                      name: "Example.Release",
+                      savePath: "/data/a",
+                      selected: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    rerender(<InputPage facet={facet} {...inputPageProps()} />);
+    fireEvent.click(screen.getByText("Client torrents"));
+    const matched = screen.getByRole("region", { name: "Matches the selected files" });
+    expect(within(matched).getByText(/pinned for upload/)).toBeVisible();
+    expect(within(matched).getByText(/\/data\/a/)).toBeVisible();
+  });
+
   it("shows the prepared BDInfo summary instead of MediaInfo for Blu-ray discs", () => {
     const base = readyInputFacet(1);
     const summary = "Disc Title: Example Movie\nPlaylist: 00001.MPLS\nVideo: <script>HEVC</script>";

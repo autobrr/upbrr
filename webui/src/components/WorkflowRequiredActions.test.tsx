@@ -1,7 +1,7 @@
 // Copyright (c) 2025-2026, Audionut and the autobrr contributors.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Operation as WorkflowOperationStatus,
@@ -51,26 +51,30 @@ describe("WorkflowRequiredActions", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
-  it("shows file-by-file torrent conflicts and only offers eligible choices", () => {
+  it("groups client torrents by file sizes with save locations and only offers eligible choices", () => {
     const select = vi.fn();
     const conflict = action({
       kind: "select_torrent_source",
       trackerId: undefined,
-      prompt: "Check the torrent source sizes.",
+      prompt: "Client torrents disagree on file sizes.",
       options: [
-        { value: "matching-source", label: "Use matching source" },
+        { value: "good:One", label: "Use Matching source on One" },
+        { value: "ignore", label: "Use no client torrent" },
         { value: "cancel", label: "Cancel" },
       ],
-      torrentSourceConflict: {
+      torrentSources: {
         searchIncomplete: true,
-        candidates: [
-          { name: "Matching source", client: "One", infoHash: "good", status: "matched" },
+        groups: [
           {
-            name: "Conflicting source",
-            client: "Two",
-            infoHash: "bad",
+            status: "matched",
+            torrents: [
+              { name: "Matching source", client: "One", infoHash: "good", savePath: "/data/a" },
+            ],
+          },
+          {
             status: "mismatched",
             differences: [{ path: "Movie.mkv", localBytes: 100, torrentBytes: 125 }],
+            torrents: [{ name: "Conflicting source", client: "Two", infoHash: "bad" }],
           },
         ],
       },
@@ -83,12 +87,15 @@ describe("WorkflowRequiredActions", () => {
         onSelectTorrentSource={select}
       />,
     );
-    expect(screen.getByText(/Movie.mkv: local 100 B; torrent 125 B/)).toBeVisible();
+    const matching = screen.getByRole("region", { name: "Matches the selected files" });
+    expect(within(matching).getByText(/\/data\/a/)).toBeVisible();
+    const differing = screen.getByRole("region", { name: "Different file sizes" });
+    expect(within(differing).getByText(/Movie.mkv: local 100 B; torrent 125 B/)).toBeVisible();
+    expect(within(differing).getByText(/Save location unavailable/)).toBeVisible();
     expect(screen.getByText(/Some clients or torrents could not be checked/)).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Use conflicting source" })).toBeNull();
-    expect(select).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Use matching source" }));
-    expect(select).toHaveBeenCalledWith(conflict, "matching-source");
+    expect(screen.queryByRole("button", { name: /Conflicting source/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Use Matching source on One" }));
+    expect(select).toHaveBeenCalledWith(conflict, "good:One");
   });
 
   it("shows comparison review on its page without a redundant link and keeps other actions", () => {

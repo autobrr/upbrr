@@ -342,7 +342,7 @@ func (s *Service) Create(ctx context.Context, meta api.TorrentSubject) (_ api.To
 		return api.TorrentResult{}, fmt.Errorf("torrent: reusable variants unavailable: %w", internalerrors.ErrNotFound)
 	}
 	if meta.ConfirmedClientTorrent != nil && len(selected) == 0 && len(meta.Trackers) > 0 {
-		return api.TorrentResult{}, fmt.Errorf("torrent: selected client source no longer satisfies any tracker: %w", internalerrors.ErrNotFound)
+		return api.TorrentResult{}, fmt.Errorf("torrent: pinned client torrent satisfies no selected tracker without rehashing: %w", internalerrors.ErrNotFound)
 	}
 	var general string
 	if len(selected) == 0 {

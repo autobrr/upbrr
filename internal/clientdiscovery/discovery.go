@@ -35,10 +35,9 @@ type SearchInput struct {
 	// ForceRecheck forwards an explicit hash-recheck choice to the selected client.
 	ForceRecheck *bool
 	// FindAllCandidates requests additional exports after existing artifacts fail policy.
-	FindAllCandidates  bool
+	FindAllCandidates bool
+	// CompareSourceSizes records every matching torrent's declared file sizes.
 	CompareSourceSizes bool
-	// RequireInfoHash prevents a pinned client lookup from falling back to ordinary search.
-	RequireInfoHash bool
 }
 
 // Disposition identifies whether a discovery request searched, was explicitly
@@ -122,7 +121,7 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 	}
 	if m.clients == nil {
 		if input.Policy.InfoHash != "" {
-			logger.Errorf("client discovery: requested infohash ignored because no client is available; continuing ordinary discovery")
+			logger.Errorf("client discovery: requested infohash cannot be used because no client is available")
 		}
 		logger.Debugf("client discovery: decision=skip reason=client_unavailable")
 		return Evidence{Disposition: DispositionUnavailable}, nil
@@ -132,7 +131,6 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 	started := time.Now()
 	result, err := m.clients.SearchPathedTorrents(ctx, api.ClientSubject{
 		InfoHash:           input.Policy.InfoHash,
-		RequireInfoHash:    input.RequireInfoHash,
 		SourcePath:         strings.TrimSpace(input.SourcePath),
 		FileList:           append([]string(nil), input.FileList...),
 		DiscType:           strings.TrimSpace(input.DiscType),
@@ -148,7 +146,7 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 		return Evidence{}, fmt.Errorf("client discovery: search canceled: %w", ctxErr)
 	}
 	if err != nil {
-		if input.RequireInfoHash || errors.Is(err, internalerrors.ErrClientRecheckFailed) {
+		if errors.Is(err, internalerrors.ErrClientRecheckFailed) {
 			return Evidence{}, fmt.Errorf("client discovery: %w", err)
 		}
 		logger.Debugf("client discovery: decision=degrade reason=search_failed")

@@ -1305,6 +1305,72 @@
           "Skip"
         ]
       },
+      "ClientTorrentGroup": {
+        "type": "object",
+        "properties": {
+          "differences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TorrentSourceSizeDifference"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/TorrentSourceSizeStatus"
+          },
+          "torrents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientTorrentLocation"
+            }
+          }
+        },
+        "required": [
+          "status",
+          "torrents"
+        ]
+      },
+      "ClientTorrentLocation": {
+        "type": "object",
+        "properties": {
+          "client": {
+            "type": "string"
+          },
+          "infoHash": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "savePath": {
+            "type": "string"
+          },
+          "selected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client",
+          "infoHash",
+          "name"
+        ]
+      },
+      "ClientTorrentSources": {
+        "type": "object",
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientTorrentGroup"
+            }
+          },
+          "searchIncomplete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "groups"
+        ]
+      },
       "ComparisonAnalysisSummary": {
         "type": "object",
         "properties": {
@@ -7419,6 +7485,16 @@
               "$ref": "#/components/schemas/TrackerPreview"
             }
           },
+          "clientTorrents": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientTorrentSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "comparisonSourceCapabilities": {
             "anyOf": [
               {
@@ -10802,10 +10878,10 @@
           "status": {
             "$ref": "#/components/schemas/RequiredActionStatus"
           },
-          "torrentSourceConflict": {
+          "torrentSources": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/TorrentSourceConflict"
+                "$ref": "#/components/schemas/ClientTorrentSources"
               },
               {
                 "type": "null"
@@ -12375,23 +12451,6 @@
           }
         }
       },
-      "TorrentSourceConflict": {
-        "type": "object",
-        "properties": {
-          "candidates": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TorrentSourceSizeEvidence"
-            }
-          },
-          "searchIncomplete": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "candidates"
-        ]
-      },
       "TorrentSourceSizeDifference": {
         "type": "object",
         "properties": {
@@ -12409,35 +12468,6 @@
           "localBytes",
           "path",
           "torrentBytes"
-        ]
-      },
-      "TorrentSourceSizeEvidence": {
-        "type": "object",
-        "properties": {
-          "client": {
-            "type": "string"
-          },
-          "differences": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TorrentSourceSizeDifference"
-            }
-          },
-          "infoHash": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/TorrentSourceSizeStatus"
-          }
-        },
-        "required": [
-          "client",
-          "infoHash",
-          "name",
-          "status"
         ]
       },
       "TorrentSourceSizeStatus": {
