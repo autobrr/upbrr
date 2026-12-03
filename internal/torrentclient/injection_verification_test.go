@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -54,8 +55,7 @@ func TestVerifiedQbitInjectionRejectsUnverifiableArtifactBeforeClientIO(t *testi
 
 func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 	t.Parallel()
-	outcomes := []string{"already installed", "fresh add", "unconfirmed add", "expired session", "refresh login failed", "live session refresh"}
-	for _, outcome := range outcomes {
+	for _, outcome := range []string{"already installed", "fresh add", "unconfirmed add", "expired session", "refresh login failed"} {
 		t.Run(outcome, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
@@ -71,32 +71,37 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 			}
 			var adds atomic.Int32
 			var logins atomic.Int32
-			var sessionFresh atomic.Bool
+			var sessions atomic.Int32
+			var liveSID atomic.Value
 			var addSavePath atomic.Value
+			sessionLive := func(r *http.Request) bool {
+				cookie, cookieErr := r.Cookie("SID")
+				current, _ := liveSID.Load().(string)
+				return cookieErr == nil && current != "" && cookie.Value == current
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v2/auth/login" && !sessionLive(r) {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
 				switch r.URL.Path {
 				case "/api/v2/auth/login":
+					// Mirror qBittorrent 5.2+: a live SID gets 204 without a cookie,
+					// a new session gets 204 with one, and a rejected login gets 401.
 					if logins.Add(1) > 1 && outcome == "refresh login failed" {
-						_, _ = w.Write([]byte("Fails."))
+						w.WriteHeader(http.StatusUnauthorized)
 						return
 					}
-					sessionFresh.Store(true)
-					// qBittorrent 5.2+ answers a login carrying a live SID with
-					// HTTP 204 and no Set-Cookie; a new session gets 204 plus SID.
-					if cookie, cookieErr := r.Cookie("SID"); outcome == "live session refresh" && cookieErr == nil && cookie.Value == "fixture-session" {
-						w.WriteHeader(http.StatusNoContent)
-						return
+					if !sessionLive(r) {
+						value := "fixture-session-" + strconv.Itoa(int(sessions.Add(1)))
+						liveSID.Store(value)
+						http.SetCookie(w, &http.Cookie{
+							Name:  "SID",
+							Value: value,
+							Path:  "/",
+						})
 					}
-					http.SetCookie(w, &http.Cookie{
-						Name:  "SID",
-						Value: "fixture-session",
-						Path:  "/",
-					})
-					if outcome == "live session refresh" {
-						w.WriteHeader(http.StatusNoContent)
-						return
-					}
-					_, _ = w.Write([]byte("Ok."))
+					w.WriteHeader(http.StatusNoContent)
 				case "/api/v2/torrents/info":
 					switch {
 					case adds.Load() > 0 && outcome == "unconfirmed add":
@@ -104,19 +109,18 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 					case adds.Load() > 0 || outcome == "already installed":
 						_ = json.NewEncoder(w).Encode([]map[string]string{{"hash": meta.HashInfoBytes().HexString()}})
 					default:
-						sessionFresh.Store(false)
+						if outcome == "expired session" || outcome == "refresh login failed" {
+							// The session expires while links are staged.
+							liveSID.Store("")
+						}
 						_, _ = w.Write([]byte("[]"))
 					}
 				case "/api/v2/app/webapiVersion":
-					if outcome == "already installed" || outcome == "refresh login failed" {
+					if outcome == "already installed" {
 						t.Error("unexpected version probe without an attempted add")
 					}
 					_, _ = w.Write([]byte("2.16.0"))
 				case "/api/v2/torrents/add":
-					if (outcome == "expired session" || outcome == "refresh login failed") && !sessionFresh.Load() {
-						w.WriteHeader(http.StatusForbidden)
-						return
-					}
 					if err := r.ParseMultipartForm(1 << 20); err != nil {
 						t.Errorf("parse add form: %v", err)
 						w.WriteHeader(http.StatusBadRequest)
@@ -178,13 +182,11 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				}
 			}
 			switch {
-			case outcome == "unconfirmed add":
+			case outcome == "unconfirmed add" || outcome == "refresh login failed":
+				// A failed add, including a rejected re-login, keeps the
+				// readback verdict rather than claiming the client never added it.
 				if !errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
-					t.Fatalf("unconfirmed injection = %v", err)
-				}
-			case outcome == "refresh login failed":
-				if err == nil || errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
-					t.Fatalf("refresh login failure = %v", err)
+					t.Fatalf("%s injection = %v", outcome, err)
 				}
 			case err != nil:
 				t.Fatal(err)
@@ -197,13 +199,22 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 					t.Fatalf("installed reuse created staging or sent an add: adds=%d staging=%v", adds.Load(), statErr)
 				}
 			case "refresh login failed":
-				if adds.Load() != 0 || statErr != nil || logins.Load() != 2 {
-					t.Fatalf("failed refresh changed staging or sent an add: logins=%d adds=%d staging=%v", logins.Load(), adds.Load(), statErr)
+				if adds.Load() != 0 || statErr != nil {
+					t.Fatalf("failed re-login lost staging or sent an add: adds=%d staging=%v", adds.Load(), statErr)
 				}
 			default:
 				if adds.Load() != 1 || statErr != nil {
 					t.Fatalf("new add lost staging: adds=%d staging=%v", adds.Load(), statErr)
 				}
+			}
+			// A live session is reused; only a session that expired during
+			// staging logs in again, through go-qbittorrent's 403 handling.
+			wantLogins := int32(1)
+			if outcome == "expired session" {
+				wantLogins = 2
+			}
+			if outcome != "refresh login failed" && logins.Load() != wantLogins {
+				t.Fatalf("qbit logins = %d, want %d", logins.Load(), wantLogins)
 			}
 			if outcome == "fresh add" || outcome == "expired session" {
 				gotSavePath, _ := addSavePath.Load().(string)
