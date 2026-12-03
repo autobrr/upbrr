@@ -140,6 +140,7 @@ export type NavigationFacet = Readonly<{
 export type InputFacet = Readonly<{
   view: Readonly<{
     sourceDraft: string;
+    sourceLookupURL: string;
     selectedSource: string;
     status: PreparationStatus;
     error: string;

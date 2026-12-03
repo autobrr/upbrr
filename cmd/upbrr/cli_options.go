@@ -1911,16 +1911,11 @@ func parseIMDbID(raw string) (int, error) {
 }
 
 func parseInfoHash(raw string) (string, error) {
-	trimmed := strings.ToLower(strings.TrimSpace(raw))
-	if len(trimmed) != 40 {
+	normalized, ok := providerid.ParseInfoHash(raw)
+	if !ok {
 		return "", fmt.Errorf("invalid infohash %q", raw)
 	}
-	for _, ch := range trimmed {
-		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
-			return "", fmt.Errorf("invalid infohash %q", raw)
-		}
-	}
-	return trimmed, nil
+	return normalized, nil
 }
 
 func parseImageHost(raw string) (string, error) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/autobrr/upbrr/internal/metadata"
 	"github.com/autobrr/upbrr/internal/preparedrelease"
+	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -1675,6 +1676,10 @@ func preparationLineageFingerprint(input api.PrepareInput) (api.WorkflowFingerpr
 	input.Controls.ConfirmBDMVRescan = false
 	input.Controls.ForceRecheck = nil
 	input.Controls.CaptureHDRMetadata = false
+	input.Instructions.SourceLookup = strings.TrimSpace(input.Instructions.SourceLookup)
+	if hash, ok := providerid.ParseInfoHash(input.Instructions.SourceLookup); ok {
+		input.Instructions.SourceLookup = hash
+	}
 	if len(input.Instructions.TrackerIDs) == 0 {
 		input.Instructions.TrackerIDs = nil
 	}

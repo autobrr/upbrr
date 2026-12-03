@@ -1771,6 +1771,7 @@ func TestContinuationPreparationSatisfiedAfterFreshOpen(t *testing.T) {
 	continued.Controls.ConfirmBDMVRescan = false
 	continued.Controls.ForceRecheck = nil
 	continued.Controls.CaptureHDRMetadata = false
+	continued.Instructions.SourceLookup = "  " + opened.Instructions.SourceLookup + "  "
 	continued.Instructions.TrackerIDs = map[string]string{}
 	if !continuationPreparationSatisfied(current, &continued) {
 		t.Fatal("fresh prepared generation was not retained for continuation")
@@ -2462,17 +2463,17 @@ func TestContinuationIgnoresPackCaptureForDuplicateExcludedTracker(t *testing.T)
 	})
 	current.Dupes.Results = append(current.Dupes.Results, api.TrackerDupeAssessment{
 		TrackerID: "PACK",
- Status: api.StageStatusCompleted,
- Decision: api.DupeDecisionAccepted,
+		Status:    api.StageStatusCompleted,
+		Decision:  api.DupeDecisionAccepted,
 	})
 	current.Media = &api.MediaArtifactSet{
-		Status:    api.StageStatusCompleted,
+		Status: api.StageStatusCompleted,
 		Artifacts: []api.MediaArtifact{{
-ID: "ordinary",
- Kind: api.MediaArtifactScreenshot,
- Selected: true,
- Index: 3,
-}},
+			ID:       "ordinary",
+			Kind:     api.MediaArtifactScreenshot,
+			Selected: true,
+			Index:    3,
+		}},
 	}
 	explicit := &api.MediaCaptureInstructions{Purpose: api.ScreenshotPurposeFinal, Selections: []api.ScreenshotSelection{{Index: 3}}}
 	if !continuationMediaCaptureSatisfied(current, explicit) {
