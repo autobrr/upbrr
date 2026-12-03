@@ -118,6 +118,7 @@ export type SessionState = Readonly<{
   sessionRevision: number;
   commandRevision: number;
   sourceDraft: string;
+  draftSourceLookup: string;
   selectedSource: string;
   preparation: PreparationAttemptState;
   sourceVerification: SourceVerificationProgress | null;
@@ -422,6 +423,7 @@ export const initialSessionState = (): SessionState => ({
   sessionRevision: 0,
   commandRevision: 0,
   sourceDraft: "",
+  draftSourceLookup: "",
   selectedSource: "",
   preparation: {
     correlationID: "",
@@ -864,6 +866,11 @@ const withoutCorrection = (
   const metadataKey = metadataFieldKeys[ref.field as keyof typeof metadataFieldKeys];
   if (metadataKey) return { ...intent, metadata: withoutProperty(intent.metadata, metadataKey) };
   return intent;
+};
+
+export const hasDifferentSourceDraft = ({ sourceDraft, selectedSource }: SessionState): boolean => {
+  const path = sourceDraft.trim();
+  return Boolean(path && selectedSource && path !== selectedSource);
 };
 
 const preparationIntentChanged = (
@@ -1350,6 +1357,8 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
       return {
         ...state,
         sourceDraft: action.value,
+        draftSourceLookup:
+          action.value.trim() === state.sourceDraft.trim() ? state.draftSourceLookup : "",
       };
     case "source_selected": {
       const sourcePath = action.sourcePath.trim();
@@ -1361,6 +1370,7 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
         sessionRevision: state.sessionRevision + 1,
         commandRevision: state.commandRevision + 1,
         sourceDraft: sourcePath,
+        draftSourceLookup: "",
         selectedSource: sourcePath,
         preparation: {
           correlationID: "",
@@ -1401,6 +1411,9 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
       };
     }
     case "source_lookup_changed":
+      if (hasDifferentSourceDraft(state)) {
+        return { ...state, draftSourceLookup: action.value };
+      }
       return preparationIntentChanged(
         state,
         {
@@ -1610,7 +1623,10 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
       return {
         ...state,
         commandRevision: action.commandRevision,
-        preparationIntent: clonePreparationIntent(action.intent),
+        preparationIntent:
+          state.selectedSource && action.sourcePath !== state.selectedSource
+            ? state.preparationIntent
+            : clonePreparationIntent(action.intent),
         preparation: {
           correlationID: action.correlationID,
           sourcePath: action.sourcePath,

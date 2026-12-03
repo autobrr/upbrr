@@ -348,7 +348,7 @@ export const preparationInputForWorkflow = (
     Category: intent.releaseName.Category,
     ReleaseName: { ...intent.releaseName },
     Metadata: { ...intent.metadata },
-    SourceLookup: intent.sourceLookupURL,
+    SourceLookup: intent.sourceLookupURL.trim(),
     Bluray: intent.bluray ?? null,
     Playlist: {
       Set: intent.playlist.Set,

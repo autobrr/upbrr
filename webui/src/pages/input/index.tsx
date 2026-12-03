@@ -841,7 +841,7 @@ export default function InputPage(props: Props) {
 
   const { view } = facet;
   const path = view.sourceDraft;
-  const sourceLookupURL = view.intent.sourceLookupURL;
+  const sourceLookupURL = view.sourceLookupURL;
   const loading = view.status === "running";
   const recovering = view.activeInput.state === "recovering";
   const opaqueRecovering =
@@ -885,7 +885,9 @@ export default function InputPage(props: Props) {
   const handleFetch = () =>
     void facet.prepareSource(
       path,
-      view.selectedSource && path.trim() !== view.selectedSource ? emptyInputIntent() : view.intent,
+      view.selectedSource && path.trim() !== view.selectedSource
+        ? { ...emptyInputIntent(), sourceLookupURL }
+        : view.intent,
     );
   const handleRefresh = handleFetch;
   const handleResetMetadata = () => void facet.resetSource(path, view.intent);
@@ -1185,10 +1187,11 @@ export default function InputPage(props: Props) {
                   className={compactInputClass}
                   value={sourceLookupURL}
                   onChange={(event) => setSourceLookupURL(event.target.value)}
-                  placeholder="Paste tracker, metadata, or Blu-ray.com release URL"
+                  placeholder="Paste tracker, metadata, Blu-ray.com URL, or infohash"
                 />
                 <span className="text-xs leading-tight text-muted-foreground">
-                  Metadata IDs, tracker description/images, or an exact Blu-ray.com release.
+                  Metadata IDs, tracker description/images, an exact Blu-ray.com release, or a
+                  client torrent infohash.
                 </span>
               </label>
 

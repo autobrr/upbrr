@@ -1776,13 +1776,16 @@ func (c *recordingCollector) externalFreshnessAt(index int) api.ExternalFreshnes
 }
 
 type clientEvidenceTestCollector struct {
-	base             recordingCollector
-	mu               sync.Mutex
-	hydrates         int
-	hydratedInfoHash string
-	hydratedPolicy   api.PreparationPolicy
-	snapshot         preparationstate.ClientEvidenceSnapshot
-	retained         []bool
+	base                   recordingCollector
+	mu                     sync.Mutex
+	hydrates               int
+	hydratedInfoHash       string
+	hydratedSourceLookup   string
+	hydratedPolicy         api.PreparationPolicy
+	collectedInfoHashes    []string
+	collectedSourceLookups []string
+	snapshot               preparationstate.ClientEvidenceSnapshot
+	retained               []bool
 }
 
 func newClientEvidenceTestCollector(snapshot preparationstate.ClientEvidenceSnapshot) *clientEvidenceTestCollector {
@@ -1796,6 +1799,8 @@ func (c *clientEvidenceTestCollector) Collect(ctx context.Context, request prepa
 	}
 	facts.Resources.ClientEvidence = preparationstate.CloneClientEvidenceSnapshot(c.snapshot)
 	c.mu.Lock()
+	c.collectedInfoHashes = append(c.collectedInfoHashes, request.Input.Search.InfoHash)
+	c.collectedSourceLookups = append(c.collectedSourceLookups, request.Input.Instructions.SourceLookup)
 	c.retained = append(c.retained, request.RetainedClientEvidence != nil)
 	c.mu.Unlock()
 	if request.RetainedClientEvidence != nil {
@@ -1811,6 +1816,7 @@ func (c *clientEvidenceTestCollector) HydratePrivateResources(
 	c.mu.Lock()
 	c.hydrates++
 	c.hydratedInfoHash = request.Input.Search.InfoHash
+	c.hydratedSourceLookup = request.Input.Instructions.SourceLookup
 	c.hydratedPolicy = request.Input.Policy
 	c.mu.Unlock()
 	return CollectedResources{
@@ -1977,6 +1983,117 @@ func TestPreparationChangedInfoHashReplacesClientEvidence(t *testing.T) {
 	})
 	if err != nil || subject.InfoHash != secondHash || len(collector.retained) != 2 || collector.retained[1] {
 		t.Fatalf("requested hash reused stale evidence: hash=%s retained=%v err=%v", subject.InfoHash, collector.retained, err)
+	}
+}
+
+func TestPreparationSourceLookupInfoHash(t *testing.T) {
+	t.Parallel()
+	path := writePreparedTestFile(t, "source.mkv", "synthetic media")
+	firstHash := "0123456789abcdef0123456789abcdef01234567"
+	secondHash := "fedcba9876543210fedcba9876543210fedcba98"
+	store := newMemoryStore()
+
+	firstSnapshot := clientEvidenceTestSnapshot(firstHash)
+	firstSnapshot.Policy = api.ClientSearchPolicy{Skip: true, InfoHash: firstHash}
+	collector := newClientEvidenceTestCollector(firstSnapshot)
+	module := newTestModule(t, store, collector)
+
+	upperFirst := strings.ToUpper(firstHash)
+	sourceLookupInput := api.PrepareInput{
+		SourcePath: path,
+		Instructions: api.ReleaseFactInstructions{
+			SourceLookup: "  " + upperFirst + "  ",
+		},
+		Search: api.ClientSearchPolicy{Skip: true},
+	}
+	prepared, err := module.Prepare(t.Context(), sourceLookupInput)
+	if err != nil {
+		t.Fatalf("prepare with source-lookup infohash: %v", err)
+	}
+	if prepared.EffectiveInstructions.SourceLookup != upperFirst {
+		t.Fatalf("effective source lookup = %q, want %q", prepared.EffectiveInstructions.SourceLookup, upperFirst)
+	}
+	if len(collector.collectedInfoHashes) != 1 || collector.collectedInfoHashes[0] != firstHash || collector.collectedSourceLookups[0] != "" {
+		t.Fatalf("collector received hashes=%v lookups=%v, want [%s]/[empty]", collector.collectedInfoHashes, collector.collectedSourceLookups, firstHash)
+	}
+
+	// Direct Search.InfoHash produces the same compatibility and reuses the prepared generation.
+	directReused, err := module.Prepare(t.Context(), api.PrepareInput{
+		SourcePath: path,
+		Search:     api.ClientSearchPolicy{Skip: true, InfoHash: firstHash},
+	})
+	if err != nil {
+		t.Fatalf("reuse with direct infohash: %v", err)
+	}
+	if directReused.Release.Generation != prepared.Release.Generation || collector.collectCount() != 1 {
+		t.Fatalf("direct infohash did not reuse generation: got=%d want=%d collects=%d", directReused.Release.Generation, prepared.Release.Generation, collector.collectCount())
+	}
+
+	// Restart hydration routes the SourceLookup infohash into client discovery while preserving EffectiveInstructions.
+	restartedCollector := newClientEvidenceTestCollector(firstSnapshot)
+	restarted := newTestModule(t, store, restartedCollector)
+	hydrated, err := restarted.Prepare(t.Context(), sourceLookupInput)
+	if err != nil {
+		t.Fatalf("restart reuse with source-lookup infohash: %v", err)
+	}
+	if hydrated.Release.Generation != prepared.Release.Generation || hydrated.EffectiveInstructions.SourceLookup != upperFirst {
+		t.Fatalf("hydrated release generation=%d sourceLookup=%q", hydrated.Release.Generation, hydrated.EffectiveInstructions.SourceLookup)
+	}
+	if restartedCollector.hydrateCount() != 1 || restartedCollector.hydratedInfoHash != firstHash || restartedCollector.hydratedSourceLookup != "" {
+		t.Fatalf(
+			"restart hydration got count=%d hash=%q lookup=%q",
+			restartedCollector.hydrateCount(),
+			restartedCollector.hydratedInfoHash,
+			restartedCollector.hydratedSourceLookup,
+		)
+	}
+
+	// Replacing or clearing the SourceLookup infohash invalidates retained client evidence.
+	secondSnapshot := clientEvidenceTestSnapshot(secondHash)
+	secondSnapshot.Policy = api.ClientSearchPolicy{Skip: true, InfoHash: secondHash}
+	collector.snapshot = secondSnapshot
+	replacedInput := sourceLookupInput
+	replacedInput.Instructions.SourceLookup = secondHash
+	if _, err := module.Prepare(t.Context(), replacedInput); err != nil {
+		t.Fatalf("prepare with replacement source-lookup infohash: %v", err)
+	}
+	if len(collector.collectedInfoHashes) != 2 || collector.collectedInfoHashes[1] != secondHash || collector.collectedSourceLookups[1] != "" || collector.retained[1] {
+		t.Fatalf("replacement infohash state: hashes=%v lookups=%v retained=%v", collector.collectedInfoHashes, collector.collectedSourceLookups, collector.retained)
+	}
+
+	// Clearing SourceLookup returns to ordinary client search without carrying over the prior infohash.
+	collector.snapshot = clientEvidenceTestSnapshot("")
+	clearedInput := sourceLookupInput
+	clearedInput.Instructions.SourceLookup = ""
+	if _, err := module.Prepare(t.Context(), clearedInput); err != nil {
+		t.Fatalf("prepare with cleared source lookup: %v", err)
+	}
+	if len(collector.collectedInfoHashes) != 3 || collector.collectedInfoHashes[2] != "" || collector.retained[2] {
+		t.Fatalf("cleared source lookup state: hashes=%v retained=%v", collector.collectedInfoHashes, collector.retained)
+	}
+
+	// Explicit Search.InfoHash remains authoritative if both are supplied, without triggering a URL warning.
+	collector.snapshot = firstSnapshot
+	bothInput := sourceLookupInput
+	bothInput.Instructions.SourceLookup = secondHash
+	bothInput.Search.InfoHash = firstHash
+	bothInput.Force = true
+	if _, err := module.Prepare(t.Context(), bothInput); err != nil {
+		t.Fatalf("prepare with both search and source-lookup infohash: %v", err)
+	}
+	if collector.collectedInfoHashes[3] != firstHash || collector.collectedSourceLookups[3] != "" {
+		t.Fatalf("both hashes state: hash=%q lookup=%q", collector.collectedInfoHashes[3], collector.collectedSourceLookups[3])
+	}
+
+	// Non-40-hex values stay in SourceLookup rather than becoming an infohash.
+	shortHex := strings.Repeat("a", 39)
+	shortInput := sourceLookupInput
+	shortInput.Instructions.SourceLookup = shortHex
+	if _, err := module.Prepare(t.Context(), shortInput); err != nil {
+		t.Fatalf("prepare with non-infohash source lookup: %v", err)
+	}
+	if collector.collectedInfoHashes[4] != "" || collector.collectedSourceLookups[4] != shortHex {
+		t.Fatalf("non-infohash source lookup state: hash=%q lookup=%q", collector.collectedInfoHashes[4], collector.collectedSourceLookups[4])
 	}
 }
 

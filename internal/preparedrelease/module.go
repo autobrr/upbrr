@@ -169,6 +169,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		return api.PrepareResult{}, err
 	}
 	input = normalized.input
+	effective := effectivePrepareInput(input)
 
 	releaseGate, err := m.gates.acquire(ctx, normalized.sourceKey)
 	if err != nil {
@@ -229,7 +230,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		ctx,
 		api.NewPreparationProgressUpdate(api.PreparationPhasePreparedCache, api.PreparationProgressRunning, "Checking prepared generation compatibility."),
 	)
-	compatibility, err := preparationCompatibilityForSource(input, sourceFingerprint, resolved.Corrections.Revision, layout.DiscType)
+	compatibility, err := preparationCompatibilityForSource(effective, sourceFingerprint, resolved.Corrections.Revision, layout.DiscType)
 	if err != nil {
 		api.EmitPreparationProgress(
 			ctx,
@@ -278,7 +279,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 			}
 			finish := api.BeginPreparationProgress(ctx, api.PreparationPhaseClientDiscovery, "Hydrating private prepared resources.")
 			resources, hydrateErr := hydrator.HydratePrivateResources(ctx, preparationstate.Request{
-				Input:                     input,
+				Input:                     effective,
 				Manifest:                  current.Source,
 				Layout:                    layout,
 				SourceFingerprint:         sourceFingerprint,
@@ -346,13 +347,13 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		}
 	}
 	collected, err := m.collector.Collect(ctx, preparationstate.Request{
-		Input:                     input,
+		Input:                     effective,
 		Manifest:                  manifest,
 		Layout:                    layout,
 		SourceFingerprint:         sourceFingerprint,
 		IdentitySourceFingerprint: identitySourceFingerprint,
 		IdentityResetFields:       slices.Clone(resolved.Corrections.Corrections.IdentityResetFields),
-		RetainedClientEvidence:    m.retainedClientEvidence(input, compatibility, current.Generation),
+		RetainedClientEvidence:    m.retainedClientEvidence(effective, compatibility, current.Generation),
 	})
 	if err != nil {
 		return api.PrepareResult{}, fmt.Errorf("prepared release: collect facts: %w", err)
@@ -485,7 +486,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		resolved.Corrections.Revision,
 		finalCorrections,
 		func(revision uint64) (api.PreparationCompatibility, error) {
-			committedCompatibility, err := preparationCompatibilityForSource(input, sourceFingerprint, revision, layout.DiscType)
+			committedCompatibility, err := preparationCompatibilityForSource(effectivePrepareInput(input), sourceFingerprint, revision, layout.DiscType)
 			if err == nil {
 				release.Compatibility = committedCompatibility
 			}

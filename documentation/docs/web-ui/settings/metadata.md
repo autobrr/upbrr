@@ -42,7 +42,7 @@ On **Blu-ray Candidates**, choose **Fetch release details** for one edition or *
 
 Older saved edition details are rechecked before they can affect matching or descriptions. Saved manual choices remain selected by their exact release identity. If an old unselected listing cannot be verified, refresh it or supply an exact edition URL.
 
-To select an exact release without scanning other editions, paste its Blu-ray.com release URL into **Input → Site URL override**. Tracker and other metadata URLs continue to work there. Use **Auto selection** to remove this manual choice, or clear the URL before refreshing metadata. Invalid or unavailable exact releases produce an error.
+To select an exact release without scanning other editions, paste its Blu-ray.com release URL into **Input → Site URL override**. Tracker URLs, metadata URLs, and 40-character hexadecimal v1 infohashes also work there. Use **Auto selection** to remove a manual Blu-ray.com choice, or clear the override before refreshing metadata. Invalid or unavailable exact releases produce an error.
 
 After inspection, **Release date** shows the edition-specific `YYYY-MM-DD` value, or **Unavailable** if it cannot be read. Uninspected dates say **Not fetched**. Dates are calendar values and are not shifted by your timezone.
 

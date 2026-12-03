@@ -634,6 +634,7 @@ it("shows the used tracker source ID while preserving an edited or cleared draft
 const inputFacet = (): InputFacet => ({
   view: {
     sourceDraft: "C:\\media\\Example.mkv",
+    sourceLookupURL: "",
     selectedSource: "",
     status: "idle",
     error: "",
