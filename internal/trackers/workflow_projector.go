@@ -512,7 +512,6 @@ func safeTrackerConfigFingerprint(trackerConfig config.TrackerConfig) (api.Workf
 		HasLogin           bool
 		HasPasskey         bool
 		UploaderStatus     bool
-		CustomLayout       string
 		TagForCustom       string
 		CheckForRules      bool
 		ModQ               bool
@@ -540,7 +539,6 @@ func safeTrackerConfigFingerprint(trackerConfig config.TrackerConfig) (api.Workf
 		HasLogin:           strings.TrimSpace(trackerConfig.Username) != "" && strings.TrimSpace(trackerConfig.Password) != "",
 		HasPasskey:         strings.TrimSpace(trackerConfig.Passkey) != "",
 		UploaderStatus:     trackerConfig.UploaderStatus,
-		CustomLayout:       trackerConfig.CustomLayout,
 		TagForCustom:       trackerConfig.TagForCustomRelease,
 		CheckForRules:      trackerConfig.CheckForRules,
 		ModQ:               trackerConfig.ModQ,

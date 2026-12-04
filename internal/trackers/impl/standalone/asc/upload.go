@@ -39,7 +39,7 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 		return trackers.PreparedOperation{}, fmt.Errorf("trackers: ASC release name: %w", err)
 	}
 	assets, _ := trackers.PreparedDescriptionAssets(req.Assets)
-	description := buildDescription(ctx, req.Meta, req.Runtime.DescriptionConfig(), assets, req.TrackerConfig.CustomLayout)
+	description := buildDescription(ctx, req.Meta, req.Runtime.DescriptionConfig(), assets)
 	mediaInfo := ascUploadMediaInfo(buildMediaInfo(req.Meta, req.Runtime.DBPath))
 	coverURL := resolvePoster(req.Meta)
 	payload := buildPayload(req.Meta, req.TrackerConfig, description, releaseName, mediaInfo)

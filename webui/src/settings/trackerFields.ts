@@ -82,10 +82,6 @@ const trackerFieldMeta: Record<string, FieldMeta> = {
     label: "Auto-approve ASC uploads",
     help: "Attempt ASC uploader approval after upload. Requires account permission; enabling this does not grant uploader privileges.",
   }),
-  CustomLayout: stringField("CustomLayout", {
-    label: "ASC description layout ID",
-    help: "ASC layout ID used to build the description and submit the upload. Empty uses layout 2.",
-  }),
   TagForCustomRelease: stringField("TagForCustomRelease", {
     label: "Custom release group tag",
     help: "For supported localized UNIT3D naming, preserve the original group before this tag when the reviewed group matches it. Does not universally replace the release group.",

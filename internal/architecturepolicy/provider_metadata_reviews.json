@@ -265,7 +265,7 @@
   },
   "internal/trackers/impl/standalone/asc/description.go:buildDescription": {
     "reason": "Uses the prepared season summaries and preserves provider precedence. Sanitizes MediaInfo paths and filters foreign images from generated upload descriptions.",
-    "sha256": "14ffb8cd47f0b8a7f7f5db080de15e812b893cd3be9cb58c8b0942328c18993e"
+    "sha256": "3043f63fac2cfcfb93afac15c39f481b50972fbc2f80ea2d0de12578e5c55b07"
   },
   "internal/trackers/impl/standalone/asc/description.go:buildProductionCompanies": {
     "reason": "Separates inputs from markup without modifying ASC provider source/category selection, cache or manual authority. Localized title, runtime, genre and other provider values are retained; only section order and display labels change.",
@@ -281,15 +281,15 @@
   },
   "internal/trackers/impl/standalone/asc/description.go:composeDescription": {
     "reason": "Keeps the required synopsis visible after questionnaire and provider resolution. Prepared season summaries are supplemental TV evidence alongside the resolved episode details.",
-    "sha256": "cfc76b2690ea721cafb009eabf975bbf05e769ea8dfb11b82b37e33c0450978d"
+    "sha256": "e4a4c23ab21fe385ccac95d064aec3dc33161c1da767e8ea820164d8efd9c409"
   },
   "internal/trackers/impl/standalone/asc/description.go:prepareDescription": {
     "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers.",
-    "sha256": "ef548baac570e012dc68169000ee63509250c93e718190107a62591d2ad1917d"
+    "sha256": "73d2681762aee9aa1c8d97ae2d3996e63c464a73a92c0c5042b633a30b20bc5b"
   },
   "internal/trackers/impl/standalone/asc/description.go:renderDescriptionSample": {
     "reason": "The preview passes synthetic prepared fields, including TV seasons, directly to the production composer.",
-    "sha256": "694314dafd3165ca96076bc0ef96d1327220319088a1912416c77f386306959a"
+    "sha256": "90cc85bc62dce7ab8db85143cd26abf8d9441b43b10696534547a81b10caaaec"
   },
   "internal/trackers/impl/standalone/asc/dupe.go:buildASCSearchURL": {
     "reason": "Encodes the resolved query and page without selecting metadata or introducing fallbacks.",
@@ -373,7 +373,7 @@
   },
   "internal/trackers/impl/standalone/asc/upload.go:prepareUpload": {
     "reason": "The screenshot presence update is based on local reads and preserves the existing description, poster and questionnaire precedence.",
-    "sha256": "51c37dcdc9f91fcdb86fa88d1e4b620c1634694868357ced62dead7729dd5295"
+    "sha256": "f4a49187e514bc23cd9d5ac82dd344885d29417ee880882da5fcfaecc1562976"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validatePayloadFields": {
     "reason": "The ASC quality check keeps the same guard and shares its diagnostic with pre-dupe validation. Provider and manual overview precedence remain unchanged.",
