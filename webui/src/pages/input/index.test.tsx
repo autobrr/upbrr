@@ -1131,7 +1131,7 @@ describe("InputPage", () => {
                       name: "Example.Release",
                       savePath: "/data/a",
                       pieceLength: 16777216,
-                      sameFiles: true,
+                      dataLink: "hardlink",
                       reusable: true,
                       selected: true,
                     },
@@ -1146,6 +1146,9 @@ describe("InputPage", () => {
                       name: "Example.Release.DD5.1-GRP.mkv",
                       savePath: "/data/cross-seed",
                       pieceLength: 524288,
+                      dataLink: "symlink",
+                      reuseIssue:
+                        'file name differs (selected → torrent): "Release 2026" → "Release.2026", the torrent has "." where the selected name has a space',
                     },
                   ],
                 },
@@ -1156,16 +1159,32 @@ describe("InputPage", () => {
       },
     };
     rerender(<InputPage facet={facet} {...inputPageProps()} />);
-    fireEvent.click(screen.getByText("Client torrents"));
+    const summary = screen.getByText(
+      (_, element) =>
+        element?.tagName === "SUMMARY" &&
+        element.textContent?.startsWith("Client torrents") === true,
+    );
+    // The flagged summary also tells assistive technology why it is outlined.
+    expect(summary).toHaveTextContent("Client torrents (includes torrents that cannot be used)");
+    fireEvent.click(summary);
     const reusable = screen.getByRole("region", { name: "Matches the selected files — reusable" });
     expect(within(reusable).getByText(/pinned for upload/)).toBeVisible();
     expect(within(reusable).getByText(/\/data\/a/)).toBeVisible();
-    expect(within(reusable).getByText("Piece 16 MiB · Same file on disk")).toBeVisible();
+    expect(
+      within(reusable).getByText("Piece 16 MiB · Hardlink of the selected source"),
+    ).toBeVisible();
     const notReusable = screen.getByRole("region", {
       name: "Matches the selected files — not reusable",
     });
     expect(within(notReusable).getByText(/\/data\/cross-seed/)).toBeVisible();
-    expect(within(notReusable).getByText("Piece 0.5 MiB")).toBeVisible();
+    expect(
+      within(notReusable).getByText("Piece 0.5 MiB · Symlink to the selected source"),
+    ).toBeVisible();
+    expect(
+      within(notReusable).getByText(
+        /^Not reusable: file name differs .*"Release 2026" → "Release\.2026"/,
+      ),
+    ).toBeVisible();
   });
 
   it("shows an incomplete client search warning when there are no torrent groups", () => {
@@ -1186,6 +1205,7 @@ describe("InputPage", () => {
     };
     render(<InputPage facet={facet} {...inputPageProps()} />);
     expect(screen.getByText("Some clients or torrents could not be checked.")).toBeVisible();
+    expect(screen.queryByText(/includes torrents that cannot be used/)).toBeNull();
   });
 
   it("shows the prepared BDInfo summary instead of MediaInfo for Blu-ray discs", () => {

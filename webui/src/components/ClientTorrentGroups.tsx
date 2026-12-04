@@ -20,12 +20,25 @@ function groupHeading(group: ClientTorrentGroup): string {
   }
 }
 
-/** Piece size in MiB and on-disk identity for one listed torrent. */
+const dataLinkLabels: Readonly<Record<NonNullable<ClientTorrentLocation["dataLink"]>, string>> = {
+  same_path: "Same path as the selected source",
+  hardlink: "Hardlink of the selected source",
+  symlink: "Symlink to the selected source",
+  mixed: "Hardlinks and symlinks to the selected source",
+};
+
+/** Colors matching groups by whether their torrents can supply this source. */
+function headingTone(group: ClientTorrentGroup): string {
+  if (group.status !== "matched") return "";
+  return group.reusable ? "text-status-success" : "text-destructive-text";
+}
+
+/** Piece size in MiB and how the torrent's data on disk relates to the selected source. */
 function torrentDetails(torrent: ClientTorrentLocation): string {
   const details: string[] = [];
   // Piece sizes are powers of two, so the MiB value is exact.
   if (torrent.pieceLength) details.push(`Piece ${torrent.pieceLength / 1048576} MiB`);
-  if (torrent.sameFiles) details.push("Same file on disk");
+  if (torrent.dataLink) details.push(dataLinkLabels[torrent.dataLink]);
   return details.join(" · ");
 }
 
@@ -45,7 +58,7 @@ export function ClientTorrentGroups({ sources }: Readonly<{ sources: ClientTorre
               group.torrents.map((torrent) => torrent.infoHash),
             ])}
           >
-            <h3 className="font-semibold">
+            <h3 className={`font-semibold ${headingTone(group)}`}>
               {heading} ({group.torrents.length})
             </h3>
             {group.differences?.length ? (
@@ -70,6 +83,12 @@ export function ClientTorrentGroups({ sources }: Readonly<{ sources: ClientTorre
                     </span>
                     {details ? (
                       <span className="block text-muted-foreground">{details}</span>
+                    ) : null}
+                    {torrent.reuseIssue ? (
+                      // Preserved whitespace keeps a differing space in a quoted name visible.
+                      <span className="block whitespace-pre-wrap text-muted-foreground">
+                        Not reusable: {torrent.reuseIssue}
+                      </span>
                     ) : null}
                   </li>
                 );

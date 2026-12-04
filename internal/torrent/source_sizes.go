@@ -10,6 +10,7 @@ import (
 
 	"github.com/autobrr/go-torrent/metainfo"
 
+	pathutil "github.com/autobrr/upbrr/internal/pathing"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -90,33 +91,63 @@ func CompareSourceFileSizes(inventory SubmissionContentInventory, info metainfo.
 	return status, differences
 }
 
-// SameSourceFiles reports whether every submitted file is the torrent's own file
-// on disk, such as a hardlink. contentPath is the torrent's content location on
+// SourceDataLink reports how every submitted file is the torrent's own file on
+// disk, or "" when any is not. contentPath is the torrent's content location on
 // this host: the file of a one-file torrent, otherwise its root folder. Missing
-// or unreadable files report false; equal sizes alone never do.
-func SameSourceFiles(inventory SubmissionContentInventory, info metainfo.Info, contentPath string) bool {
+// or unreadable files report "", and equal sizes alone never qualify.
+func SourceDataLink(inventory SubmissionContentInventory, info metainfo.Info, contentPath string) api.TorrentDataLink {
 	contentPath = strings.TrimSpace(contentPath)
 	pairs, ok := pairSourceFiles(inventory, info)
 	if !ok || contentPath == "" || !filepath.IsAbs(contentPath) {
-		return false
+		return ""
 	}
+	seen := make(map[api.TorrentDataLink]struct{}, 2)
 	for _, pair := range pairs {
 		if !pair.found {
-			return false
+			return ""
 		}
 		// Torrent paths were validated as safe components by pairSourceFiles.
 		target := contentPath
 		if len(info.Files) > 0 {
 			target = filepath.Join(contentPath, filepath.FromSlash(pair.path))
 		}
-		local, err := os.Stat(pair.local.LocalPath)
-		if err != nil {
-			return false
+		link := fileDataLink(pair.local.LocalPath, target)
+		if link == "" {
+			return ""
 		}
-		linked, err := os.Stat(target)
-		if err != nil || !os.SameFile(local, linked) {
-			return false
+		if link != api.TorrentDataSamePath {
+			seen[link] = struct{}{}
 		}
 	}
-	return true
+	switch len(seen) {
+	case 0:
+		return api.TorrentDataSamePath
+	case 1:
+		for link := range seen {
+			return link
+		}
+	}
+	return api.TorrentDataMixedLinks
+}
+
+// fileDataLink classifies target as local's own path, a symlinked path that
+// resolves to it, or a hardlink: a different name for the same file.
+func fileDataLink(local, target string) api.TorrentDataLink {
+	localInfo, err := os.Stat(local)
+	if err != nil {
+		return ""
+	}
+	targetInfo, err := os.Stat(target)
+	if err != nil || !os.SameFile(localInfo, targetInfo) {
+		return ""
+	}
+	localKeys, targetKeys := pathutil.ResolvePathMatchKeys(local), pathutil.ResolvePathMatchKeys(target)
+	switch {
+	case localKeys.Lexical != "" && localKeys.Lexical == targetKeys.Lexical:
+		return api.TorrentDataSamePath
+	case localKeys.Resolved != "" && localKeys.Resolved == targetKeys.Resolved:
+		return api.TorrentDataSymlink
+	default:
+		return api.TorrentDataHardlink
+	}
 }

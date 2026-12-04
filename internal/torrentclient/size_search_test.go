@@ -116,10 +116,14 @@ func TestSizeSearchFindsRenamedHardlinkedTorrents(t *testing.T) {
 		byHash[evidence.InfoHash] = evidence
 	}
 	sameSize, found := byHash[renamedHash]
-	if len(byHash) != 2 || !found || sameSize.Status != api.TorrentSourceSizeMatched || !sameSize.SameFiles || sameSize.PieceLength != 1<<pieceExp {
+	if len(byHash) != 2 || !found || sameSize.Status != api.TorrentSourceSizeMatched || sameSize.DataLink != api.TorrentDataHardlink || sameSize.PieceLength != 1<<pieceExp {
 		t.Fatalf("renamed hardlinked torrent evidence = %+v", result.TorrentSourceSizes)
 	}
-	if byHash[namedHash].PieceLength != 1<<20 || !byHash[namedHash].SameFiles {
+	// The rename is reported as the reason this matching torrent is not reusable.
+	if want := `file name differs (selected → torrent): "mkv" → "DD5.1-GRP.mkv", the torrent adds "DD5.1-GRP."`; sameSize.ReuseIssue != want {
+		t.Fatalf("renamed torrent reuse issue = %q, want %q", sameSize.ReuseIssue, want)
+	}
+	if byHash[namedHash].PieceLength != 1<<20 || byHash[namedHash].DataLink != api.TorrentDataSamePath || byHash[namedHash].ReuseIssue != "" {
 		t.Fatalf("same-named torrent evidence = %+v", byHash[namedHash])
 	}
 	// The renamed file cannot supply this source, so only the named export is reusable.

@@ -1344,6 +1344,9 @@
           "client": {
             "type": "string"
           },
+          "dataLink": {
+            "$ref": "#/components/schemas/TorrentDataLink"
+          },
           "infoHash": {
             "type": "string"
           },
@@ -1356,8 +1359,8 @@
           "reusable": {
             "type": "boolean"
           },
-          "sameFiles": {
-            "type": "boolean"
+          "reuseIssue": {
+            "type": "string"
           },
           "savePath": {
             "type": "string"
@@ -12423,6 +12426,9 @@
           "WebLogo",
           "Weight"
         ]
+      },
+      "TorrentDataLink": {
+        "type": "string"
       },
       "TorrentOverrides": {
         "type": "object",

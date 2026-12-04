@@ -1677,8 +1677,13 @@ func (s *Service) selectValidTorrent(
 					evidence.Status, evidence.Differences = torrent.CompareSourceFileSizes(*inventory, info)
 					evidence.Reusable = reusable && evidence.Status == api.TorrentSourceSizeMatched
 					evidence.PieceLength = info.PieceLength
-					if local, ok := hostPath(match.ContentPath); ok && evidence.Status == api.TorrentSourceSizeMatched {
-						evidence.SameFiles = torrent.SameSourceFiles(*inventory, info, local)
+					if evidence.Status == api.TorrentSourceSizeMatched {
+						if local, ok := hostPath(match.ContentPath); ok {
+							evidence.DataLink = torrent.SourceDataLink(*inventory, info, local)
+						}
+						if !evidence.Reusable {
+							evidence.ReuseIssue = redaction.RedactValue(torrent.DescribeReuseMismatch(*inventory, meta.SourcePath, info), nil)
+						}
 					}
 				}
 			}

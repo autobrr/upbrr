@@ -709,8 +709,12 @@ func printCLIClientTorrents(output io.Writer, heading string, sources *api.Clien
 			if torrent.PieceLength > 0 {
 				details = append(details, "piece "+formatPieceMiB(torrent.PieceLength))
 			}
-			if torrent.SameFiles {
-				details = append(details, "same file on disk")
+			if link := dataLinkLabel(torrent.DataLink); link != "" {
+				details = append(details, link)
+			}
+			if torrent.ReuseIssue != "" {
+				// Whitespace stays intact so a name difference in spaces remains visible.
+				details = append(details, "not reusable: "+safeTerminalText(torrent.ReuseIssue))
 			}
 			suffix := ""
 			if len(details) > 0 {
@@ -722,6 +726,22 @@ func printCLIClientTorrents(output io.Writer, heading string, sources *api.Clien
 	}
 	if sources.SearchIncomplete {
 		fmt.Fprintln(output, "  Some clients or torrents could not be checked.")
+	}
+}
+
+// dataLinkLabel says how a client torrent's data on disk is the selected source.
+func dataLinkLabel(link api.TorrentDataLink) string {
+	switch link {
+	case api.TorrentDataSamePath:
+		return "same path as the selected source"
+	case api.TorrentDataHardlink:
+		return "hardlink of the selected source"
+	case api.TorrentDataSymlink:
+		return "symlink to the selected source"
+	case api.TorrentDataMixedLinks:
+		return "hardlinks and symlinks to the selected source"
+	default:
+		return ""
 	}
 }
 

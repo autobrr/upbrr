@@ -88,21 +88,22 @@ func TestCompareSourceFileSizes(t *testing.T) {
 	}
 }
 
-func TestSameSourceFilesRequiresTheSameFileOnDisk(t *testing.T) {
+func TestSourceDataLinkClassifiesTheSelectedFileOnDisk(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	source := filepath.Join(dir, "Video.mkv")
 	if err := os.WriteFile(source, []byte("video"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	linkedRoot := filepath.Join(dir, "linked")
+	hardRoot := filepath.Join(dir, "hard")
+	symRoot := filepath.Join(dir, "sym")
 	copyRoot := filepath.Join(dir, "copy")
-	for _, root := range []string{linkedRoot, copyRoot} {
+	for _, root := range []string{hardRoot, symRoot, copyRoot} {
 		if err := os.Mkdir(root, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Link(source, filepath.Join(linkedRoot, "Renamed.Video.mkv")); err != nil {
+	if err := os.Link(source, filepath.Join(hardRoot, "Renamed.Video.mkv")); err != nil {
 		t.Skipf("hardlinks unavailable: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(copyRoot, "Renamed.Video.mkv"), []byte("video"), 0o600); err != nil {
@@ -122,16 +123,67 @@ func TestSameSourceFilesRequiresTheSameFileOnDisk(t *testing.T) {
 		Pieces:      make([]byte, metainfo.HashSize),
 		Files:       []metainfo.FileInfo{{Path: []string{"Renamed.Video.mkv"}, Length: 5}},
 	}
-	single := metainfo.Info{
-		Name:        "Renamed.Video.mkv",
-		PieceLength: 1 << 14,
-		Pieces:      make([]byte, metainfo.HashSize),
-		Length:      5,
+	single := func(name string) metainfo.Info {
+		return metainfo.Info{
+			Name:        name,
+			PieceLength: 1 << 14,
+			Pieces:      make([]byte, metainfo.HashSize),
+			Length:      5,
+		}
 	}
-	if !SameSourceFiles(inventory, folder, linkedRoot) || !SameSourceFiles(inventory, single, filepath.Join(linkedRoot, "Renamed.Video.mkv")) {
-		t.Fatal("hardlinked torrent data was not recognized as the selected file")
+	cases := []struct {
+		name        string
+		info        metainfo.Info
+		contentPath string
+		want        api.TorrentDataLink
+	}{
+		{
+			name:        "selected file itself",
+			info:        single("Video.mkv"),
+			contentPath: source,
+			want:        api.TorrentDataSamePath,
+		},
+		{
+			name:        "hardlinked folder",
+			info:        folder,
+			contentPath: hardRoot,
+			want:        api.TorrentDataHardlink,
+		},
+		{
+			name:        "hardlinked file",
+			info:        single("Renamed.Video.mkv"),
+			contentPath: filepath.Join(hardRoot, "Renamed.Video.mkv"),
+			want:        api.TorrentDataHardlink,
+		},
+		{
+			name:        "same-sized copy",
+			info:        folder,
+			contentPath: copyRoot,
+		},
+		{
+			name:        "missing data",
+			info:        folder,
+			contentPath: filepath.Join(dir, "missing"),
+		},
 	}
-	if SameSourceFiles(inventory, folder, copyRoot) || SameSourceFiles(inventory, folder, filepath.Join(dir, "missing")) {
-		t.Fatal("a same-sized copy or missing data was reported as the selected file")
+	if err := os.Symlink(source, filepath.Join(symRoot, "Renamed.Video.mkv")); err == nil {
+		cases = append(cases, struct {
+			name        string
+			info        metainfo.Info
+			contentPath string
+			want        api.TorrentDataLink
+		}{
+			name:        "symlinked folder",
+			info:        folder,
+			contentPath: symRoot,
+			want:        api.TorrentDataSymlink,
+		})
+	} else {
+		t.Logf("symlinks unavailable, skipping symlink classification: %v", err)
+	}
+	for _, tc := range cases {
+		if got := SourceDataLink(inventory, tc.info, tc.contentPath); got != tc.want {
+			t.Errorf("%s: SourceDataLink = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

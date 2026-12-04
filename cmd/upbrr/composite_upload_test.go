@@ -1583,7 +1583,7 @@ func TestPrintCLIClientTorrentsWarnsWhenIncompleteWithoutMatches(t *testing.T) {
 	}
 }
 
-func TestPrintCLIClientTorrentsShowsPieceSizeAndSameFiles(t *testing.T) {
+func TestPrintCLIClientTorrentsShowsPieceSizeLinksAndReuseIssues(t *testing.T) {
 	var output bytes.Buffer
 	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{Groups: []api.ClientTorrentGroup{
 		{
@@ -1594,7 +1594,7 @@ func TestPrintCLIClientTorrentsShowsPieceSizeAndSameFiles(t *testing.T) {
 				Name:        "Example.Release.2026.mkv",
 				InfoHash:    "aaaa",
 				PieceLength: 1 << 24,
-				SameFiles:   true,
+				DataLink:    api.TorrentDataHardlink,
 				Reusable:    true,
 				Selected:    true,
 			}},
@@ -1606,15 +1606,18 @@ func TestPrintCLIClientTorrentsShowsPieceSizeAndSameFiles(t *testing.T) {
 				Name:        "Example.Release.2026.DD5.1-GRP.mkv",
 				InfoHash:    "bbbb",
 				PieceLength: 1 << 19,
+				DataLink:    api.TorrentDataSymlink,
+				ReuseIssue:  `file name differs (selected → torrent): "Release  2026" → "Release 2026", the torrent omits a space`,
 			}},
 		},
 	}})
 	want := strings.Join([]string{
 		"Client torrents",
 		"  Matching the selected files (reusable):",
-		"    * Example.Release.2026.mkv on qui (aaaa; piece 16 MiB; same file on disk)",
+		"    * Example.Release.2026.mkv on qui (aaaa; piece 16 MiB; hardlink of the selected source)",
 		"  Matching the selected files (not reusable):",
-		"    - Example.Release.2026.DD5.1-GRP.mkv on qui (bbbb; piece 0.5 MiB)",
+		"    - Example.Release.2026.DD5.1-GRP.mkv on qui (bbbb; piece 0.5 MiB; symlink to the selected source; " +
+			`not reusable: file name differs (selected → torrent): "Release  2026" → "Release 2026", the torrent omits a space)`,
 		"",
 	}, "\n")
 	if output.String() != want {

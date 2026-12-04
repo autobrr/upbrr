@@ -326,11 +326,12 @@ export type ClientTorrentGroup = Readonly<{
 
 export type ClientTorrentLocation = Readonly<{
   client: string;
+  dataLink?: TorrentDataLink;
   infoHash: string;
   name: string;
   pieceLength?: number;
   reusable?: boolean;
-  sameFiles?: boolean;
+  reuseIssue?: string;
   savePath?: string;
   selected?: boolean;
 }>;
@@ -2998,6 +2999,8 @@ export type TVmazeMetadata = Readonly<{
   WebLogo: string;
   Weight: number;
 }>;
+
+export type TorrentDataLink = string;
 
 export type TorrentOverrides = Readonly<{
   InfoHash?: string | null;

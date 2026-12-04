@@ -26,6 +26,20 @@ type TorrentSourceSizeDifference struct {
 	TorrentBytes int64  `json:"torrentBytes"`
 }
 
+// TorrentDataLink reports how a torrent's data on disk relates to the selected files.
+type TorrentDataLink string
+
+const (
+	// TorrentDataSamePath means the torrent's data is at the selected files' own paths.
+	TorrentDataSamePath TorrentDataLink = "same_path"
+	// TorrentDataHardlink means the torrent's data is a hardlink of the selected files.
+	TorrentDataHardlink TorrentDataLink = "hardlink"
+	// TorrentDataSymlink means the torrent's data path resolves to the selected files through a symlink.
+	TorrentDataSymlink TorrentDataLink = "symlink"
+	// TorrentDataMixedLinks means the selected files are reached through both hardlinks and symlinks.
+	TorrentDataMixedLinks TorrentDataLink = "mixed"
+)
+
 // TorrentSourceSizeEvidence compares one client torrent with the selected local files.
 // SavePath is the client-reported save location; metainfo is never exposed.
 type TorrentSourceSizeEvidence struct {
@@ -37,9 +51,12 @@ type TorrentSourceSizeEvidence struct {
 	Differences []TorrentSourceSizeDifference `json:"differences,omitempty"`
 	// PieceLength is the torrent's piece size in bytes when its metainfo was read.
 	PieceLength int64 `json:"pieceLength,omitempty"`
-	// SameFiles reports that every selected file is this torrent's file on disk,
-	// such as a hardlink, rather than only a file of the same size.
-	SameFiles bool `json:"sameFiles,omitempty"`
+	// DataLink is set when every selected file is this torrent's file on disk,
+	// rather than only a file of the same size, and says how it is linked.
+	DataLink TorrentDataLink `json:"dataLink,omitempty"`
+	// ReuseIssue explains why a torrent with matching sizes cannot supply this
+	// source, such as a file name that differs from the selected file.
+	ReuseIssue string `json:"reuseIssue,omitempty"`
 	// Reusable survives narrowing the upload candidates to a selected source.
 	Reusable bool `json:"-"`
 }
@@ -52,8 +69,10 @@ type ClientTorrentLocation struct {
 	SavePath string `json:"savePath,omitempty"`
 	// PieceLength is the torrent's piece size in bytes when known.
 	PieceLength int64 `json:"pieceLength,omitempty"`
-	// SameFiles marks a torrent whose data is the selected files themselves on disk.
-	SameFiles bool `json:"sameFiles,omitempty"`
+	// DataLink says how the torrent's data on disk is the selected files, when it is.
+	DataLink TorrentDataLink `json:"dataLink,omitempty"`
+	// ReuseIssue explains why a torrent with matching sizes is not reusable.
+	ReuseIssue string `json:"reuseIssue,omitempty"`
 	// Reusable marks a torrent whose file layout matches the selected source, so
 	// its export can be used for this release.
 	Reusable bool `json:"reusable,omitempty"`
@@ -148,8 +167,9 @@ func GroupClientTorrents(
 			InfoHash:    item.InfoHash,
 			SavePath:    item.SavePath,
 			PieceLength: item.PieceLength,
-			SameFiles:   item.SameFiles,
+			DataLink:    item.DataLink,
 			Reusable:    reusable,
+			ReuseIssue:  reuseIssue(item, reusable),
 			Pinnable:    reusable && candidateIndex >= 0 && !candidates[candidateIndex].NeedsTailHash,
 			Selected: selectedHash != "" && strings.EqualFold(item.InfoHash, selectedHash) &&
 				(selectedClient == "" || item.Client == selectedClient),
@@ -177,6 +197,18 @@ func GroupClientTorrents(
 		})
 	}
 	return sources
+}
+
+// reuseIssue keeps a non-reusable matching torrent's reason, or names the
+// layout as the cause when discovery recorded none.
+func reuseIssue(item TorrentSourceSizeEvidence, reusable bool) string {
+	if reusable || item.Status != TorrentSourceSizeMatched {
+		return ""
+	}
+	if item.ReuseIssue != "" {
+		return item.ReuseIssue
+	}
+	return "its file layout differs from the selected source"
 }
 
 // TorrentSourceSelectionRequiredError reports client torrents that disagree with

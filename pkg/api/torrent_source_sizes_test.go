@@ -64,7 +64,7 @@ func TestGroupClientTorrentsBySizeAgreement(t *testing.T) {
 			SavePath:    "/data/a",
 			Status:      TorrentSourceSizeMatched,
 			PieceLength: 1 << 24,
-			SameFiles:   true,
+			DataLink:    TorrentDataHardlink,
 		},
 	}, []ClientTorrentCandidate{
 		{
@@ -102,8 +102,9 @@ func TestGroupClientTorrentsBySizeAgreement(t *testing.T) {
 		t.Fatalf("group reusability = %+v", sources.Groups)
 	}
 	pinned, sibling := sources.Groups[0].Torrents[0], sources.Groups[1].Torrents[1]
-	if !pinned.Selected || pinned.SavePath != "/data/a" || pinned.PieceLength != 1<<24 || !pinned.SameFiles || !pinned.Reusable ||
-		sibling.Selected || sibling.Reusable || sibling.SameFiles {
+	if !pinned.Selected || pinned.SavePath != "/data/a" || pinned.PieceLength != 1<<24 || pinned.DataLink != TorrentDataHardlink || !pinned.Reusable ||
+		pinned.ReuseIssue != "" || sibling.Selected || sibling.Reusable || sibling.DataLink != "" ||
+		sibling.ReuseIssue != "its file layout differs from the selected source" {
 		t.Fatalf("matched torrents = %+v %+v", sources.Groups[0].Torrents, sources.Groups[1].Torrents)
 	}
 	client, hash, ok := ParseTorrentSourceOptionValue(TorrentSourceOptionValue("client:with:colons", "ABC"))
