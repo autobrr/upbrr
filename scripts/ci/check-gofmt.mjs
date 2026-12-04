@@ -26,8 +26,9 @@ try {
     .split("\0")
     .filter((path) => path.endsWith(".go"));
   const unformatted = paths.flatMap((path) => {
-    const output = execFileSync("gofmt", ["-l", path], { encoding: "utf8" });
-    return output ? [path] : [];
+    const source = execFileSync("git", ["show", `${head}:${path}`]);
+    const output = execFileSync("gofmt", [], { input: source });
+    return source.equals(output) ? [] : [path];
   });
   if (unformatted.length) {
     console.error(

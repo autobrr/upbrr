@@ -41,11 +41,17 @@ test("checks changed Go tests and fails closed when the diff is unavailable", ()
     git("commit", "-m", "change");
     const head = git("rev-parse", "HEAD");
     assert.equal(check(base, head).status, 0);
+    // CI may check out a merge where this head path was renamed on the base.
+    git("mv", "example_test.go", "renamed_test.go");
+    assert.equal(check(base, head).status, 0);
+    git("mv", "renamed_test.go", "example_test.go");
     writeFileSync(
       join(cwd, "example_test.go"),
       "package example\nfunc TestExample(){println(1)}\n",
     );
-    const bad = check(base, head);
+    git("add", ".");
+    git("commit", "-m", "unformatted");
+    const bad = check(base, git("rev-parse", "HEAD"));
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /example_test\.go/);
     assert.equal(check("invalid-revision", head).status, 1);
