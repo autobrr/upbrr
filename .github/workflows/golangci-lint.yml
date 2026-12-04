@@ -20,11 +20,28 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+
+      - name: Setup Node
+        if: github.event_name == 'pull_request'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Check changed Go formatting
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test scripts/ci/check-gofmt.test.mjs
+          node scripts/ci/check-gofmt.mjs "$BASE_SHA" "$HEAD_SHA"
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v8

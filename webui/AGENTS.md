@@ -8,7 +8,7 @@ Provider-ID edits follow the root manual-provider authority rule through the sha
 
 - Scripts/dependencies: `package.json`, `pnpm-lock.yaml`.
 - TypeScript config: `tsconfig*.json`, `vite.config.ts`, `vitest.config.ts`.
-- Lint/format: ESLint, Prettier, Stylelint configs, Lefthook.
+- Lint/format: ESLint, Prettier, and Stylelint configs.
 - API/runtime contracts: `pkg/api`, `internal/webserver`, generated workflow transport types/clients under `src/api`, release ownership under `src/releaseSession`.
 
 ## Check Selection

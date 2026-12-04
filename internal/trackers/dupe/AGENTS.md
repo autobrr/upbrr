@@ -62,7 +62,7 @@ Scoped rules for the shared duplicate-search coordinator and evaluator. Root, `i
 Cover changed rule boundaries and both directions of directional behavior with distinct regressions; reuse sufficient existing coverage. Run:
 
 ```powershell
-go test -race -v -timeout 20m ./internal/trackers/dupe
+go test -timeout 20m ./internal/trackers/dupe
 ```
 
 Add the touched tracker package when changing an overlay or adapter. Follow the root `AGENTS.md` guidance for synthetic media identities and permitted public identifiers in tests.

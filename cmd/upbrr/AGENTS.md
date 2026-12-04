@@ -4,14 +4,7 @@ Scope: `cmd/upbrr`. Root + `internal/AGENTS.md` rules apply.
 
 ## Commands
 
-```bash
-go test -race -v -timeout 20m ./cmd/upbrr ./internal/core ./pkg/api
-make backend
-make logpolicy
-make pathpolicy
-```
-
-Focused `go test`: include touched service/tracker/internal packages.
+Test `./cmd/upbrr` and affected service, core, tracker or API packages. Run `make backend` when build or CLI wiring changes; run `make logpolicy` or `make pathpolicy` when logging or filesystem behavior changes. Add `-race` for concurrency-sensitive changes.
 
 ## Unattended Modes
 
