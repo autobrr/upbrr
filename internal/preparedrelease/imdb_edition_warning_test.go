@@ -55,7 +55,7 @@ func TestIMDbEditionWarningUsesEffectiveEditionAndNearestRuntimeEvidence(t *test
 			name:    "prefer nearest shorter and longer",
 			seconds: 8010,
 			rows:    []api.IMDBEditionDetail{row(7920), row(7800, "TV Cut"), row(8640, "extended")},
-			want:    []string{"No listed IMDb runtime is within 30 seconds", "Theatrical Cut (2:12:00); Extended Cut (2:24:00)"},
+			want:    []string{"No listed IMDb runtime is within 60 seconds", "Theatrical Cut (2:12:00); Extended Cut (2:24:00)"},
 		},
 		{
 			name:    "when all longer use two closest and discard duplicate",
@@ -78,17 +78,17 @@ func TestIMDbEditionWarningUsesEffectiveEditionAndNearestRuntimeEvidence(t *test
 			rows:    filmRows,
 		},
 		{
-			name:    "exactly 30 seconds is within tolerance",
+			name:    "exactly 60 seconds is within tolerance",
 			cut:     "Extended",
-			seconds: 8610,
+			seconds: 8580,
 			rows:    filmRows,
 		},
 		{
-			name:    "31 seconds is outside tolerance",
+			name:    "61 seconds is outside tolerance",
 			cut:     "Extended",
-			seconds: 8609,
+			seconds: 8579,
 			rows:    filmRows,
-			want:    []string{"No listed IMDb runtime is within 30 seconds", "Extended Cut (2:24:00)"},
+			want:    []string{"No listed IMDb runtime is within 60 seconds", "Extended Cut (2:24:00)"},
 		},
 		{
 			name:    "same title with two runtimes can use a true edition match",
