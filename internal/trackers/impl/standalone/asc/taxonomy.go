@@ -345,16 +345,33 @@ var genreIDs = map[string]string{
 // Compound genres ("Ação e Aventura", "Sci-Fi & Fantasy") map through their
 // parts; unknown genres are dropped.
 func resolveGenreIDs(genres string) []string {
-	var out []string
+	ids, _ := resolveGenreOptions(genres)
+	return ids
+}
+
+func resolveGenreOptions(genres string) (ids, names []string) {
 	seen := make(map[string]struct{})
 	add := func(name string) bool {
-		id, ok := lookupGenreID(name)
+		switch name {
+		case "cinema tv", "telefilme":
+			name = "filme de tv"
+		case "talk":
+			name = "talk show"
+		}
+		id, ok := genreIDs[name]
 		if !ok {
-			return false
+			name = strings.ToLower(metautil.TranslateGenreToPortugueseStrict(name))
+			id, ok = genreIDs[name]
+			if !ok {
+				return false
+			}
 		}
 		if _, dup := seen[id]; !dup {
 			seen[id] = struct{}{}
-			out = append(out, id)
+			ids = append(ids, id)
+			if apiName := apiGenreName(name); apiName != "" {
+				names = append(names, apiName)
+			}
 		}
 		return true
 	}
@@ -372,18 +389,31 @@ func resolveGenreIDs(genres string) []string {
 			add(strings.TrimSpace(part))
 		}
 	}
-	return out
+	return ids, names
 }
 
-func lookupGenreID(name string) (string, bool) {
-	if id, ok := genreIDs[name]; ok {
-		return id, true
+// apiGenreName preserves the spelling of the integration API's genre options.
+func apiGenreName(name string) string {
+	switch name {
+	case "curta-metragem":
+		return "Curta-Metragem"
+	case "ficção científica":
+		return "Ficção Científica"
+	case "filme de tv":
+		return "Filme de TV"
+	case "game show":
+		return "Game Show"
+	case "programa de tv":
+		return "Programa de TV"
+	case "reality show":
+		return "Reality Show"
+	case "talk show":
+		return "Talk Show"
+	case "esportes", "humor", "infantis", "seriados":
+		return "" // These options have browser form IDs only.
+	default:
+		return metautil.CapitalizeGenre(name)
 	}
-	if translated := strings.ToLower(metautil.TranslateGenreToPortugueseStrict(name)); translated != "" {
-		id, ok := genreIDs[translated]
-		return id, ok
-	}
-	return "", false
 }
 
 func categoryOf(meta api.UploadSubject) string {

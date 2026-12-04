@@ -353,7 +353,7 @@
   },
   "internal/trackers/impl/standalone/asc/payload.go:buildPayload": {
     "reason": "The migrated form uses the same finalized year, provider identity and explicit questionnaire answer precedence as ASC metadata helpers.",
-    "sha256": "0da7f1b7bd8fe8d9d989c7ab3450a139d2d884436e92f0e010985a93aa6af2d6"
+    "sha256": "d69a762ad991f19dee099fff6a71075d702d7ce31af60749fb3cfcaa99ecfa1a"
   },
   "internal/trackers/impl/standalone/asc/profile.go:Profile": {
     "reason": "Preserves localized TV season collection and description defaults with the migrated session and local screenshot policy.",
@@ -373,7 +373,7 @@
   },
   "internal/trackers/impl/standalone/asc/upload.go:prepareUpload": {
     "reason": "The screenshot presence update is based on local reads and preserves the existing description, poster and questionnaire precedence.",
-    "sha256": "f4a49187e514bc23cd9d5ac82dd344885d29417ee880882da5fcfaecc1562976"
+    "sha256": "0e1cb7e24031b6397a71cba447ce70ee1d3a03e2fb349ce335187e41d84011c9"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validatePayloadFields": {
     "reason": "The ASC quality check keeps the same guard and shares its diagnostic with pre-dupe validation. Provider and manual overview precedence remain unchanged.",

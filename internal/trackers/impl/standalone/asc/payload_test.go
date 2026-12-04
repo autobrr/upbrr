@@ -52,6 +52,22 @@ func TestASCMigratedUploadPayload(t *testing.T) {
 	}
 }
 
+func TestASCAPIUploadProviderFallback(t *testing.T) {
+	t.Parallel()
+
+	meta := api.UploadSubject{
+		Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV, TMDBID: 123456},
+	}
+	payload := uploadPayload{fields: map[string]string{}}
+	if got := apiUploadFields(meta, payload)["tmdb_code"]; len(got) != 0 {
+		t.Errorf("non-anime without IMDb can never upload, but got TMDB fallback %v", got)
+	}
+	meta.Anime = true
+	if got := apiUploadFields(meta, payload)["tmdb_code"]; !slices.Equal(got, []string{"tv/123456"}) {
+		t.Errorf("anime TMDB fallback = %v, want [tv/123456]", got)
+	}
+}
+
 func TestResolveDiscQualityIDUsesUsableCapacity(t *testing.T) {
 	t.Parallel()
 

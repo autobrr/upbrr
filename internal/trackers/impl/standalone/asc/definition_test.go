@@ -181,6 +181,22 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 		t.Fatalf("debug plan was submittable: %v", err)
 	}
 	req.ExecutionMode = ""
+	req.Intent = trackers.PreparationIntentDryRun
+	req.TrackerConfig.APIKey = "synthetic-key"
+	apiPlan, apiFailure := New().Prepare(t.Context(), req)
+	if apiFailure != nil {
+		t.Fatal(apiFailure)
+	}
+	apiPreview := apiPlan.DryRun()
+	if apiPreview.Status != "ready" || apiPreview.Endpoint != siteURL+ascAPIUploadPath ||
+		apiPreview.Payload[apiGenreField] != "Drama" || apiPreview.Payload["imdb_id"] != "tt1234567" ||
+		len(apiPreview.Files) != 4 || apiPreview.Files[2].Field != apiScreenshotField || apiPreview.Files[3].Field != apiScreenshotField {
+		t.Fatalf("unexpected API preview: %+v", apiPreview)
+	}
+	if _, err := apiPlan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {
+		t.Fatalf("API dry-run plan was submittable: %v", err)
+	}
+	req.TrackerConfig.APIKey = ""
 	req.Assets = &trackers.DescriptionAssets{Screenshots: images[:1]}
 	blocked, err := prepareDryRun(t.Context(), req)
 	if err != nil || blocked.Status != "blocked" || !strings.Contains(blocked.Message, "at least 2 local screenshots") {
