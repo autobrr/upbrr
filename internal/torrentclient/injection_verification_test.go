@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	qbittorrent "github.com/autobrr/go-qbittorrent"
 	"github.com/autobrr/go-torrent/metainfo"
@@ -57,7 +58,10 @@ func TestVerifiedQbitInjectionRejectsUnverifiableArtifactBeforeClientIO(t *testi
 
 func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 	t.Parallel()
-	outcomes := []string{"already installed", "fresh add", "unconfirmed add", "expired session", "refresh login failed", "canceled after staging"}
+	outcomes := []string{
+		"already installed", "fresh add", "unconfirmed add", "expired session",
+		"expired session without version", "expired session with invalid version", "refresh login failed", "canceled after staging",
+	}
 	for _, outcome := range outcomes {
 		t.Run(outcome, func(t *testing.T) {
 			t.Parallel()
@@ -85,7 +89,17 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				current, _ := liveSID.Load().(string)
 				return cookieErr == nil && current != "" && cookie.Value == current
 			}
+			versionFallback := outcome == "expired session without version" || outcome == "expired session with invalid version"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// A reverse proxy fallback can mask the expired session.
+				if r.URL.Path == "/api/v2/app/webapiVersion" && versionFallback {
+					if outcome == "expired session without version" {
+						w.WriteHeader(http.StatusNotFound)
+					} else {
+						_, _ = w.Write([]byte("version unavailable"))
+					}
+					return
+				}
 				if r.URL.Path != "/api/v2/auth/login" && !sessionLive(r) {
 					w.WriteHeader(http.StatusForbidden)
 					return
@@ -115,7 +129,7 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 					case adds.Load() > 0 || outcome == "already installed":
 						_ = json.NewEncoder(w).Encode([]map[string]string{{"hash": meta.HashInfoBytes().HexString()}})
 					default:
-						if outcome == "expired session" || outcome == "refresh login failed" {
+						if strings.HasPrefix(outcome, "expired session") || outcome == "refresh login failed" {
 							// The session expires while links are staged.
 							liveSID.Store("")
 						}
@@ -232,10 +246,10 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 				}
 			}
 			// A live session is reused; only a session that expired during
-			// staging logs in again, through go-qbittorrent's 403 handling, and
-			// a rejected re-login is not repeated toward the ban threshold.
+			// staging logs in again, and a rejected re-login is not repeated
+			// toward the ban threshold.
 			wantLogins := int32(1)
-			if outcome == "expired session" || outcome == "refresh login failed" {
+			if strings.HasPrefix(outcome, "expired session") || outcome == "refresh login failed" {
 				wantLogins = 2
 			}
 			if logins.Load() != wantLogins {
@@ -252,6 +266,10 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 					t.Fatalf("fresh add hash-check form = %q", gotHashForm)
 				}
 			}
+			// An unknown version keeps the legacy form on a refreshed session.
+			if gotHashForm, _ := addHashForm.Load().(string); versionFallback && gotHashForm != "seedMode= skip_checking=true" {
+				t.Fatalf("unknown-version add hash-check form = %q", gotHashForm)
+			}
 			if payload, err := os.ReadFile(retained); err != nil || string(payload) != "existing data" {
 				t.Fatalf("existing client data changed: %v", err)
 			}
@@ -261,17 +279,22 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 
 // After link staging, the version probe meets an expired session first. A
 // re-login that the probe deadline cuts short must still finish so the add
-// keeps seedMode, and a rejected re-login, in either login dialect, must stop
-// the probe without more failed logins toward the client's ban threshold.
+// keeps seedMode; a version endpoint that stalls after a prompt re-login must
+// fall back to the legacy form within the probe deadline; and a rejected
+// re-login must stop without more failed logins toward the ban threshold.
 func TestQbitWebAPIVersionAfterSessionExpiry(t *testing.T) {
 	t.Parallel()
-	for _, relogin := range []string{"cut short", "rejected", "legacy rejected"} {
+	for _, relogin := range []string{"cut short", "version stalls", "legacy rejected", "IP banned"} {
 		t.Run(relogin, func(t *testing.T) {
 			t.Parallel()
-			probeCtx, cancelProbe := context.WithCancel(t.Context())
-			defer cancelProbe()
 			var serverLogins atomic.Int32
 			var liveSID atomic.Value
+			stall := func(r *http.Request) {
+				select {
+				case <-r.Context().Done():
+				case <-t.Context().Done():
+				}
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				cookie, cookieErr := r.Cookie("SID")
 				current, _ := liveSID.Load().(string)
@@ -281,18 +304,14 @@ func TestQbitWebAPIVersionAfterSessionExpiry(t *testing.T) {
 					login := serverLogins.Add(1)
 					switch {
 					case login == 2 && relogin == "cut short":
-						// End the probe while this re-login is in flight, as its deadline would.
-						cancelProbe()
-						select {
-						case <-r.Context().Done():
-						case <-t.Context().Done():
-						}
-						return
-					case login == 2 && relogin == "rejected":
-						w.WriteHeader(http.StatusUnauthorized)
+						// Outlast the probe deadline.
+						stall(r)
 						return
 					case login == 2 && relogin == "legacy rejected":
 						_, _ = w.Write([]byte("Fails."))
+						return
+					case login == 2 && relogin == "IP banned":
+						w.WriteHeader(http.StatusForbidden)
 						return
 					}
 					value := "fixture-session-" + strconv.Itoa(int(login))
@@ -305,6 +324,8 @@ func TestQbitWebAPIVersionAfterSessionExpiry(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 				case !live:
 					w.WriteHeader(http.StatusForbidden)
+				case r.URL.Path == "/api/v2/app/webapiVersion" && relogin == "version stalls":
+					stall(r)
 				case r.URL.Path == "/api/v2/app/webapiVersion":
 					_, _ = w.Write([]byte("2.16.0"))
 				default:
@@ -315,26 +336,35 @@ func TestQbitWebAPIVersionAfterSessionExpiry(t *testing.T) {
 
 			qbit := qbittorrent.NewClient(qbitInjectClientConfig(server.URL, "fixture", "fixture-password", config.TorrentClientConfig{Type: "qbit"}))
 			qbitHTTP := qbit.GetHTTPClient()
-			baseTransport := qbitHTTP.Transport
-			if baseTransport == nil {
-				baseTransport = http.DefaultTransport
-			}
 			var clientLogins qbitLoginTracker
-			qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &clientLogins}
+			qbitHTTP.Transport = qbitLoginValidatingTransport{base: qbitHTTP.Transport, logins: &clientLogins}
 			if err := qbit.LoginCtx(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			liveSID.Store("")
 
-			version, err := qbitWebAPIVersion(t.Context(), probeCtx, qbit, &clientLogins)
-			if relogin == "cut short" {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			version, err := qbitWebAPIVersion(ctx, 200*time.Millisecond, qbit, &clientLogins, true)
+			switch relogin {
+			case "cut short":
 				if err != nil || version != "2.16.0" || serverLogins.Load() != 3 {
 					t.Fatalf("probe after cut-short re-login: version=%q logins=%d err=%v", version, serverLogins.Load(), err)
 				}
-				return
-			}
-			if !errors.Is(err, errQbitLoginRejected) || serverLogins.Load() != 2 {
-				t.Fatalf("probe after rejected re-login: logins=%d err=%v", serverLogins.Load(), err)
+			case "version stalls":
+				if err != nil || version != "" || serverLogins.Load() != 2 {
+					t.Fatalf("probe with stalled version: version=%q logins=%d err=%v", version, serverLogins.Load(), err)
+				}
+				if err := ctx.Err(); err != nil {
+					t.Fatalf("stalled probe exhausted the add context: %v", err)
+				}
+			default:
+				if !errors.Is(err, errQbitLoginRejected) || serverLogins.Load() != 2 {
+					t.Fatalf("probe after rejected re-login: logins=%d err=%v", serverLogins.Load(), err)
+				}
+				if relogin == "IP banned" && !errors.Is(err, qbittorrent.ErrIPBanned) {
+					t.Fatalf("probe lost the IP-ban cause: %v", err)
+				}
 			}
 		})
 	}
