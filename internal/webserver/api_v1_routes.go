@@ -169,7 +169,7 @@ func writeAPIV1UploadResult(s *Server, w http.ResponseWriter, result releasework
 			),
 		)
 	}
-	writeAPIV1WorkflowResult(w, status, result)
+	s.writeAPIV1WorkflowResult(w, status, result)
 }
 
 func (s *Server) handleAPIV1WorkflowContinuation(w http.ResponseWriter, r *http.Request) {
@@ -216,7 +216,7 @@ func (s *Server) handleAPIV1WorkflowContinuation(w http.ResponseWriter, r *http.
 	if result.Operation != nil && !apiV1WorkflowOperationTerminal(result.Operation.Status) {
 		status = http.StatusAccepted
 	}
-	writeAPIV1WorkflowResult(w, status, result)
+	s.writeAPIV1WorkflowResult(w, status, result)
 }
 
 func apiV1WorkflowOperationTerminal(status api.StageStatus) bool {
@@ -405,7 +405,7 @@ func (s *Server) handleAPIV1WorkflowResource(w http.ResponseWriter, r *http.Requ
 	if longRunning {
 		status = http.StatusAccepted
 	}
-	writeAPIV1WorkflowResult(w, status, current)
+	s.writeAPIV1WorkflowResult(w, status, current)
 }
 
 func (s *Server) handleAPIV1WorkflowRead(
@@ -422,7 +422,7 @@ func (s *Server) handleAPIV1WorkflowRead(
 			writeAPIV1WorkflowError(w, err)
 			return
 		}
-		writeAPIV1WorkflowResult(w, http.StatusOK, current)
+		s.writeAPIV1WorkflowResult(w, http.StatusOK, current)
 	case len(segments) == 3 && segments[1] == "operations":
 		operation, err := s.backend.releaseWorkflowOperation(
 			r.Context(),
@@ -771,9 +771,9 @@ func decodeAPIV1JSON(w http.ResponseWriter, r *http.Request, destination any) bo
 	return true
 }
 
-func writeAPIV1WorkflowResult(w http.ResponseWriter, status int, result releaseworkflow.CommandResult) {
+func (s *Server) writeAPIV1WorkflowResult(w http.ResponseWriter, status int, result releaseworkflow.CommandResult) {
 	w.Header().Set("ETag", fmt.Sprintf("\"%d\"", result.Workflow.Revision))
-	writeJSON(w, status, result)
+	s.writeReleaseWorkflowResult(w, status, session{}, result)
 }
 
 func writeAPIV1WorkflowError(w http.ResponseWriter, err error) {

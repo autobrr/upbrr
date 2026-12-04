@@ -810,10 +810,7 @@ func (s *Service) searchQbitClient(
 	if !useProxy {
 		clientEndpoint = clientCfg.QbitHost()
 	}
-	hostPath := func(contentPath string) (string, bool) {
-		return hostContentPath(contentPath, clientCfg.LocalPath, clientCfg.RemotePath)
-	}
-	selection, err := s.selectValidTorrent(ctx, meta, matches, dataVerifiedByHash, qbitClient, httpClient, clientEndpoint, useProxy, inventory, hostPath)
+	selection, err := s.selectValidTorrent(ctx, meta, matches, dataVerifiedByHash, qbitClient, httpClient, clientEndpoint, useProxy, inventory, clientCfg)
 	if err != nil {
 		return api.ClientSearchResult{}, nil, err
 	}
@@ -1654,7 +1651,7 @@ func (s *Service) selectValidTorrent(
 	clientEndpoint string,
 	useProxy bool,
 	inventory *torrent.SubmissionContentInventory,
-	hostPath func(contentPath string) (string, bool),
+	clientCfg config.TorrentClientConfig,
 ) (validatedTorrentSelection, error) {
 	selection := validatedTorrentSelection{}
 	if len(matches) == 0 {
@@ -1665,11 +1662,15 @@ func (s *Service) selectValidTorrent(
 		if inventory == nil || len(inventory.Files) == 0 {
 			return api.TorrentSourceSizeMatched
 		}
+		savePath := strings.TrimSpace(match.SavePath)
 		evidence := api.TorrentSourceSizeEvidence{
 			Name:     redaction.RedactValue(match.Name, nil),
 			InfoHash: hash,
-			SavePath: redaction.RedactValue(strings.TrimSpace(match.SavePath), nil),
+			SavePath: redaction.RedactValue(savePath, nil),
 			Status:   api.TorrentSourceSizeUnavailable,
+		}
+		if savePath != "" && savePath == evidence.SavePath {
+			evidence.SavePathAuthority = SavePathAuthority(clientCfg, savePath)
 		}
 		if len(data) > 0 {
 			if artifact, err := metainfo.Load(bytes.NewReader(data)); err == nil && strings.EqualFold(artifact.HashInfoBytes().String(), hash) {
@@ -1678,7 +1679,7 @@ func (s *Service) selectValidTorrent(
 					evidence.Reusable = reusable && evidence.Status == api.TorrentSourceSizeMatched
 					evidence.PieceLength = info.PieceLength
 					if evidence.Status == api.TorrentSourceSizeMatched {
-						if local, ok := hostPath(match.ContentPath); ok {
+						if local, ok := HostContentPath(match.ContentPath, clientCfg.LocalPath, clientCfg.RemotePath); ok {
 							evidence.DataLink = torrent.SourceDataLink(*inventory, info, local)
 						}
 						if !evidence.Reusable {

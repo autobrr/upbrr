@@ -39,7 +39,7 @@ func (s *Server) registerActiveInputRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.withActiveInput(w, r, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
+		s.withActiveInput(w, r, current, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
 			return capability.CancelActiveInputOpen(ctx, current.ID, request)
 		})
 	}))
@@ -48,7 +48,7 @@ func (s *Server) registerActiveInputRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 			return
 		}
-		s.withActiveInput(w, r, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
+		s.withActiveInput(w, r, current, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
 			return capability.GetActiveInput(ctx, current.ID)
 		})
 	}))
@@ -66,7 +66,7 @@ func (s *Server) registerActiveInputRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.withActiveInput(w, r, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
+		s.withActiveInput(w, r, current, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
 			ctx = api.WithPreparationProgressReporter(
 				ctx,
 				activeInputVerificationReporter(s.backend.hub, current.ID, request.Request.IdempotencyKey),
@@ -95,7 +95,7 @@ func (s *Server) registerActiveInputRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.withActiveInput(w, r, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
+		s.withActiveInput(w, r, current, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
 			result, err := capability.ReleaseActiveInput(ctx, current.ID, request)
 			if err != nil {
 				return result, fmt.Errorf("web release active input: %w", err)
@@ -120,7 +120,7 @@ func (s *Server) registerActiveInputRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.withActiveInput(w, r, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
+		s.withActiveInput(w, r, current, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
 			result, err := capability.RecoverLegacyActiveInput(ctx, current.ID, request)
 			if err != nil {
 				return result, fmt.Errorf("web recover active input: %w", err)
@@ -145,7 +145,7 @@ func (s *Server) registerActiveInputRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.withActiveInput(w, r, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
+		s.withActiveInput(w, r, current, func(ctx context.Context, capability activeInputCapability) (api.ActiveInputSnapshot, error) {
 			result, err := capability.ReconcileActiveInput(ctx, current.ID, request)
 			if err != nil {
 				return result, fmt.Errorf("web reconcile active input: %w", err)
@@ -182,7 +182,7 @@ func activeInputVerificationReporter(
 	}
 }
 
-func (s *Server) withActiveInput(w http.ResponseWriter, r *http.Request,
+func (s *Server) withActiveInput(w http.ResponseWriter, r *http.Request, current session,
 	operation func(context.Context, activeInputCapability) (api.ActiveInputSnapshot, error),
 ) {
 	runtime, err := s.backend.borrowRuntime()
@@ -206,6 +206,14 @@ func (s *Server) withActiveInput(w http.ResponseWriter, r *http.Request,
 		s.backend.logErrorf("active input: state=failed cause=%s", releaseWorkflowDiagnosticMessage(err))
 		writeAppError(w, classifyReleaseWorkflowError(err))
 		return
+	}
+	if result.Current != nil {
+		visible, err := s.projectReleaseWorkflow(current, *result.Current)
+		if err != nil {
+			writeAppError(w, err)
+			return
+		}
+		result.Current = &visible
 	}
 	writeJSON(w, http.StatusOK, result)
 }

@@ -688,36 +688,42 @@ func TestHostContentPathMapsClientPathsToThisHost(t *testing.T) {
 		"/remote/Example.mkv":                    filepath.Join(general, "Example.mkv"),
 		"/remote":                                general,
 	} {
-		if got, ok := hostContentPath(remote, locals, remotes); !ok || got != want {
-			t.Errorf("hostContentPath(%q) = %q, %t; want %q", remote, got, ok, want)
+		if got, ok := HostContentPath(remote, locals, remotes); !ok || got != want {
+			t.Errorf("HostContentPath(%q) = %q, %t; want %q", remote, got, ok, want)
 		}
 	}
 	// A sibling sharing a root's prefix, or a path cleaned out of it, is never
 	// mapped below a local root; it is used only if already absolute here.
 	for _, remote := range []string{"/remote-other/Example.mkv", "/remote/../escape/Example.mkv"} {
-		got, ok := hostContentPath(remote, locals, remotes)
+		got, ok := HostContentPath(remote, locals, remotes)
 		if ok && (pathutil.IsWithinRoot(general, got) || pathutil.IsWithinRoot(crossSeed, got)) {
-			t.Errorf("hostContentPath(%q) mapped below a local root: %q", remote, got)
+			t.Errorf("HostContentPath(%q) mapped below a local root: %q", remote, got)
 		}
 	}
-	if _, ok := hostContentPath("", locals, remotes); ok {
+	if _, ok := HostContentPath("", locals, remotes); ok {
 		t.Error("empty client path was mapped")
 	}
 	rootMapping := filepath.Join(root, "root-mapping")
 	locals = config.StringList{rootMapping, general, crossSeed}
 	remotes = config.StringList{"/", "/remote", "/remote/cross-seed/"}
 	for remote, want := range map[string]string{
-		"/":                         rootMapping,
-		"/downloads/Example.mkv":    filepath.Join(rootMapping, "downloads", "Example.mkv"),
-		"/remote/Example.mkv":       filepath.Join(general, "Example.mkv"),
+		"/":                      rootMapping,
+		"/downloads/Example.mkv": filepath.Join(rootMapping, "downloads", "Example.mkv"),
+		"/remote/Example.mkv":    filepath.Join(general, "Example.mkv"),
 	} {
-		if got, ok := hostContentPath(remote, locals, remotes); !ok || got != want {
-			t.Errorf("hostContentPath(%q) with a remote root mapping = %q, %t; want %q", remote, got, ok, want)
+		if got, ok := HostContentPath(remote, locals, remotes); !ok || got != want {
+			t.Errorf("HostContentPath(%q) with a remote root mapping = %q, %t; want %q", remote, got, ok, want)
 		}
 	}
 	local := filepath.Join(root, "Example.mkv")
-	if got, ok := hostContentPath(local, nil, config.StringList(nil)); !ok || got != local {
+	if got, ok := HostContentPath(local, nil, config.StringList(nil)); !ok || got != local {
 		t.Fatalf("local client path = %q, %t", got, ok)
+	}
+	if volume := filepath.VolumeName(local); len(volume) == 2 && volume[1] == ':' {
+		driveRoot := volume + string(filepath.Separator)
+		if got, ok := HostContentPath(driveRoot, nil, config.StringList(nil)); !ok || got != driveRoot {
+			t.Errorf("local drive root = %q, %t; want %q", got, ok, driveRoot)
+		}
 	}
 }
 

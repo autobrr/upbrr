@@ -71,13 +71,9 @@ func torrentSourceActionOptions(sources api.ClientTorrentSources) []api.Required
 			if !torrent.Pinnable {
 				continue
 			}
-			label := fmt.Sprintf("Use %s on %s", torrent.Name, torrent.Client)
-			if torrent.SavePath != "" {
-				label += " at " + torrent.SavePath
-			}
 			options = append(options, api.RequiredActionOption{
 				Value: api.TorrentSourceOptionValue(torrent.Client, torrent.InfoHash),
-				Label: label + " (" + torrent.InfoHash + ")",
+				Label: TorrentSourceOptionLabel(torrent),
 			})
 		}
 	}
@@ -85,6 +81,15 @@ func torrentSourceActionOptions(sources api.ClientTorrentSources) []api.Required
 		api.RequiredActionOption{Value: api.TorrentSourceIgnoreClients, Label: "Don't use a client torrent; create a new torrent from the local files"},
 		api.RequiredActionOption{Value: api.TorrentSourceConflictCancel, Label: "Cancel"},
 	)
+}
+
+// TorrentSourceOptionLabel uses the save location only when it is visible to the caller.
+func TorrentSourceOptionLabel(torrent api.ClientTorrentLocation) string {
+	label := fmt.Sprintf("Use %s on %s", torrent.Name, torrent.Client)
+	if torrent.SavePath != "" {
+		label += " at " + torrent.SavePath
+	}
+	return label + " (" + torrent.InfoHash + ")"
 }
 
 // blockForTorrentSourceSelection replaces workflow failures with one pending,

@@ -1455,7 +1455,7 @@ func (b *schemaBuilder) addFields(result *schema, value reflect.Type) {
 			continue
 		}
 		jsonName, options := parseJSONTag(field.Tag.Get("json"))
-		if jsonName == "-" {
+		if jsonName == "-" || field.Tag.Get("openapi") == "-" {
 			continue
 		}
 		if field.Anonymous && jsonName == "" && indirect(field.Type).Kind() == reflect.Struct {

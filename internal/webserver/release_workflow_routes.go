@@ -45,7 +45,7 @@ func (s *Server) registerReleaseWorkflowAppRoutes(mux *http.ServeMux) {
 			writeAppError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, result)
+		s.writeReleaseWorkflowResult(w, http.StatusOK, current, result)
 	}))
 
 	registerReleaseWorkflowCommand[api.SetReleaseWorkflowMediaSelectionRequest](s, mux, "SetReleaseWorkflowMediaSelection", false)
@@ -113,7 +113,7 @@ func (s *Server) registerReleaseWorkflowAppRoutes(mux *http.ServeMux) {
 			writeAppError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, result)
+		s.writeReleaseWorkflowResult(w, http.StatusOK, current, result)
 	}))
 
 	mux.HandleFunc("/api/app/GetReleaseWorkflowOperation", s.requireSession(func(w http.ResponseWriter, r *http.Request, current session) {
@@ -489,6 +489,6 @@ func registerReleaseWorkflowCommand[Request any](
 		if longRunning {
 			status = http.StatusAccepted
 		}
-		writeJSON(w, status, result)
+		s.writeReleaseWorkflowResult(w, status, current, result)
 	}))
 }

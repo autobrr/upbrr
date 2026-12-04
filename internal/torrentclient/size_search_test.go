@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	qbittorrent "github.com/autobrr/go-qbittorrent"
@@ -62,6 +63,7 @@ func TestSizeSearchFindsRenamedHardlinkedTorrents(t *testing.T) {
 		Hash:        namedHash,
 		Name:        filepath.Base(source),
 		ContentPath: source,
+		SavePath:    dir,
 		TotalSize:   info.Size(),
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +78,7 @@ func TestSizeSearchFindsRenamedHardlinkedTorrents(t *testing.T) {
 					Hash:        renamedHash,
 					Name:        filepath.Base(linked),
 					ContentPath: linked,
+					SavePath:    filepath.Join(dir, strings.Repeat("a", 32), "private-library"),
 					TotalSize:   info.Size(),
 				},
 				{
@@ -125,6 +128,15 @@ func TestSizeSearchFindsRenamedHardlinkedTorrents(t *testing.T) {
 	}
 	if byHash[namedHash].PieceLength != 1<<20 || byHash[namedHash].DataLink != api.TorrentDataSamePath || byHash[namedHash].ReuseIssue != "" {
 		t.Fatalf("same-named torrent evidence = %+v", byHash[namedHash])
+	}
+	comparison := api.GroupClientTorrents(result.TorrentSourceSizes, result.TorrentCandidates, "", "", false)
+	namedAuthority := comparison.SavePathAuthorities[api.TorrentSourceOptionValue("qui", namedHash)]
+	if namedAuthority == "" || namedAuthority != SavePathAuthority(cfg.TorrentClients["qui"], dir) {
+		t.Error("the unchanged save location lost its discovery authority")
+	}
+	if authority := comparison.SavePathAuthorities[api.TorrentSourceOptionValue("qui", renamedHash)]; authority != "" ||
+		!strings.Contains(sameSize.SavePath, "[REDACTED]") {
+		t.Error("the redacted save location established discovery authority")
 	}
 	// The renamed file cannot supply this source, so only the named export is reusable.
 	if len(result.TorrentCandidates) != 1 || result.TorrentCandidates[0].InfoHash != namedHash {

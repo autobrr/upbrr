@@ -800,10 +800,33 @@ func qbitSavePathForSource[S ~[]string](meta api.ClientSubject, localPaths S, re
 	return qbitSavePath(filepath.Dir(mappedSource)), true, nil
 }
 
-// hostContentPath maps a client-reported content path to this host through the
+// SavePathAuthority binds an unchanged display path to the client that reported it.
+// The fingerprint is private workflow evidence and is omitted from responses.
+func SavePathAuthority(client config.TorrentClientConfig, value string) api.WorkflowFingerprint {
+	proof, _ := api.CanonicalWorkflowFingerprint(struct {
+		Type       string
+		Endpoint   string
+		UsesProxy  bool
+		Username   string
+		LocalPath  config.StringList
+		RemotePath config.StringList
+		SavePath   string
+	}{
+		Type:       strings.ToLower(client.ClientType()),
+		Endpoint:   client.QbitHost(),
+		UsesProxy:  client.UsesQuiProxy(),
+		Username:   strings.TrimSpace(client.QbitUsername()),
+		LocalPath:  client.LocalPath,
+		RemotePath: client.RemotePath,
+		SavePath:   value,
+	})
+	return proof
+}
+
+// HostContentPath maps a client-reported content or save path to this host through the
 // most specific configured remote_path, or keeps it when it is already a local
 // absolute path. Other paths are not reachable here and report false.
-func hostContentPath[S ~[]string](value string, localPaths S, remotePaths S) (string, bool) {
+func HostContentPath[S ~[]string](value string, localPaths S, remotePaths S) (string, bool) {
 	remote := normalizeClientContentPath(value)
 	if remote == "" {
 		return "", false
@@ -826,6 +849,10 @@ func hostContentPath[S ~[]string](value string, localPaths S, remotePaths S) (st
 		return bestMapped, true
 	}
 	local := filepath.FromSlash(remote)
+	// Slash-path cleaning drops the separator from a Windows drive root.
+	if len(local) == 2 && local[1] == ':' && filepath.IsAbs(strings.TrimSpace(value)) {
+		local += string(filepath.Separator)
+	}
 	return local, filepath.IsAbs(local)
 }
 

@@ -59,6 +59,8 @@ type TorrentSourceSizeEvidence struct {
 	ReuseIssue string `json:"reuseIssue,omitempty"`
 	// Reusable survives narrowing the upload candidates to a selected source.
 	Reusable bool `json:"-"`
+	// SavePathAuthority is set only when redaction leaves the reported path intact.
+	SavePathAuthority WorkflowFingerprint `json:"-"`
 }
 
 // ClientTorrentLocation identifies one client torrent and where the client saves it.
@@ -98,6 +100,8 @@ type ClientTorrentGroup struct {
 type ClientTorrentSources struct {
 	Groups           []ClientTorrentGroup `json:"groups"`
 	SearchIncomplete bool                 `json:"searchIncomplete,omitempty"`
+	// SavePathAuthorities holds private, durable discovery evidence by option value.
+	SavePathAuthorities map[string]WorkflowFingerprint `json:"savePathAuthorities,omitempty" openapi:"-"`
 }
 
 // TorrentSourceConflictCancel is the explicit choice to stop the workflow.
@@ -132,6 +136,12 @@ func GroupClientTorrents(
 	sources := ClientTorrentSources{Groups: []ClientTorrentGroup{}, SearchIncomplete: incomplete}
 	index := make(map[string]int)
 	for _, item := range evidence {
+		if item.SavePathAuthority != "" {
+			if sources.SavePathAuthorities == nil {
+				sources.SavePathAuthorities = make(map[string]WorkflowFingerprint)
+			}
+			sources.SavePathAuthorities[TorrentSourceOptionValue(item.Client, item.InfoHash)] = item.SavePathAuthority
+		}
 		candidateIndex := slices.IndexFunc(candidates, func(candidate ClientTorrentCandidate) bool {
 			return !candidate.AlternativeLayout && strings.EqualFold(candidate.InfoHash, item.InfoHash) &&
 				(candidate.Client == "" || candidate.Client == item.Client)
