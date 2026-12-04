@@ -512,6 +512,7 @@ func safeTrackerConfigFingerprint(trackerConfig config.TrackerConfig) (api.Workf
 		HasLogin           bool
 		HasPasskey         bool
 		UploaderStatus     bool
+		CustomLayout       string // Retain the legacy zero field for compatible review fingerprints.
 		TagForCustom       string
 		CheckForRules      bool
 		ModQ               bool
