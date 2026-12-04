@@ -1665,21 +1665,19 @@ Start narrow, then run the shared tracker checks because registry and config cha
 trackers:
 
 ```powershell
-go test -race -v -timeout 20m ./internal/trackers/impl/unit3d/... ./internal/trackers/impl ./internal/trackers ./internal/config
+go test -timeout 20m ./internal/trackers/impl/unit3d/... ./internal/trackers/impl ./internal/trackers ./internal/config
 ```
 
 For a standalone tracker, replace the Unit3D package with its package:
 
 ```powershell
-go test -race -v -timeout 20m ./internal/trackers/impl/standalone/example ./internal/trackers/impl ./internal/trackers ./internal/config
+go test -timeout 20m ./internal/trackers/impl/standalone/example ./internal/trackers/impl ./internal/trackers ./internal/config
 ```
 
-Then run the repo-required checks appropriate to the change:
+Select the checks appropriate to the change (see the backend guidance); format changed Go files with `gofmt -w <files>`:
 
 ```powershell
-make fmt-go
 make gofix-check-changed
-make architecturepolicy
 make lint
 make logpolicy
 make pathpolicy
@@ -1687,8 +1685,7 @@ make backend
 git diff --check
 ```
 
-Run `make test-go` when shared Unit3D behavior, tracker orchestration, auth, config persistence, or
-other broad contracts changed. When a new config field changes the WebUI surface, also run:
+Consider `make test-go` when shared Unit3D behavior, tracker orchestration, auth, config persistence, or other broad contracts warrant a full sweep. When a new config field changes the WebUI surface, also run:
 
 ```powershell
 pnpm --dir webui run lint

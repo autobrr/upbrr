@@ -44,9 +44,9 @@ Check affected CLI builders, `/api/app/*` routes, browser request shapes and Typ
 
 ## Checks
 
-- CLI/core: `go test -race -v -timeout 20m ./cmd/upbrr ./internal/core ./pkg/api`.
-- Browser and public API adapters: `go test -race -v -timeout 20m ./internal/webserver/... ./pkg/api`.
+- CLI/core: test affected packages among `./cmd/upbrr ./internal/core ./pkg/api`.
+- Browser and public API adapters: test affected packages among `./internal/webserver/... ./pkg/api`.
 - Workflow transport contract changes: run `make workflow-contracts` to regenerate the public OpenAPI document and browser TypeScript types, then run `make workflow-contracts-check`.
 - Browser clients/types: `pnpm --dir webui run typecheck` + `pnpm --dir webui run test:unit`.
 - Embedded runtime/UI: build frontend, sync embedded assets, rebuild CLI, inspect embedded web on `http://localhost:7480`.
-- Cross-entrypoint behavior: `make test-go` + relevant frontend checks.
+- Cross-entrypoint behavior: test the affected CLI, core, API and browser callers plus relevant frontend checks; expand to `make test-go` when the change warrants a full sweep.

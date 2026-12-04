@@ -57,8 +57,6 @@ test("selects runtime, E2E, assets, manifests, and build inputs", () => {
     "scripts/ci/test-loopback.test.sh",
     "scripts/sync-webui-assets.sh",
     "scripts/sync-webui-assets.ps1",
-    "scripts/ci/e2e-scope.mjs",
-    "scripts/ci/e2e-scope.test.mjs",
     ".github/workflows/e2e.yml",
   ]) {
     assert.equal(requiresE2E([path]), true, path);
@@ -94,10 +92,68 @@ test("skips docs, separate visual suites, and unrelated tooling", () => {
       "internal/logpolicy/check.go",
       "internal/pathing/policy/check.go",
       "scripts/ci/docker_test.go",
+      "scripts/ci/e2e-scope.mjs",
+      "scripts/ci/e2e-scope.test.mjs",
     ]),
     false,
   );
   assert.equal(requiresE2E([]), false);
+});
+
+test("selects Makefile build changes but skips local lint-only changes", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "upbrr-make-scope-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  const select = (base, head) =>
+    execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL("./e2e-scope.mjs", import.meta.url)), base, head],
+      { cwd, encoding: "utf8" },
+    ).trim();
+  const commit = () => {
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "-m",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  };
+  git("init");
+  const file = join(cwd, "Makefile");
+  writeFileSync(
+    file,
+    ".PHONY: lint e2e-build\nLINT_JOBS ?= 1\nlint:\n\techo lint\ne2e-build:\n\techo build\n",
+  );
+  const base = commit();
+  writeFileSync(
+    file,
+    ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo faster\ne2e-build:\n\techo build\n",
+  );
+  const lintHead = commit();
+  assert.equal(select(base, lintHead), "false");
+  writeFileSync(
+    file,
+    ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo faster\ne2e-build: lint\n\techo build\n",
+  );
+  const dependent = commit();
+  writeFileSync(
+    file,
+    ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo changed again\ne2e-build: lint\n\techo build\n",
+  );
+  assert.equal(select(dependent, commit()), "true");
+  writeFileSync(
+    file,
+    ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo faster\ne2e-build:\n\techo changed\n",
+  );
+  assert.equal(select(base, commit()), "true");
 });
 
 test("does not truncate large changesets or split filenames on newlines", () => {
