@@ -1,4 +1,4 @@
-.PHONY: help build backend frontend frontend-bundle dev dev-frontend test test-go test-go-fast test-frontend e2e e2e-build e2e-web e2e-cli lint lint-json logpolicy pathpolicy literalpolicy architecturepolicy workflow-contracts workflow-contracts-check correction-choices correction-choices-check literalpolicy-fix precommit prepush fmt fmt-go fmt-frontend gofix gofix-check gofix-changed gofix-check-changed commitmsg-check clean
+.PHONY: help build backend frontend frontend-bundle dev dev-frontend test test-go test-go-fast test-frontend e2e e2e-build e2e-web e2e-cli lint lint-json logpolicy pathpolicy literalpolicy architecturepolicy workflow-contracts workflow-contracts-check correction-choices correction-choices-check literalpolicy-fix fmt fmt-go fmt-frontend gofix gofix-check gofix-changed gofix-check-changed commitmsg-check clean
 
 ifeq ($(OS),Windows_NT)
 EXE := .exe
@@ -21,6 +21,7 @@ GO_TEST_FLAGS := -race -timeout 20m
 GO_TEST_SCHEDULER_FLAGS := -p=4 -cpu=4 -parallel=4
 GO_TEST_FAST_FLAGS := -timeout 20m
 GOLANGCI_FLAGS := --timeout=5m
+LINT_JOBS ?= 5
 help:
 	@echo Build
 	@echo   make build              Full native build: WebUI, embedded assets, CLI
@@ -51,10 +52,6 @@ help:
 	@echo   make lint-json          Write Go lint JSON to lint-report.json
 	@echo   make logpolicy          Run logging policy check
 	@echo   make pathpolicy         Run path portability policy check
-	@$(BLANK)
-	@echo Pre-commit
-	@echo   make precommit          Run Lefthook pre-commit
-	@echo   make prepush            Run Lefthook pre-push
 	@$(BLANK)
 	@echo Formatting
 	@echo   make fmt                Run Go formatter and frontend Prettier
@@ -126,7 +123,8 @@ e2e-web: e2e-build
 e2e-cli: e2e-build
 	pnpm --dir webui exec playwright test --project=cli-full-upload
 
-lint: architecturepolicy pathpolicy literalpolicy workflow-contracts-check correction-choices-check
+lint:
+	$(MAKE) -j$(LINT_JOBS) architecturepolicy pathpolicy literalpolicy workflow-contracts-check correction-choices-check
 	golangci-lint run $(GOLANGCI_FLAGS) ./...
 
 lint-json:
@@ -159,17 +157,6 @@ correction-choices-check:
 literalpolicy-fix:
 	go run ./cmd/literalpolicy -fix
 	golangci-lint fmt
-
-precommit:
-	lefthook run pre-commit
-	git diff --check
-	$(MAKE) gofix-check-changed
-	$(MAKE) lint
-	$(MAKE) logpolicy
-	$(MAKE) test-frontend
-
-prepush:
-	lefthook run pre-push
 
 fmt: fmt-go fmt-frontend
 
