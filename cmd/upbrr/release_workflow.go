@@ -589,12 +589,7 @@ func (s *cliWorkflowSession) resolveTorrentSourceAction(ctx context.Context, inp
 		if action.ID == answered {
 			return errors.New("upbrr: preparation did not accept the torrent source choice")
 		}
-		printCLIClientTorrents(s.streams.out, "Client torrent comparison:", action.TorrentSources)
-		if s.intent.interaction == api.InteractionModeUnattended {
-			return errUnattendedTorrentSource
-		}
-		s.bindAction(ctx, *action, action.Prompt)
-		selected, err := selectCLICompositeOption(reader, s.streams.out, *action, "Torrent source")
+		selected, err := s.selectTorrentSource(ctx, reader, *action)
 		if err != nil {
 			return err
 		}
