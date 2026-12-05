@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -588,7 +589,9 @@ func TestBackendDefersConfigActivationWhileRuntimeIsBorrowed(t *testing.T) {
 	t.Parallel()
 
 	repoPath := filepath.Join(t.TempDir(), "borrowed-activation.db")
-	backend, err := NewBackendWithContext(t.Context(), backendConfigTestConfig(repoPath), newEventHub())
+	cfg := backendConfigTestConfig(repoPath)
+	cfg.Logging.Level = "debug"
+	backend, err := NewBackendWithContext(t.Context(), cfg, newEventHub())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,6 +614,36 @@ func TestBackendDefersConfigActivationWhileRuntimeIsBorrowed(t *testing.T) {
 	if activation.Status != api.ConfigActivationPending || backend.runtimeSnapshot().generationID != initialGeneration {
 		t.Fatalf("borrowed runtime activation = %#v, runtime generation=%d", activation, backend.runtimeSnapshot().generationID)
 	}
+	pending := activation
+	if _, err := backend.SaveConfigActivation(t.Context(), payload); !errors.Is(err, api.ErrConfigActivationPending) {
+		t.Fatalf("second save error = %v, want pending conflict", err)
+	}
+	if polled, err := backend.ConfigActivation(t.Context()); err != nil || polled.Status != api.ConfigActivationPending {
+		t.Fatalf("while borrowed: status = %s, err = %v", polled.Status, err)
+	}
+	checkLogs := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, entry := range backend.currentLogger().Recent(0) {
+			if !strings.Contains(entry.Message, "settings activation:") {
+				continue
+			}
+			if !strings.Contains(entry.Message, pending.UpdatedAt.UTC().Format(time.RFC3339Nano)) ||
+				!strings.Contains(entry.Message, fmt.Sprintf("generation=%d ", pending.PendingGeneration)) {
+				t.Fatalf("activation log does not identify the pending generation and queue time: %s", entry.Message)
+			}
+			_, fields, ok := strings.Cut(entry.Message, "state=")
+			if !ok {
+				t.Fatalf("activation record does not identify a state: %s", entry.Message)
+			}
+			state, _, _ := strings.Cut(fields, " ")
+			got = append(got, entry.Level+":"+state)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("activation events = %v, want %v", got, want)
+		}
+	}
+	checkLogs("debug:queued", "warn:conflict")
 	borrowed.release()
 	activation, err = backend.ConfigActivation(t.Context())
 	if err != nil {
@@ -619,6 +652,7 @@ func TestBackendDefersConfigActivationWhileRuntimeIsBorrowed(t *testing.T) {
 	if activation.Status != api.ConfigActivationActive || !backend.currentConfig().Metadata.KeepImages {
 		t.Fatalf("released runtime activation = %#v config=%#v", activation, backend.currentConfig().Metadata)
 	}
+	checkLogs("debug:applied")
 }
 
 func TestBackendActivationDoesNotWaitForLateRuntimeBorrower(t *testing.T) {

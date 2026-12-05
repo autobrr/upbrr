@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/core"
@@ -244,6 +245,18 @@ func (i backendRuntimeInstaller) Install(generation RuntimeGeneration) RetiredRu
 	}
 }
 
+// logPendingConfigActivation binds each record to the persisted candidate's
+// generation and queue time, without logging the payload or session identity.
+func (b *Backend) logPendingConfigActivation(state, reason string, pending api.ConfigActivation) {
+	const format = "settings activation: state=%s reason=%s generation=%d queued_at=%s"
+	queuedAt := pending.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	if state == "conflict" || state == "failed" {
+		b.logWarnf(format, state, reason, pending.PendingGeneration, queuedAt)
+		return
+	}
+	b.logDebug(fmt.Sprintf(format, state, reason, pending.PendingGeneration, queuedAt))
+}
+
 func (b *Backend) runtimeActivator() (*RuntimeActivator, error) {
 	if b == nil {
 		return nil, errors.New("backend not initialized")
@@ -261,6 +274,7 @@ func (b *Backend) runtimeActivator() (*RuntimeActivator, error) {
 		return nil, fmt.Errorf("initialize runtime activator: %w", err)
 	}
 	activator.currentConfig = b.currentConfig
+	activator.logPending = b.logPendingConfigActivation
 	activator.deps.activationSafe = func(ctx context.Context, repo *db.SQLiteRepository) (bool, error) {
 		if runtime := b.runtimeSnapshot(); runtime.bundle != nil && runtime.bundle.hasBorrowers() {
 			return false, nil

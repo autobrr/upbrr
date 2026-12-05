@@ -24,7 +24,7 @@ Display names may differ from imported configuration keys. Keys, saved values an
 
 Save results appear below the configuration actions, above the settings sections. Invalid configuration is rejected without replacing the active runtime. If an environment variable overrides a field, the stored value can save successfully while the environment value remains active.
 
-A **Pending** save is not active yet. The Settings page checks for activation when opened and keeps checking while the save is pending. Another save while activation is pending returns busy and preserves your draft. If activation fails, the previous settings remain active; correct the settings and save again. Pending and failed status survive a restart.
+A **Pending** save is not active yet. The Settings page checks for activation when opened and keeps checking while the save is pending. Another save while activation is pending returns busy and preserves your draft. If activation fails, the previous settings remain active; correct the settings and save again. Pending and failed status survive a restart. To diagnose a deferred save, look for `settings activation:` in [Logging](../logging.md). The target generation and queue time connect the queued save to any conflict and its eventual outcome, without revealing settings values. Queued and applied details are logged at DEBUG; conflicts and failed activations are logged at WARN.
 
 Saving the same effective settings does not restart work. Documented compatibility-only controls still save and export, but changing only those controls does not rebuild the runtime or invalidate workflow stages. Active setting changes invalidate the affected stages, while compatible media and confirmed upload records remain available.
 
