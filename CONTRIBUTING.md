@@ -93,13 +93,21 @@ finds no usable proof in the current head's ancestry, it uses the complete PR
 diff. Changed-file Go formatting always uses the complete PR diff when
 selected. The selector logs the run, attempt and merge commit used as evidence.
 
-Go PRs can narrow the matrix when their only Go inputs are edits to existing
-test files in the package directories listed in [the checks selector](scripts/ci/checks-scope.mjs).
-They run the owning shards and the remaining-packages shard, which includes
-repository-wide tests, on all three platforms. Core test edits select all
-three core shards because the test binaries share source and setup. Production
-source, fixtures, shared inputs, and additions, deletions or renames of Go
-tests use the full matrix. Main pushes still warm every Go shard's caches.
+Go PRs can narrow the matrix for edits to existing production Go files and
+their accompanying tests. For the first run, the selector compares the target
+tree with the PR merge tree. For incremental runs, it also compares each
+verified prior merge tree with the current merge tree. It uses Go's package and
+test dependencies from both sides of each comparison for Linux amd64 (including
+race), Windows amd64 and macOS arm64. Changes that only edit existing tests can
+narrow through the package list in [the checks selector](scripts/ci/checks-scope.mjs).
+
+A selected shard runs on all three platforms. Changes affecting core select all
+three core shards, and narrowed Go runs include the remaining-packages shard for
+repository-wide tests. Fixtures, shared inputs, Go file additions, deletions,
+renames and inputs that the selector cannot attribute use the full Go matrix. Missing
+or failed dependency graphs also use the full matrix. When changing the Go
+matrix's platforms or build flags, update the [graph contexts](scripts/ci/go-test-impact.mjs)
+to match. Main pushes still warm every Go shard's caches.
 
 Go lint and repository policies share one runner. Go test-only edits select
 Go lint, changed-file formatting, architecture, path and literal checks.
