@@ -131,6 +131,10 @@ func TestRenderNativeComparisonDoesNotSplitQueryURL(t *testing.T) {
 		!strings.Contains(got, `href="`+full+`"`) || !strings.Contains(got, `href="`+second+`"`) {
 		t.Fatalf("comparison changed an intact query URL: %s", got)
 	}
+	if got := render(full + ",\r\n" + second); strings.Count(got, `class="comparison__image"`) != 2 ||
+		!strings.Contains(got, `href="`+full+`"`) || !strings.Contains(got, `src="`+full+`"`) {
+		t.Fatalf("comparison retained a delimiter comma after a query URL: %s", got)
+	}
 }
 
 func TestRenderNativeCenteredBareRowsPreserveBoundaries(t *testing.T) {

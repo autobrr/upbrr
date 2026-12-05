@@ -16,6 +16,7 @@ import (
 	"github.com/autobrr/upbrr/internal/comparisons"
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -129,10 +130,37 @@ func (b workflowDescriptionBuilder) RestoreCompatibleDescriptions(
 	}
 	restoredInstructions := instructions
 	restoredInstructions.Overrides = slices.Clone(reusable.Overrides)
-	if reusable.RendererVersion != renderer {
+	reusableSnapshot := api.DescriptionSet{
+		Descriptions:   cloneWorkflowRenderedDescriptions(reusable.Descriptions),
+		TrackerResults: slices.Clone(reusable.TrackerResults),
+		Status:         api.StageStatusCompleted,
+	}
+	reusableValidForProjections := workflowDescriptionSnapshotFullyCompleted(projections, reusableSnapshot)
+	needsGroupMigration := reusable.CompatibilityFingerprint != compatibilityFingerprint && !reusableValidForProjections
+	if needsGroupMigration {
+		restoredInstructions.Overrides = resolveRestoredOverrideTrackers(reusable.Overrides, reusable.Descriptions)
+	}
+	if reusable.RendererVersion != renderer || needsGroupMigration {
 		// Keep compatible explicit edits while rebuilding output for the active renderer.
 		snapshot, buildErr := b.Build(ctx, release, projections, media, privateMedia, restoredInstructions, time.Time{})
-		return snapshot, restoredInstructions, buildErr
+		if buildErr != nil {
+			return snapshot, restoredInstructions, buildErr
+		}
+		if needsGroupMigration && len(restoredInstructions.Overrides) > 0 {
+			restoredInstructions.Overrides = alignRestoredOverridesToSnapshot(restoredInstructions.Overrides, snapshot.Descriptions)
+			inputFingerprint, templateFingerprint, fpErr := b.Fingerprints(
+				ctx, release, projections, media, privateMedia, restoredInstructions,
+			)
+			if fpErr != nil {
+				return api.DescriptionSet{}, instructions, fmt.Errorf("workflow reusable descriptions: current fingerprints: %w", fpErr)
+			}
+			snapshot.InputFingerprint = inputFingerprint
+			snapshot.TemplateFingerprint = templateFingerprint
+		}
+		return snapshot, restoredInstructions, nil
+	}
+	if !reusableValidForProjections {
+		return api.DescriptionSet{}, instructions, nil
 	}
 	inputFingerprint, templateFingerprint, err := b.Fingerprints(
 		ctx, release, projections, media, privateMedia, restoredInstructions,
@@ -140,17 +168,9 @@ func (b workflowDescriptionBuilder) RestoreCompatibleDescriptions(
 	if err != nil {
 		return api.DescriptionSet{}, instructions, fmt.Errorf("workflow reusable descriptions: current fingerprints: %w", err)
 	}
-	snapshot := api.DescriptionSet{
-		InputFingerprint:    inputFingerprint,
-		TemplateFingerprint: templateFingerprint,
-		Descriptions:        cloneWorkflowRenderedDescriptions(reusable.Descriptions),
-		TrackerResults:      slices.Clone(reusable.TrackerResults),
-		Status:              api.StageStatusCompleted,
-	}
-	if !workflowDescriptionSnapshotFullyCompleted(projections, snapshot) {
-		return api.DescriptionSet{}, instructions, nil
-	}
-	return snapshot, restoredInstructions, nil
+	reusableSnapshot.InputFingerprint = inputFingerprint
+	reusableSnapshot.TemplateFingerprint = templateFingerprint
+	return reusableSnapshot, restoredInstructions, nil
 }
 
 func (b workflowDescriptionBuilder) reusableDescriptionInputs(
@@ -273,127 +293,158 @@ func workflowReusableDescriptionFingerprint(
 		previousSettings = append(previousSettings, *legacyDefaults)
 	}
 	cfg.Description = config.DescriptionSettingsConfig{}
-	payload := struct {
-		Version                              string
-		Config                               config.Config
-		CompatibilityKey                     api.MediaCompatibilityKey
-		Projections                          []api.TrackerReleaseProjection
-		Instructions                         api.DescriptionInstructions
-		Subject                              api.DescriptionSubject
-		SuppressImportedScreenshotReferences map[string]bool
-		LocalResources                       workflowReusableDescriptionLocalResources
-		ExactMedia                           workflowReusableDescriptionMedia
-	}{
-		Version:                              "description-reuse-v5",
-		Config:                               cfg,
-		CompatibilityKey:                     compatibilityKey,
-		Projections:                          reusableDescriptionProjections(projections.Projections),
-		Instructions:                         instructions,
-		Subject:                              normalizedSubject,
-		SuppressImportedScreenshotReferences: subject.SuppressImportedScreenshotReferences,
-		LocalResources:                       localResources,
-		ExactMedia:                           normalizedMedia,
-	}
-	legacyAvailable := true
-	for index := range payload.ExactMedia.Screenshots {
-		if original, exists := legacyFormats[subject.ExactMedia.Screenshots[index].Path]; exists {
-			legacyAvailable = legacyAvailable && !original.Conflicting
-			payload.ExactMedia.Screenshots[index].Image.Format = original.Format
+	currentProjections := reusableDescriptionProjections(projections.Projections)
+	computeFingerprints := func(targetProjections []api.TrackerReleaseProjection) (api.WorkflowFingerprint, []api.WorkflowFingerprint, error) {
+		mediaCopy := normalizedMedia
+		mediaCopy.Screenshots = slices.Clone(normalizedMedia.Screenshots)
+		mediaCopy.DVDMenus = slices.Clone(normalizedMedia.DVDMenus)
+		payload := struct {
+			Version                              string
+			Config                               config.Config
+			CompatibilityKey                     api.MediaCompatibilityKey
+			Projections                          []api.TrackerReleaseProjection
+			Instructions                         api.DescriptionInstructions
+			Subject                              api.DescriptionSubject
+			SuppressImportedScreenshotReferences map[string]bool
+			LocalResources                       workflowReusableDescriptionLocalResources
+			ExactMedia                           workflowReusableDescriptionMedia
+		}{
+			Version:                              "description-reuse-v5",
+			Config:                               cfg,
+			CompatibilityKey:                     compatibilityKey,
+			Projections:                          targetProjections,
+			Instructions:                         instructions,
+			Subject:                              normalizedSubject,
+			SuppressImportedScreenshotReferences: subject.SuppressImportedScreenshotReferences,
+			LocalResources:                       localResources,
+			ExactMedia:                           mediaCopy,
 		}
-	}
-	for index := range payload.ExactMedia.DVDMenus {
-		if original, exists := legacyFormats[subject.ExactMedia.DVDMenus[index].Path]; exists {
-			legacyAvailable = legacyAvailable && !original.Conflicting
-			payload.ExactMedia.DVDMenus[index].Image.Format = original.Format
-		}
-	}
-	legacyFingerprints := make([]api.WorkflowFingerprint, 0, 2*len(previousSettings)+1)
-	legacyTMDB := payload.Subject.ProviderMetadata.TMDB
-	if legacyTMDB != nil && len(legacyTMDB.PTBRSeasons) > 0 {
-		retained := *legacyTMDB
-		retained.PTBRSeasons = nil
-		legacyTMDB = &retained
-	}
-	appendPreviousFingerprints := func() error {
-		previous := payload
-		previous.Version = "description-reuse-v4"
-		previous.Subject.EpisodeTitle = ""
-		previous.Subject.TVPack = false
-		previous.Subject.HDRFacts = api.HDRFacts{}
-		previous.Subject.ReleaseFeatures = nil
-		appendFingerprint := func() error {
-			fingerprint, err := api.CanonicalWorkflowFingerprint(previous)
-			if err != nil {
-				return fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+		legacyAvailable := true
+		for index := range payload.ExactMedia.Screenshots {
+			if original, exists := legacyFormats[subject.ExactMedia.Screenshots[index].Path]; exists {
+				legacyAvailable = legacyAvailable && !original.Conflicting
+				payload.ExactMedia.Screenshots[index].Image.Format = original.Format
 			}
-			legacyFingerprints = append(legacyFingerprints, fingerprint)
-			return nil
 		}
-		for _, settings := range previousSettings {
-			settings.SectionOrder = nil
-			settings.TrackerSectionOrders = nil
-			settings.AudioPlotsLabel = ""
-			settings.HDRPlotsLabel = ""
-			settings.VOBReportLabel = ""
-			settings.ScreenshotLabel = ""
-			settings.Labels = nil
-			settings.ItemOptions = nil
-			previous.Config.Description = settings
-			tmdb := legacyTMDB
-			previous.Subject.ProviderMetadata.TMDB = tmdb
-			if err := appendFingerprint(); err != nil {
-				return err
+		for index := range payload.ExactMedia.DVDMenus {
+			if original, exists := legacyFormats[subject.ExactMedia.DVDMenus[index].Path]; exists {
+				legacyAvailable = legacyAvailable && !original.Conflicting
+				payload.ExactMedia.DVDMenus[index].Image.Format = original.Format
 			}
-			if tmdb != nil && tmdb.LogoLookupAttempted && !tmdb.LogoLookupPending {
-				languages, _ := config.ParseLogoLanguages(settings.LogoLanguage)
-				if preference := strings.Join(languages, ","); preference != tmdb.LogoLanguagePreference {
-					// Compare against the known prior preference with the artwork still bound.
-					retained := *tmdb
-					retained.LogoLanguagePreference = preference
-					previous.Subject.ProviderMetadata.TMDB = &retained
-					if err := appendFingerprint(); err != nil {
-						return err
+		}
+		legacyFingerprints := make([]api.WorkflowFingerprint, 0, 2*len(previousSettings)+1)
+		legacyTMDB := payload.Subject.ProviderMetadata.TMDB
+		if legacyTMDB != nil && len(legacyTMDB.PTBRSeasons) > 0 {
+			retained := *legacyTMDB
+			retained.PTBRSeasons = nil
+			legacyTMDB = &retained
+		}
+		appendPreviousFingerprints := func() error {
+			previous := payload
+			previous.Version = "description-reuse-v4"
+			previous.Subject.EpisodeTitle = ""
+			previous.Subject.TVPack = false
+			previous.Subject.HDRFacts = api.HDRFacts{}
+			previous.Subject.ReleaseFeatures = nil
+			appendFingerprint := func() error {
+				fingerprint, err := api.CanonicalWorkflowFingerprint(previous)
+				if err != nil {
+					return fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+				}
+				legacyFingerprints = append(legacyFingerprints, fingerprint)
+				return nil
+			}
+			for _, settings := range previousSettings {
+				settings.SectionOrder = nil
+				settings.TrackerSectionOrders = nil
+				settings.AudioPlotsLabel = ""
+				settings.HDRPlotsLabel = ""
+				settings.VOBReportLabel = ""
+				settings.ScreenshotLabel = ""
+				settings.Labels = nil
+				settings.ItemOptions = nil
+				previous.Config.Description = settings
+				tmdb := legacyTMDB
+				previous.Subject.ProviderMetadata.TMDB = tmdb
+				if err := appendFingerprint(); err != nil {
+					return err
+				}
+				if tmdb != nil && tmdb.LogoLookupAttempted && !tmdb.LogoLookupPending {
+					languages, _ := config.ParseLogoLanguages(settings.LogoLanguage)
+					if preference := strings.Join(languages, ","); preference != tmdb.LogoLanguagePreference {
+						// Compare against the known prior preference with the artwork still bound.
+						retained := *tmdb
+						retained.LogoLanguagePreference = preference
+						previous.Subject.ProviderMetadata.TMDB = &retained
+						if err := appendFingerprint(); err != nil {
+							return err
+						}
 					}
 				}
 			}
+			return nil
 		}
-		return nil
-	}
-	if legacyAvailable {
+		if legacyAvailable {
+			if err := appendPreviousFingerprints(); err != nil {
+				return "", nil, err
+			}
+		}
+		// Older records included the format label. Accept that exact dependency hash,
+		// but store byte-bound compatibility so later format inspection preserves edits.
+		for index := range payload.ExactMedia.Screenshots {
+			payload.ExactMedia.Screenshots[index].Image.Format = ""
+		}
+		for index := range payload.ExactMedia.DVDMenus {
+			payload.ExactMedia.DVDMenus[index].Image.Format = ""
+		}
+		previous := payload
+		previous.Subject.ProviderMetadata.TMDB = legacyTMDB
+		previousFingerprint, err := api.CanonicalWorkflowFingerprint(previous)
+		if err != nil {
+			return "", nil, fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+		}
+		legacyFingerprints = append(legacyFingerprints, previousFingerprint)
 		if err := appendPreviousFingerprints(); err != nil {
-			return "", nil, false, err
+			return "", nil, err
 		}
+		payload.Version = "description-reuse-v6"
+		if tmdb := payload.Subject.ProviderMetadata.TMDB; tmdb != nil {
+			// Lookup provenance can change while the selected artwork stays the same.
+			retained := *tmdb
+			retained.LogoLanguagePreference = ""
+			retained.LogoLookupAttempted = false
+			retained.LogoLookupPending = false
+			payload.Subject.ProviderMetadata.TMDB = &retained
+		}
+		fingerprint, err := api.CanonicalWorkflowFingerprint(payload)
+		if err != nil {
+			return "", nil, fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+		}
+		return fingerprint, legacyFingerprints, nil
 	}
-	// Older records included the format label. Accept that exact dependency hash,
-	// but store byte-bound compatibility so later format inspection preserves edits.
-	for index := range payload.ExactMedia.Screenshots {
-		payload.ExactMedia.Screenshots[index].Image.Format = ""
-	}
-	for index := range payload.ExactMedia.DVDMenus {
-		payload.ExactMedia.DVDMenus[index].Image.Format = ""
-	}
-	previous := payload
-	previous.Subject.ProviderMetadata.TMDB = legacyTMDB
-	previousFingerprint, err := api.CanonicalWorkflowFingerprint(previous)
+	fingerprint, legacyFingerprints, err := computeFingerprints(currentProjections)
 	if err != nil {
-		return "", nil, false, fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
-	}
-	legacyFingerprints = append(legacyFingerprints, previousFingerprint)
-	if err := appendPreviousFingerprints(); err != nil {
 		return "", nil, false, err
 	}
-	payload.Version = "description-reuse-v6"
-	if tmdb := payload.Subject.ProviderMetadata.TMDB; tmdb != nil {
-		// Lookup provenance can change while the selected artwork stays the same.
-		retained := *tmdb
-		retained.LogoLanguagePreference = ""
-		retained.LogoLookupAttempted = false
-		retained.LogoLookupPending = false
-		payload.Subject.ProviderMetadata.TMDB = &retained
+	// DP previously had no dedicated description group; accept its exact prior
+	// projection fingerprint so saved edits migrate instead of being discarded.
+	var legacyDPProjections []api.TrackerReleaseProjection
+	for index := range currentProjections {
+		if strings.EqualFold(string(currentProjections[index].TrackerID), "DP") &&
+			strings.TrimSpace(currentProjections[index].DescriptionGroup) != "" {
+			if legacyDPProjections == nil {
+				legacyDPProjections = slices.Clone(currentProjections)
+			}
+			legacyDPProjections[index].DescriptionGroup = ""
+		}
 	}
-	fingerprint, err := api.CanonicalWorkflowFingerprint(payload)
-	if err != nil {
-		return "", nil, false, fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+	if legacyDPProjections != nil {
+		dpCurrent, dpLegacy, err := computeFingerprints(legacyDPProjections)
+		if err != nil {
+			return "", nil, false, err
+		}
+		legacyFingerprints = append(legacyFingerprints, dpCurrent)
+		legacyFingerprints = append(legacyFingerprints, dpLegacy...)
 	}
 	return fingerprint, legacyFingerprints, true, nil
 }
@@ -673,6 +724,164 @@ func workflowDescriptionSnapshotFullyCompleted(
 		}
 	}
 	return true
+}
+
+func resolveRestoredOverrideTrackers(
+	overrides []api.DescriptionOverrideInput,
+	descriptions []api.RenderedDescription,
+) []api.DescriptionOverrideInput {
+	if len(overrides) == 0 {
+		return nil
+	}
+	assigned := make([][]api.TrackerID, len(overrides))
+	for _, desc := range descriptions {
+		legacyBase, _, _ := trackers.ParseDescriptionGroupKey(desc.GroupKey)
+		for _, trackerID := range desc.TrackerIDs {
+			if idx, ok := selectLegacyOverrideForTracker(overrides, legacyBase, trackerID); ok {
+				assigned[idx] = append(assigned[idx], trackerID)
+			}
+		}
+	}
+	resolved := make([]api.DescriptionOverrideInput, 0, len(overrides))
+	for idx, override := range overrides {
+		if len(assigned[idx]) == 0 {
+			continue
+		}
+		override.TrackerIDs = assigned[idx]
+		resolved = append(resolved, override)
+	}
+	return resolved
+}
+
+func selectLegacyOverrideForTracker(
+	overrides []api.DescriptionOverrideInput,
+	legacyBase string,
+	trackerID api.TrackerID,
+) (int, bool) {
+	normalizedTracker := strings.ToUpper(strings.TrimSpace(string(trackerID)))
+	if normalizedTracker == "" {
+		return 0, false
+	}
+	trackerScope := "tracker:" + normalizedTracker
+	trackerHost := strings.ToLower(normalizedTracker)
+
+	bestIdx, bestScore := -1, -1
+	fallbackIdx, ambiguous := -1, false
+	for idx, override := range overrides {
+		base, host, scope := trackers.ParseDescriptionGroupKey(override.GroupKey)
+		explicit := slices.ContainsFunc(override.TrackerIDs, func(candidate api.TrackerID) bool {
+			return strings.EqualFold(strings.TrimSpace(string(candidate)), normalizedTracker)
+		})
+		if (explicit || (len(override.TrackerIDs) == 0 && base == "default")) && !ambiguous {
+			if fallbackIdx >= 0 && (!strings.EqualFold(strings.TrimSpace(overrides[fallbackIdx].Source), strings.TrimSpace(override.Source)) ||
+				overrides[fallbackIdx].Final != override.Final) {
+				fallbackIdx, ambiguous = -1, true
+			} else {
+				fallbackIdx = idx
+			}
+		}
+		if len(override.TrackerIDs) > 0 && !explicit {
+			continue
+		}
+		if legacyBase == "" || base != legacyBase {
+			continue
+		}
+		score := 0
+		switch scope {
+		case trackerScope:
+			score += 4
+		case "global":
+			score += 2
+		}
+		if host == trackerHost {
+			score++
+		}
+		if score > bestScore {
+			bestIdx, bestScore = idx, score
+		}
+	}
+	if bestIdx >= 0 {
+		return bestIdx, true
+	}
+	return fallbackIdx, fallbackIdx >= 0
+}
+
+func alignRestoredOverridesToSnapshot(
+	overrides []api.DescriptionOverrideInput,
+	descriptions []api.RenderedDescription,
+) []api.DescriptionOverrideInput {
+	if len(overrides) == 0 {
+		return nil
+	}
+	type overrideSemantic struct {
+		source string
+		final  bool
+	}
+	type matchedGroup struct {
+		override   api.DescriptionOverrideInput
+		trackerIDs []api.TrackerID
+	}
+	aligned := make([]api.DescriptionOverrideInput, 0, len(descriptions))
+	for _, desc := range descriptions {
+		var groups []matchedGroup
+		groupBySemantic := make(map[overrideSemantic]int)
+		for _, trackerID := range desc.TrackerIDs {
+			idx := slices.IndexFunc(overrides, func(override api.DescriptionOverrideInput) bool {
+				return slices.ContainsFunc(override.TrackerIDs, func(candidate api.TrackerID) bool {
+					return strings.EqualFold(strings.TrimSpace(string(candidate)), string(trackerID))
+				})
+			})
+			if idx < 0 {
+				continue
+			}
+			override := overrides[idx]
+			sem := overrideSemantic{source: strings.TrimSpace(override.Source), final: override.Final}
+			groupIdx, ok := groupBySemantic[sem]
+			if !ok {
+				groupIdx = len(groups)
+				groupBySemantic[sem] = groupIdx
+				groups = append(groups, matchedGroup{override: override})
+			}
+			groups[groupIdx].trackerIDs = append(groups[groupIdx].trackerIDs, trackerID)
+		}
+		if len(groups) == 0 {
+			continue
+		}
+		if len(groups) == 1 {
+			aligned = append(aligned, api.DescriptionOverrideInput{
+				GroupKey:   desc.GroupKey,
+				TrackerIDs: groups[0].trackerIDs,
+				Source:     groups[0].override.Source,
+				Final:      groups[0].override.Final,
+			})
+			continue
+		}
+		base, _, _ := trackers.ParseDescriptionGroupKey(desc.GroupKey)
+		if base == "" {
+			base = strings.TrimSpace(desc.GroupKey)
+		}
+		for _, group := range groups {
+			aligned = append(aligned, api.DescriptionOverrideInput{
+				GroupKey:   alignedDistinctOverrideGroupKey(base, group.trackerIDs),
+				TrackerIDs: group.trackerIDs,
+				Source:     group.override.Source,
+				Final:      group.override.Final,
+			})
+		}
+	}
+	return aligned
+}
+
+func alignedDistinctOverrideGroupKey(base string, trackerIDs []api.TrackerID) string {
+	if len(trackerIDs) == 1 {
+		id := strings.TrimSpace(string(trackerIDs[0]))
+		return base + "|" + strings.ToLower(id) + "|tracker:" + strings.ToUpper(id)
+	}
+	names := make([]string, len(trackerIDs))
+	for i, id := range trackerIDs {
+		names[i] = strings.ToLower(strings.TrimSpace(string(id)))
+	}
+	return base + "|" + strings.Join(names, "+") + "|global"
 }
 
 func cloneWorkflowRenderedDescriptions(values []api.RenderedDescription) []api.RenderedDescription {

@@ -1464,8 +1464,8 @@
     "sha256": "c0de5aa1e939fe09967165e368607ce3adb9fbadced810292e52af551f3678d7"
   },
   "internal/trackers/impl/unit3d/sites/dp/profile.go:Profile": {
-    "reason": "Enables the shared explicit single-special predicate using finalized season, episode and source-membership facts. Existing provider selectors, manual naming and metadata precedence, site callbacks, and independent eligibility checks remain unchanged. DP now selects a dedicated description group and width-only formatter without altering provider evidence.",
-    "sha256": "60d952e0cdc6caf8d271b2a1d90a26df685e8e34b1e5bba7dea1f406d23aca17"
+    "reason": "Enables the shared explicit single-special predicate using finalized season, episode and source-membership facts. Existing provider selectors, manual naming and metadata precedence, site callbacks, and independent eligibility checks remain unchanged. DP now selects a dedicated description group, width-only formatter, and fixed-width control exclusions without altering provider evidence.",
+    "sha256": "25de3181ba2bc07d109a776bf64cde5cef7804afba7815bfcb6b6c12fac7e254"
   },
   "internal/trackers/impl/unit3d/sites/dvl/rules.go:ValidationPolicy": {
     "reason": "Binds checkContent, which preserves manual genres through ValidationRuleSubject and RuleGenres; TMDB keywords remain current-source policy evidence.",

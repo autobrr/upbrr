@@ -21,7 +21,7 @@ func Profile() unit3d.Profile {
 			AllowSeasonZeroEpisodes:        true,
 			ProjectionQuestionnaire:        manualLanguageQuestionnaire,
 			NormalizeDescriptionImages:     normalizeDescriptionImages,
-			UnavailableDescriptionControls: []string{"ThumbnailSize", "LogoSize"},
+			UnavailableDescriptionControls: []string{"ThumbnailSize", "LogoSize", "BlurayImageSize"},
 		},
 	}
 }

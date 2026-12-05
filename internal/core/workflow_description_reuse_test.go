@@ -1066,3 +1066,545 @@ func TestWorkflowDescriptionReuseRefreshesPTPScreenshotSpacingAndKeepsEdits(t *t
 		})
 	}
 }
+
+func TestWorkflowDescriptionReuseMigratesDPGroupAndResetsCleanly(t *testing.T) {
+	t.Parallel()
+
+	t.Run("editor override", func(t *testing.T) {
+		testWorkflowDescriptionReuseDPGroupMigration(t, "default", "default", []api.TrackerID{"AITHER", "DP"}, true)
+	})
+	t.Run("group-wide API notes on hosted descriptions", func(t *testing.T) {
+		testWorkflowDescriptionReuseDPGroupMigration(t, "unit3d|pixhost|global", "unit3d", nil, false)
+	})
+	t.Run("overlapping group-wide note and DP final edit", func(t *testing.T) {
+		f := newWorkflowDescriptionReuseFixture(t)
+		f.projections.Projections = []api.TrackerReleaseProjection{
+			{
+				TrackerID:        "AITHER",
+				DisplayName:      "Aither",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "aither-v1",
+			},
+			{
+				TrackerID:        "DP",
+				DisplayName:      "DP",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "dp-v1",
+			},
+		}
+		const (
+			groupNote = "Shared unit3d note"
+			dpFinal   = "Saved DP final [img=800]https://img.example/dp.png[/img]"
+			wantDP    = "Saved DP final [img=350]https://img.example/dp.png[/img]"
+		)
+		f.snapshot.Descriptions = []api.RenderedDescription{
+			{
+				GroupKey:           "unit3d|pixhost|global",
+				TrackerIDs:         []api.TrackerID{"AITHER"},
+				Source:             groupNote,
+				Rendered:           "<p>" + groupNote + "</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-unit3d-aither"),
+			},
+			{
+				GroupKey:           "unit3d|dp|tracker:DP",
+				TrackerIDs:         []api.TrackerID{"DP"},
+				Source:             dpFinal,
+				Rendered:           "<p>" + dpFinal + "</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-unit3d-dp"),
+			},
+		}
+		f.snapshot.TrackerResults = []api.DescriptionTrackerResult{
+			{TrackerID: "AITHER", Status: api.StageStatusCompleted},
+			{TrackerID: "DP", Status: api.StageStatusCompleted},
+		}
+		f.instructions.Overrides = []api.DescriptionOverrideInput{
+			{
+				GroupKey: "unit3d",
+				Source:   groupNote,
+				Final:    false,
+			},
+			{
+				GroupKey:   "unit3d|dp|tracker:DP",
+				TrackerIDs: []api.TrackerID{"DP"},
+				Source:     dpFinal,
+				Final:      true,
+			},
+		}
+		if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		f.repository.value.RendererVersion = "description-renderer-v19-paragraph-spacing"
+
+		f.projections.Projections[1].DescriptionGroup = "dp"
+		f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+		f.resolver.useInputGroups = true
+		f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+
+		current := f.instructions
+		current.Overrides = nil
+		got, restored, err := f.builder.RestoreCompatibleDescriptions(
+			t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+		)
+		if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 2 {
+			t.Fatalf("overlapping DP restore = %+v, err=%v", got, err)
+		}
+		if err := restored.Validate(); err != nil {
+			t.Fatalf("restored instructions invalid: %v (overrides=%+v)", err, restored.Overrides)
+		}
+		if len(restored.Overrides) != 2 {
+			t.Fatalf("restored overrides = %+v, want 2 disjoint group overrides", restored.Overrides)
+		}
+		byTracker := make(map[api.TrackerID]api.RenderedDescription, 2)
+		for _, desc := range got.Descriptions {
+			for _, trackerID := range desc.TrackerIDs {
+				byTracker[trackerID] = desc
+			}
+		}
+		if gotAither := byTracker["AITHER"].Source; !strings.Contains(gotAither, groupNote) || strings.Contains(gotAither, "Saved DP final") {
+			t.Fatalf("AITHER description = %q, want group note only", gotAither)
+		}
+		if dp := byTracker["DP"]; dp.Source != wantDP || !strings.HasPrefix(strings.ToLower(dp.GroupKey), "dp") {
+			t.Fatalf("DP description = %+v, want exact final %q in dp group", dp, wantDP)
+		}
+	})
+	t.Run("descfile default note on DP-only release", func(t *testing.T) {
+		f := newWorkflowDescriptionReuseFixture(t)
+		f.projections.Projections = []api.TrackerReleaseProjection{{
+			TrackerID:        "DP",
+			DisplayName:      "DP",
+			DescriptionGroup: "",
+			Artifacts:        api.TrackerArtifactRequirements{Description: true},
+			NamingPolicyID:   "dp-v1",
+		}}
+		const (
+			note   = "CLI descfile note [img=800]https://img.example/note.png[/img]"
+			wantDP = "CLI descfile note [img=350]https://img.example/note.png[/img]"
+		)
+		f.snapshot.Descriptions = []api.RenderedDescription{{
+			GroupKey:           "unit3d|pixhost|global",
+			TrackerIDs:         []api.TrackerID{"DP"},
+			Source:             note,
+			Rendered:           "<p>" + note + "</p>",
+			ContentFingerprint: workflowTestFingerprint(t, "legacy-unit3d-dp-only"),
+		}}
+		f.snapshot.TrackerResults = []api.DescriptionTrackerResult{{TrackerID: "DP", Status: api.StageStatusCompleted}}
+		f.instructions.Overrides = []api.DescriptionOverrideInput{{
+			GroupKey: "default",
+			Source:   note,
+			Final:    false,
+		}}
+		if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		f.repository.value.RendererVersion = "description-renderer-v19-paragraph-spacing"
+
+		f.projections.Projections[0].DescriptionGroup = "dp"
+		f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+		f.resolver.useInputGroups = true
+		f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+
+		current := f.instructions
+		current.Overrides = nil
+		got, restored, err := f.builder.RestoreCompatibleDescriptions(
+			t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+		)
+		if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 1 {
+			t.Fatalf("DP-only descfile restore = %+v, err=%v", got, err)
+		}
+		if err := restored.Validate(); err != nil {
+			t.Fatalf("restored instructions invalid: %v (overrides=%+v)", err, restored.Overrides)
+		}
+		dp := got.Descriptions[0]
+		if !strings.HasPrefix(strings.ToLower(dp.GroupKey), "dp") || !strings.Contains(dp.Source, wantDP) {
+			t.Fatalf("migrated DP-only description = %+v, want %q in dp group", dp, wantDP)
+		}
+		f.resolver.subject.DescriptionTemplate = "Template v2"
+		rebuilt, err := f.builder.Build(t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, restored, time.Time{})
+		if err != nil || rebuilt.Status != api.StageStatusCompleted || len(rebuilt.Descriptions) != 1 {
+			t.Fatalf("rebuild after DP-only descfile restore = %+v, err=%v", rebuilt, err)
+		}
+		if !strings.Contains(rebuilt.Descriptions[0].Source, wantDP) || !strings.Contains(rebuilt.Descriptions[0].Source, "Template v2") {
+			t.Fatalf("rebuilt DP-only description = %q, want note and updated template", rebuilt.Descriptions[0].Source)
+		}
+	})
+	t.Run("merged sibling final edits survive subsequent rebuild", func(t *testing.T) {
+		f := newWorkflowDescriptionReuseFixture(t)
+		f.projections.Projections = []api.TrackerReleaseProjection{
+			{
+				TrackerID:        "AITHER",
+				DisplayName:      "Aither",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "aither-v1",
+			},
+			{
+				TrackerID:        "BLU",
+				DisplayName:      "BLU",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "blu-v1",
+			},
+			{
+				TrackerID:        "DP",
+				DisplayName:      "DP",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "dp-v1",
+			},
+		}
+		const (
+			sharedFinal = "Shared sibling final edit"
+			dpFinal     = "DP final [img=800]https://img.example/dp.png[/img]"
+			wantDP      = "DP final [img=350]https://img.example/dp.png[/img]"
+		)
+		f.snapshot.Descriptions = []api.RenderedDescription{
+			{
+				GroupKey:           "unit3d|aither|tracker:AITHER",
+				TrackerIDs:         []api.TrackerID{"AITHER"},
+				Source:             sharedFinal,
+				Rendered:           "<p>" + sharedFinal + "</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-aither-final"),
+			},
+			{
+				GroupKey:           "unit3d|blu|tracker:BLU",
+				TrackerIDs:         []api.TrackerID{"BLU"},
+				Source:             sharedFinal,
+				Rendered:           "<p>" + sharedFinal + "</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-blu-final"),
+			},
+			{
+				GroupKey:           "unit3d|dp|tracker:DP",
+				TrackerIDs:         []api.TrackerID{"DP"},
+				Source:             dpFinal,
+				Rendered:           "<p>" + dpFinal + "</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-dp-final"),
+			},
+		}
+		f.snapshot.TrackerResults = []api.DescriptionTrackerResult{
+			{TrackerID: "AITHER", Status: api.StageStatusCompleted},
+			{TrackerID: "BLU", Status: api.StageStatusCompleted},
+			{TrackerID: "DP", Status: api.StageStatusCompleted},
+		}
+		f.instructions.Overrides = []api.DescriptionOverrideInput{
+			{
+				GroupKey:   "unit3d|aither|tracker:AITHER",
+				TrackerIDs: []api.TrackerID{"AITHER"},
+				Source:     sharedFinal,
+				Final:      true,
+			},
+			{
+				GroupKey:   "unit3d|blu|tracker:BLU",
+				TrackerIDs: []api.TrackerID{"BLU"},
+				Source:     sharedFinal,
+				Final:      true,
+			},
+			{
+				GroupKey:   "unit3d|dp|tracker:DP",
+				TrackerIDs: []api.TrackerID{"DP"},
+				Source:     dpFinal,
+				Final:      true,
+			},
+		}
+		if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		f.repository.value.RendererVersion = "description-renderer-v19-paragraph-spacing"
+
+		f.projections.Projections[2].DescriptionGroup = "dp"
+		f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+		f.resolver.useInputGroups = true
+		f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+
+		current := f.instructions
+		current.Overrides = nil
+		got, restored, err := f.builder.RestoreCompatibleDescriptions(
+			t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+		)
+		if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 2 {
+			t.Fatalf("merged sibling restore = %+v, err=%v", got, err)
+		}
+		if err := restored.Validate(); err != nil {
+			t.Fatalf("restored instructions invalid: %v (overrides=%+v)", err, restored.Overrides)
+		}
+		if len(restored.Overrides) != 2 {
+			t.Fatalf("restored overrides = %+v, want 2 merged group overrides", restored.Overrides)
+		}
+
+		f.resolver.subject.DescriptionTemplate = "Template v2"
+		rebuilt, err := f.builder.Build(t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, restored, time.Time{})
+		if err != nil || rebuilt.Status != api.StageStatusCompleted {
+			t.Fatalf("subsequent rebuild = %+v, err=%v", rebuilt, err)
+		}
+		byTracker := make(map[api.TrackerID]api.RenderedDescription, 3)
+		for _, desc := range rebuilt.Descriptions {
+			for _, trackerID := range desc.TrackerIDs {
+				byTracker[trackerID] = desc
+			}
+		}
+		for _, id := range []api.TrackerID{"AITHER", "BLU"} {
+			if byTracker[id].Source != sharedFinal {
+				t.Fatalf("%s lost saved final edit on rebuild: %q", id, byTracker[id].Source)
+			}
+		}
+		if byTracker["DP"].Source != wantDP {
+			t.Fatalf("DP description on rebuild = %q, want %q", byTracker["DP"].Source, wantDP)
+		}
+	})
+	t.Run("merged siblings with distinct override semantics preserve each on rebuild", func(t *testing.T) {
+		f := newWorkflowDescriptionReuseFixture(t)
+		f.projections.Projections = []api.TrackerReleaseProjection{
+			{
+				TrackerID:        "AITHER",
+				DisplayName:      "Aither",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "aither-v1",
+			},
+			{
+				TrackerID:        "BLU",
+				DisplayName:      "BLU",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "blu-v1",
+			},
+			{
+				TrackerID:        "DP",
+				DisplayName:      "DP",
+				DescriptionGroup: "",
+				Artifacts:        api.TrackerArtifactRequirements{Description: true},
+				NamingPolicyID:   "dp-v1",
+			},
+		}
+		f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+		f.resolver.useInputGroups = true
+		f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+
+		const note = "Composed sibling note"
+		probeInstructions := f.instructions
+		probeInstructions.Overrides = []api.DescriptionOverrideInput{{
+			GroupKey:   "unit3d|aither|tracker:AITHER",
+			TrackerIDs: []api.TrackerID{"AITHER"},
+			Source:     note,
+			Final:      false,
+		}}
+		probe, err := f.builder.Build(t.Context(), f.currentRelease, api.TrackerReleaseProjectionSet{
+			Release:     f.projections.Release,
+			ReleaseRef:  f.projections.ReleaseRef,
+			Projections: f.projections.Projections[:1],
+		}, f.currentMedia, f.currentPrivate, probeInstructions, time.Time{})
+		if err != nil || len(probe.Descriptions) != 1 {
+			t.Fatalf("probe composed description = %+v, err=%v", probe, err)
+		}
+		composedV1 := probe.Descriptions[0].Source
+
+		f.snapshot.Descriptions = []api.RenderedDescription{
+			{
+				GroupKey:           "unit3d|aither|tracker:AITHER",
+				TrackerIDs:         []api.TrackerID{"AITHER"},
+				Source:             composedV1,
+				Rendered:           "<p>" + composedV1 + "</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-aither-note"),
+			},
+			{
+				GroupKey:           "unit3d|blu|tracker:BLU",
+				TrackerIDs:         []api.TrackerID{"BLU"},
+				Source:             composedV1,
+				Rendered:           "<p>" + composedV1 + "</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-blu-final"),
+			},
+			{
+				GroupKey:           "unit3d|dp|tracker:DP",
+				TrackerIDs:         []api.TrackerID{"DP"},
+				Source:             "DP final",
+				Rendered:           "<p>DP final</p>",
+				ContentFingerprint: workflowTestFingerprint(t, "legacy-dp-distinct"),
+			},
+		}
+		f.snapshot.TrackerResults = []api.DescriptionTrackerResult{
+			{TrackerID: "AITHER", Status: api.StageStatusCompleted},
+			{TrackerID: "BLU", Status: api.StageStatusCompleted},
+			{TrackerID: "DP", Status: api.StageStatusCompleted},
+		}
+		f.instructions.Overrides = []api.DescriptionOverrideInput{
+			{
+				GroupKey:   "unit3d|aither|tracker:AITHER",
+				TrackerIDs: []api.TrackerID{"AITHER"},
+				Source:     note,
+				Final:      false,
+			},
+			{
+				GroupKey:   "unit3d|blu|tracker:BLU",
+				TrackerIDs: []api.TrackerID{"BLU"},
+				Source:     composedV1,
+				Final:      true,
+			},
+			{
+				GroupKey:   "unit3d|dp|tracker:DP",
+				TrackerIDs: []api.TrackerID{"DP"},
+				Source:     "DP final",
+				Final:      true,
+			},
+		}
+		if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+			t.Fatal(err)
+		}
+		f.repository.value.RendererVersion = "description-renderer-v19-paragraph-spacing"
+
+		f.projections.Projections[2].DescriptionGroup = "dp"
+		current := f.instructions
+		current.Overrides = nil
+		got, restored, err := f.builder.RestoreCompatibleDescriptions(
+			t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+		)
+		if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 2 {
+			t.Fatalf("distinct-semantics merged restore = %+v, err=%v", got, err)
+		}
+		if err := restored.Validate(); err != nil {
+			t.Fatalf("restored instructions invalid: %v (overrides=%+v)", err, restored.Overrides)
+		}
+		if len(restored.Overrides) != 3 {
+			t.Fatalf("restored overrides = %+v, want 3 distinct overrides", restored.Overrides)
+		}
+
+		f.resolver.subject.DescriptionTemplate = "Template v2"
+		rebuilt, err := f.builder.Build(t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, restored, time.Time{})
+		if err != nil || rebuilt.Status != api.StageStatusCompleted {
+			t.Fatalf("rebuild after distinct-semantics restore = %+v, err=%v", rebuilt, err)
+		}
+		byTracker := make(map[api.TrackerID]api.RenderedDescription, 3)
+		for _, desc := range rebuilt.Descriptions {
+			for _, trackerID := range desc.TrackerIDs {
+				byTracker[trackerID] = desc
+			}
+		}
+		if gotAither := byTracker["AITHER"].Source; !strings.Contains(gotAither, note) || !strings.Contains(gotAither, "Template v2") {
+			t.Fatalf("AITHER note did not recompose with Template v2: %q", gotAither)
+		}
+		if gotBLU := byTracker["BLU"].Source; gotBLU != composedV1 {
+			t.Fatalf("BLU final edit changed on rebuild: got=%q want=%q", gotBLU, composedV1)
+		}
+	})
+}
+
+func testWorkflowDescriptionReuseDPGroupMigration(t *testing.T, savedGroup, overrideGroup string, overrideTrackers []api.TrackerID, final bool) {
+	t.Helper()
+	f := newWorkflowDescriptionReuseFixture(t)
+	// Simulate a saved release from before DP had its own description group.
+	f.projections.Projections = []api.TrackerReleaseProjection{
+		{
+			TrackerID:        "AITHER",
+			DisplayName:      "Aither",
+			DescriptionGroup: "",
+			Artifacts:        api.TrackerArtifactRequirements{Description: true},
+			NamingPolicyID:   "aither-v1",
+		},
+		{
+			TrackerID:        "DP",
+			DisplayName:      "DP",
+			DescriptionGroup: "",
+			Artifacts:        api.TrackerArtifactRequirements{Description: true},
+			NamingPolicyID:   "dp-v1",
+		},
+	}
+	const savedEdit = "Saved shared edit [img=800]https://img.example/saved.png[/img]"
+	f.snapshot.Descriptions = []api.RenderedDescription{{
+		GroupKey:           savedGroup,
+		TrackerIDs:         []api.TrackerID{"AITHER", "DP"},
+		Source:             savedEdit,
+		Rendered:           "<p>" + savedEdit + "</p>",
+		ContentFingerprint: workflowTestFingerprint(t, "legacy-default-dp"),
+	}}
+	f.snapshot.TrackerResults = []api.DescriptionTrackerResult{
+		{TrackerID: "AITHER", Status: api.StageStatusCompleted},
+		{TrackerID: "DP", Status: api.StageStatusCompleted},
+	}
+	f.instructions.Overrides = []api.DescriptionOverrideInput{{
+		GroupKey:   overrideGroup,
+		TrackerIDs: overrideTrackers,
+		Source:     savedEdit,
+		Final:      final,
+	}}
+	if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	f.repository.value.RendererVersion = "description-renderer-v19-paragraph-spacing"
+
+	// Upgrade: DP now carries its dedicated "dp" description group.
+	f.projections.Projections[1].DescriptionGroup = "dp"
+	f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+	f.resolver.useInputGroups = true
+	f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+
+	// A changed dependency must still reject the legacy DP fingerprint.
+	f.resolver.subject.EffectiveMetadata.Title = "Changed Title"
+	current := f.instructions
+	current.Overrides = nil
+	rejected, rejectedInstructions, err := f.builder.RestoreCompatibleDescriptions(
+		t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+	)
+	if err != nil || len(rejected.Descriptions) != 0 || len(rejectedInstructions.Overrides) != 0 {
+		t.Fatalf("changed dependency restored legacy DP record: descriptions=%+v overrides=%+v err=%v",
+			rejected.Descriptions, rejectedInstructions.Overrides, err)
+	}
+
+	// With unchanged dependencies, restore migrates both AITHER and DP edits.
+	f.resolver.subject.EffectiveMetadata.Title = "Example Title"
+	got, restored, err := f.builder.RestoreCompatibleDescriptions(
+		t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+	)
+	if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 2 {
+		t.Fatalf("legacy DP restore = %+v, err=%v", got, err)
+	}
+	byTracker := make(map[api.TrackerID]api.RenderedDescription, 2)
+	for _, desc := range got.Descriptions {
+		for _, trackerID := range desc.TrackerIDs {
+			byTracker[trackerID] = desc
+		}
+	}
+	siblingSource := byTracker["AITHER"].Source
+	if !strings.Contains(siblingSource, savedEdit) || final && siblingSource != savedEdit {
+		t.Fatalf("sibling edit lost on DP migration: %q", siblingSource)
+	}
+	const wantDPEdit = "Saved shared edit [img=350]https://img.example/saved.png[/img]"
+	dp := byTracker["DP"]
+	if !strings.Contains(dp.Source, wantDPEdit) || final && dp.Source != wantDPEdit ||
+		!strings.HasPrefix(strings.ToLower(dp.GroupKey), "dp") {
+		t.Fatalf("migrated DP description = %+v, want source %q in dp group", dp, wantDPEdit)
+	}
+	wantInput, wantTemplate, err := f.builder.Fingerprints(
+		t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, restored,
+	)
+	if err != nil || got.InputFingerprint != wantInput || got.TemplateFingerprint != wantTemplate {
+		t.Fatalf("migrated fingerprints mismatch: got=(%s,%s) want=(%s,%s) err=%v",
+			got.InputFingerprint, got.TemplateFingerprint, wantInput, wantTemplate, err)
+	}
+
+	// Resetting the migrated DP group must clear only DP and keep AITHER's saved edit.
+	afterReset := restored
+	afterReset.Overrides = slices.DeleteFunc(slices.Clone(restored.Overrides), func(ov api.DescriptionOverrideInput) bool {
+		return strings.EqualFold(strings.TrimSpace(ov.GroupKey), strings.TrimSpace(dp.GroupKey))
+	})
+	if len(afterReset.Overrides) != 1 || len(afterReset.Overrides[0].TrackerIDs) != 1 || afterReset.Overrides[0].TrackerIDs[0] != "AITHER" {
+		t.Fatalf("resetting migrated DP group left unexpected overrides: %+v", afterReset.Overrides)
+	}
+	rebuilt, err := f.builder.Build(t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, afterReset, time.Time{})
+	if err != nil || rebuilt.Status != api.StageStatusCompleted {
+		t.Fatalf("rebuild after DP reset = %+v, err=%v", rebuilt, err)
+	}
+	for _, desc := range rebuilt.Descriptions {
+		for _, trackerID := range desc.TrackerIDs {
+			switch trackerID {
+			case "AITHER":
+				if desc.Source != siblingSource {
+					t.Fatalf("DP reset altered sibling edit: %q", desc.Source)
+				}
+			case "DP":
+				if !strings.Contains(desc.Source, "Template v1") || strings.Contains(desc.Source, "Saved shared edit") {
+					t.Fatalf("DP reset did not regenerate default description: %q", desc.Source)
+				}
+			}
+		}
+	}
+}

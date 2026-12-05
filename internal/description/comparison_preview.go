@@ -13,24 +13,46 @@ import (
 	"github.com/autobrr/upbrr/internal/bbcode/comparison"
 )
 
-type comparisonPreviewImage struct {
-	src  string
-	full string
+// ComparisonImage is one recognized image cell in a comparison block.
+type ComparisonImage struct {
+	Src  string
+	Full string
+}
+
+// ParseNativeComparison parses a single [comparison=...]...[/comparison] block
+// and preserves commas attached to URLs at the end of a line.
+func ParseNativeComparison(block string) ([]string, []ComparisonImage) {
+	normalized := strings.TrimSpace(strings.ReplaceAll(block, "\r\n", "\n"))
+	root := bbcode.Parse(bbcode.Lex(normalizeImgTags(normalized)))
+	if len(root.Children) != 1 {
+		return nil, nil
+	}
+	return parseNativeComparison(root.Children[0], comparison.NormalizeInlineURLSeparators)
 }
 
 // Native comparison tags provide source order explicitly. Keep incomplete or
 // invalid blocks in the ordinary renderer instead of shifting their columns.
 func compileComparison(node *bbcode.BBCodeNode) (*bbcode.HTMLTag, bool) {
-	sources := comparisonLabels(descriptionTagLabel(node.GetOpeningTag()), ",")
-	if len(sources) >= 2 && node.ClosingTag != nil {
-		if images := nativeComparisonImages(node.Children, len(sources)); len(images) > 0 {
-			return renderComparison(sources, images), false
-		}
+	sources, images := parseNativeComparison(node, comparison.NormalizeURLSeparators)
+	if len(images) > 0 {
+		return renderComparison(sources, images), false
 	}
 	return bbcode.DefaultTagCompiler(node)
 }
 
-func nativeComparisonImages(nodes []*bbcode.BBCodeNode, columns int) []comparisonPreviewImage {
+func parseNativeComparison(node *bbcode.BBCodeNode, normalizeURLs func(string) string) ([]string, []ComparisonImage) {
+	opening := node.GetOpeningTag()
+	if opening == nil || opening.Name != "comparison" || node.ClosingTag == nil {
+		return nil, nil
+	}
+	sources := comparisonLabels(descriptionTagLabel(opening), ",")
+	if len(sources) < 2 {
+		return nil, nil
+	}
+	return sources, nativeComparisonImages(node.Children, len(sources), normalizeURLs)
+}
+
+func nativeComparisonImages(nodes []*bbcode.BBCodeNode, columns int, normalizeURLs func(string) string) []ComparisonImage {
 	// Some native descriptions put a single alignment wrapper around their images.
 	content := slices.DeleteFunc(slices.Clone(nodes), isBlankComparisonText)
 	if len(content) == 1 && isCenteredComparisonWrapper(content[0]) {
@@ -42,17 +64,17 @@ func nativeComparisonImages(nodes []*bbcode.BBCodeNode, columns int) []compariso
 		// A flat native URL list is valid on one line. Multiline or tagged
 		// content must use complete rows or one image per line consistently.
 		if raw == "" || strings.Contains(strings.TrimSpace(raw), "\n") {
-			if rows := comparisonRows(content, columns, true); len(rows) > 0 {
+			if rows := comparisonRows(content, columns, normalizeURLs); len(rows) > 0 {
 				return rows
 			}
-			if images := comparisonRows(content, 1, true); len(images)%columns == 0 {
+			if images := comparisonRows(content, 1, normalizeURLs); len(images)%columns == 0 {
 				return images
 			}
 			return nil
 		}
 	}
 
-	var images []comparisonPreviewImage
+	var images []ComparisonImage
 	for _, child := range content {
 		switch {
 		case child.ID == bbcode.TEXT:
@@ -60,12 +82,12 @@ func nativeComparisonImages(nodes []*bbcode.BBCodeNode, columns int) []compariso
 			if !ok {
 				return nil
 			}
-			images, ok = appendNativeComparisonURLs(images, comparison.NormalizeURLSeparators(value))
+			images, ok = appendNativeComparisonURLs(images, normalizeURLs(value))
 			if !ok {
 				return nil
 			}
 		case isCenteredComparisonWrapper(child):
-			row := comparisonRows(child.Children, columns, true)
+			row := comparisonRows(child.Children, columns, normalizeURLs)
 			if len(images)%columns != 0 || len(row) != columns {
 				return nil
 			}
@@ -84,12 +106,12 @@ func nativeComparisonImages(nodes []*bbcode.BBCodeNode, columns int) []compariso
 	return images
 }
 
-func appendNativeComparisonURLs(images []comparisonPreviewImage, text string) ([]comparisonPreviewImage, bool) {
+func appendNativeComparisonURLs(images []ComparisonImage, text string) ([]ComparisonImage, bool) {
 	for value := range strings.FieldsSeq(text) {
 		if !absoluteComparisonURL(value) {
 			return nil, false
 		}
-		images = append(images, comparisonPreviewImage{src: value, full: value})
+		images = append(images, ComparisonImage{Src: value, Full: value})
 	}
 	return images, true
 }
@@ -119,7 +141,7 @@ func compileCenteredComparison(node *bbcode.BBCodeNode) *bbcode.HTMLTag {
 	if len(sources) < 2 || conflictsWithParentComparison(node, sources) {
 		return nil
 	}
-	if images := comparisonRows(node.Children[1:], len(sources), false); len(images) > 0 {
+	if images := comparisonRows(node.Children[1:], len(sources), nil); len(images) > 0 {
 		return renderComparison(sources, images)
 	}
 	return nil
@@ -172,14 +194,14 @@ func compileCollapsedComparison(node *bbcode.BBCodeNode) *bbcode.HTMLTag {
 		}
 		children = children[1:]
 	}
-	if images := comparisonRows(children, len(sources), false); len(images) > 0 {
+	if images := comparisonRows(children, len(sources), nil); len(images) > 0 {
 		return renderComparison(sources, images)
 	}
 	return nil
 }
 
-func comparisonRows(nodes []*bbcode.BBCodeNode, columns int, nativeURLs bool) []comparisonPreviewImage {
-	var images []comparisonPreviewImage
+func comparisonRows(nodes []*bbcode.BBCodeNode, columns int, normalizeURLs func(string) string) []ComparisonImage {
+	var images []ComparisonImage
 	rowStart := 0
 	for _, node := range nodes {
 		if node.ID == bbcode.TEXT {
@@ -187,15 +209,13 @@ func comparisonRows(nodes []*bbcode.BBCodeNode, columns int, nativeURLs bool) []
 			if !ok {
 				return nil
 			}
-			if nativeURLs {
-				// Strip commas used as separators before splitting lines, but
-				// keep the delimiter's whitespace and its row boundaries.
-				value = comparison.NormalizeURLSeparators(value)
+			if normalizeURLs != nil {
+				value = normalizeURLs(value)
 			}
 			for {
 				line, rest, newline := strings.Cut(value, "\n")
 				if strings.TrimSpace(line) != "" {
-					if !nativeURLs {
+					if normalizeURLs == nil {
 						return nil
 					}
 					images, ok = appendNativeComparisonURLs(images, line)
@@ -226,16 +246,16 @@ func comparisonRows(nodes []*bbcode.BBCodeNode, columns int, nativeURLs bool) []
 	return images
 }
 
-func comparisonImage(node *bbcode.BBCodeNode) (comparisonPreviewImage, bool) {
+func comparisonImage(node *bbcode.BBCodeNode) (ComparisonImage, bool) {
 	opening := node.GetOpeningTag()
 	if opening == nil || node.ClosingTag == nil {
-		return comparisonPreviewImage{}, false
+		return ComparisonImage{}, false
 	}
 	var full string
 	if opening.Name == "url" {
 		full = opening.Value
 		if !absoluteComparisonURL(full) {
-			return comparisonPreviewImage{}, false
+			return ComparisonImage{}, false
 		}
 		var image *bbcode.BBCodeNode
 		for _, child := range node.Children {
@@ -243,28 +263,28 @@ func comparisonImage(node *bbcode.BBCodeNode) (comparisonPreviewImage, bool) {
 				continue
 			}
 			if image != nil {
-				return comparisonPreviewImage{}, false
+				return ComparisonImage{}, false
 			}
 			image = child
 		}
 		if image == nil {
-			return comparisonPreviewImage{}, false
+			return ComparisonImage{}, false
 		}
 		node = image
 		opening = node.GetOpeningTag()
 	}
 	if opening == nil || node.ClosingTag == nil || opening.Name != "img" {
-		return comparisonPreviewImage{}, false
+		return ComparisonImage{}, false
 	}
 	tag, _ := compileImg(node)
 	src := tag.Attrs["src"]
 	if !absoluteComparisonURL(src) {
-		return comparisonPreviewImage{}, false
+		return ComparisonImage{}, false
 	}
 	if full == "" {
 		full = src
 	}
-	return comparisonPreviewImage{src: src, full: full}, true
+	return ComparisonImage{Src: src, Full: full}, true
 }
 
 func absoluteComparisonURL(value string) bool {
@@ -311,7 +331,7 @@ func comparisonElement(tag, class string) *bbcode.HTMLTag {
 	return out
 }
 
-func renderComparison(sources []string, images []comparisonPreviewImage) *bbcode.HTMLTag {
+func renderComparison(sources []string, images []ComparisonImage) *bbcode.HTMLTag {
 	out := comparisonElement("div", "comparison")
 
 	text := comparisonElement("div", "comparison__text")
@@ -354,14 +374,14 @@ func renderComparison(sources []string, images []comparisonPreviewImage) *bbcode
 			}
 
 			img := comparisonElement("img", "comparison__image")
-			img.Attrs["src"] = images[i].src
+			img.Attrs["src"] = images[i].Src
 			img.Attrs["alt"] = sources[colIndex]
-			if images[i].full != images[i].src {
+			if images[i].Full != images[i].Src {
 				img.Attrs["class"] += " comparison__image--linked"
 			}
 			link := bbcode.NewHTMLTag("")
 			link.Name = "a"
-			link.Attrs["href"] = images[i].full
+			link.Attrs["href"] = images[i].Full
 			link.AppendChild(img)
 			figure.AppendChild(link)
 

@@ -53,8 +53,67 @@ func TestDescriptionUsesFixedImageWidth(t *testing.T) {
 }
 
 func TestDescriptionImageWidthPreservesMalformedComparison(t *testing.T) {
-	const source = "[comparison=Source, Encode]https://img.example/a.png[/comparison]"
-	if got := normalizeDescriptionImages(source); got != source {
-		t.Fatalf("malformed comparison changed: %q", got)
+	for _, body := range []string{
+		"https://img.example/a.png",
+		"[center]https://img.example/a.png https://img.example/b.png[/align]",
+		"[center]https://img.example/a.png https://img.example/b.png\nhttps://img.example/c.png\nhttps://img.example/d.png[/center]",
+	} {
+		source := "[comparison=Source, Encode]" + body + "[/comparison]"
+		if got := normalizeDescriptionImages(source); got != source {
+			t.Errorf("malformed comparison changed: %q", got)
+		}
+	}
+}
+
+func TestDescriptionImageWidthConvertsCenteredComparison(t *testing.T) {
+	const first = "https://img.example/a.png?token=a,b,"
+	const second = "https://img.example/b.png"
+	const want = "[spoiler=Comparisons][center]Source | Encode\n" +
+		"[url=" + first + "][img=350]" + first + "[/img][/url] " +
+		"[url=" + second + "][img=350]" + second + "[/img][/url]\n[/center][/spoiler]"
+	for _, body := range []string{
+		"[center]" + first + ", " + second + "[/center]",
+		"[ALIGN=center]\n" + first + "\r\n" + second + "\n[/ALIGN]",
+	} {
+		if got := normalizeDescriptionImages("[comparison=Source, Encode]" + body + "[/comparison]"); got != want {
+			t.Errorf("centered comparison from %q = %q, want %q", body, got, want)
+		}
+	}
+
+	const third = "https://img.example/c.png"
+	const fourth = "https://img.example/d.png"
+	perRow := "[comparison=Source, Encode]\n" +
+		"[center]" + first + ", " + second + "[/center]\n" +
+		"[align=center]" + third + " " + fourth + "[/align]\n" +
+		"[/comparison]"
+	wantPerRow := "[spoiler=Comparisons][center]Source | Encode\n" +
+		"[url=" + first + "][img=350]" + first + "[/img][/url] " +
+		"[url=" + second + "][img=350]" + second + "[/img][/url]\n" +
+		"[url=" + third + "][img=350]" + third + "[/img][/url] " +
+		"[url=" + fourth + "][img=350]" + fourth + "[/img][/url]\n[/center][/spoiler]"
+	if got := normalizeDescriptionImages(perRow); got != wantPerRow {
+		t.Errorf("per-row centered comparison = %q, want %q", got, wantPerRow)
+	}
+
+	const full = "https://img.example/full.png?token=one"
+	const thumb = "https://img.example/thumb.png"
+	mixed := "[comparison=Source, Encode][center]" + first + "\n[url=" + full + "][img=800]" + thumb + "[/img][/url][/center][/comparison]"
+	wantMixed := "[spoiler=Comparisons][center]Source | Encode\n" +
+		"[url=" + first + "][img=350]" + first + "[/img][/url] " +
+		"[url=" + full + "][img=350]" + thumb + "[/img][/url]\n[/center][/spoiler]"
+	if got := normalizeDescriptionImages(mixed); got != wantMixed {
+		t.Errorf("mixed centered comparison = %q, want %q", got, wantMixed)
+	}
+}
+
+func TestDescriptionLayoutExcludesFixedWidthControls(t *testing.T) {
+	d := unit3d.NewWithProfile(Profile())
+	for _, item := range d.DescriptionLayout(config.TrackerConfig{}) {
+		for _, field := range item.Fields {
+			switch field {
+			case "ThumbnailSize", "LogoSize", "BlurayImageSize":
+				t.Errorf("DP description layout exposed fixed-width control %q in section %q", field, item.ID)
+			}
+		}
 	}
 }

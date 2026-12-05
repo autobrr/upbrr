@@ -1097,7 +1097,7 @@ func matchingUnit3DPreparationDescriptionGroup(
 }
 
 func preparationDescriptionBaseGroup(groupKey string) string {
-	baseGroup, _, _ := parsePreparationDescriptionGroupKey(groupKey)
+	baseGroup, _, _ := ParseDescriptionGroupKey(groupKey)
 	if baseGroup == "" {
 		baseGroup = strings.ToLower(strings.TrimSpace(groupKey))
 	}
@@ -1266,7 +1266,7 @@ func stabilizePreparationDescriptionGroupKeys(descriptions []api.PreparationDesc
 
 	countByBase := make(map[string]int, len(descriptions))
 	for _, entry := range descriptions {
-		baseGroup, _, _ := parsePreparationDescriptionGroupKey(entry.GroupKey)
+		baseGroup, _, _ := ParseDescriptionGroupKey(entry.GroupKey)
 		if baseGroup == "" {
 			baseGroup = strings.ToLower(strings.TrimSpace(entry.GroupKey))
 		}
@@ -1277,7 +1277,7 @@ func stabilizePreparationDescriptionGroupKeys(descriptions []api.PreparationDesc
 	}
 
 	for idx := range descriptions {
-		baseGroup, _, _ := parsePreparationDescriptionGroupKey(descriptions[idx].GroupKey)
+		baseGroup, _, _ := ParseDescriptionGroupKey(descriptions[idx].GroupKey)
 		if baseGroup == "" {
 			baseGroup = strings.ToLower(strings.TrimSpace(descriptions[idx].GroupKey))
 		}
