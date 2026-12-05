@@ -86,6 +86,10 @@ func (s *cliWorkflowSession) completeComposite(
 		debug,
 	)
 	for range 64 {
+		if s.current.Workflow.Status == api.WorkflowStatusCanceled {
+			fmt.Fprintln(s.streams.out, "Workflow canceled.")
+			return 0, nil
+		}
 		if s.current.Workflow.AllSelectedTrackersAlreadyUploaded() {
 			fmt.Fprintln(s.streams.out, "Already uploaded to all selected trackers.")
 			return 0, nil
@@ -276,6 +280,7 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		return feedback, false, fmt.Errorf("upbrr: release media blocked (interaction=%s): %s", s.intent.interaction, action.Prompt)
 	}
 	if s.intent.interaction == api.InteractionModeUnattended &&
+		action.Kind != api.RequiredActionSelectTorrentSource &&
 		action.Kind != api.RequiredActionAuthorizeRules && action.Kind != api.RequiredActionResolveTrackerPreparation &&
 		action.Kind != api.RequiredActionApproveTrackers {
 		if action.Kind == api.RequiredActionReviewComparisons {
@@ -285,9 +290,20 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		}
 		return feedback, false, fmt.Errorf("upbrr: strict unattended upload requires global action %s: %s", action.Kind, action.Prompt)
 	}
-	s.bindAction(ctx, action, action.Prompt)
+	if action.Kind != api.RequiredActionSelectTorrentSource {
+		s.bindAction(ctx, action, action.Prompt)
+	}
 
 	switch action.Kind {
+	case api.RequiredActionSelectTorrentSource:
+		selected, err := s.selectTorrentSource(ctx, reader, action)
+		if err != nil {
+			return feedback, false, err
+		}
+		feedback.Response = api.ReleaseWorkflowUploadFeedbackResponse{
+			Kind:                   api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection,
+			TorrentSourceSelection: &api.ReleaseWorkflowUploadTorrentSourceSelection{Selection: selected},
+		}
 	case api.RequiredActionConfirmCorrections:
 		return feedback, false, errors.New("upbrr: saved input corrections require --confirm-input or --reset-input before upload")
 	case legacyTrackerAuthActionKind, legacyTrackerTwoFactorActionKind:
@@ -486,7 +502,8 @@ func compositeCLIConfirmationFeedback(
 		feedback.Response.RescanConfirmation = confirmation
 	case api.ReleaseWorkflowUploadFeedbackReprepare:
 		feedback.Response.Reprepare = &api.ReleaseWorkflowUploadReprepare{Confirmed: true}
-	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection,
+	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection,
+		api.ReleaseWorkflowUploadFeedbackPlaylistSelection,
 		api.ReleaseWorkflowUploadFeedbackMetadataSelection,
 		legacyTrackerAuthFeedbackKind,
 		legacyTrackerTwoFactorFeedbackKind,
@@ -657,14 +674,11 @@ func selectCLICompositeOption(
 	action api.RequiredAction,
 	label string,
 ) (string, error) {
-	if len(action.Options) == 0 {
-		return "", fmt.Errorf("upbrr: action %s has no options", action.Kind)
-	}
 	options := make([]cliPromptOption, len(action.Options))
 	for index, option := range action.Options {
-		options[index] = cliPromptOption{Label: option.Label, Value: strconv.Itoa(index + 1)}
+		options[index] = cliPromptOption{Label: strings.Join(strings.Fields(safeTerminalText(option.Label)), " "), Value: strconv.Itoa(index + 1)}
 	}
-	answer, err := askCLIField(reader, output, cliPrompt{
+	return selectCLIRequiredActionOption(reader, output, action, cliPrompt{
 		Kind:     cliPromptSelect,
 		Question: label + " number: ",
 		Evidence: action.Prompt,
@@ -673,18 +687,40 @@ func selectCLICompositeOption(
 		Options:  options,
 		Required: true,
 	})
+}
+
+func selectCLIRequiredActionOption(reader *bufio.Reader, output io.Writer, action api.RequiredAction, prompt cliPrompt) (string, error) {
+	if len(action.Options) == 0 {
+		return "", fmt.Errorf("upbrr: action %s has no options", action.Kind)
+	}
+	answer, err := askCLIField(reader, output, prompt)
 	if err != nil {
 		return "", err
 	}
+	answer = strings.TrimSpace(answer)
 	for index, option := range action.Options {
 		if answer == strconv.Itoa(index+1) {
 			return option.Value, nil
 		}
 	}
+	// Keep accepting direct option values. Prefer an exact value when client
+	// names differ only in case, and reject ambiguous case-folded answers.
 	for _, option := range action.Options {
-		if strings.EqualFold(strings.TrimSpace(answer), option.Value) {
+		if answer == option.Value {
 			return option.Value, nil
 		}
+	}
+	match := -1
+	for index, option := range action.Options {
+		if strings.EqualFold(answer, option.Value) {
+			if match >= 0 {
+				return "", fmt.Errorf("upbrr: ambiguous option for %s; enter its number", action.Kind)
+			}
+			match = index
+		}
+	}
+	if match >= 0 {
+		return action.Options[match].Value, nil
 	}
 	return "", fmt.Errorf("upbrr: no valid option selected for %s", action.Kind)
 }

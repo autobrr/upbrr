@@ -1574,3 +1574,53 @@ func TestCLISharedModifiedReleaseConfirmationSubmitsOneDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestPrintCLIClientTorrentsWarnsWhenIncompleteWithoutMatches(t *testing.T) {
+	var output bytes.Buffer
+	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{SearchIncomplete: true})
+	if !strings.Contains(output.String(), "Some clients or torrents could not be checked.") {
+		t.Fatalf("incomplete search lost its warning: %q", output.String())
+	}
+}
+
+func TestPrintCLIClientTorrentsShowsPieceSizeLinksAndReuseIssues(t *testing.T) {
+	var output bytes.Buffer
+	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{Groups: []api.ClientTorrentGroup{
+		{
+			Status:   api.TorrentSourceSizeMatched,
+			Reusable: true,
+			Torrents: []api.ClientTorrentLocation{{
+				Client:      "qui",
+				Name:        "Example.Release.2026.mkv",
+				InfoHash:    "aaaa",
+				PieceLength: 1 << 24,
+				DataLink:    api.TorrentDataHardlink,
+				Reusable:    true,
+				Selected:    true,
+			}},
+		},
+		{
+			Status: api.TorrentSourceSizeMatched,
+			Torrents: []api.ClientTorrentLocation{{
+				Client:      "qui",
+				Name:        "Example.Release.2026.DD5.1-GRP.mkv",
+				InfoHash:    "bbbb",
+				PieceLength: 1 << 19,
+				DataLink:    api.TorrentDataSymlink,
+				ReuseIssue:  `file name differs (selected → torrent): "Release  2026" → "Release 2026", the torrent omits a space`,
+			}},
+		},
+	}})
+	want := strings.Join([]string{
+		"Client torrents",
+		"  Matching the selected files (reusable):",
+		"    * Example.Release.2026.mkv on qui (aaaa; piece 16 MiB; hardlink of the selected source)",
+		"  Matching the selected files (not reusable):",
+		"    - Example.Release.2026.DD5.1-GRP.mkv on qui (bbbb; piece 0.5 MiB; symlink to the selected source; " +
+			`not reusable: file name differs (selected → torrent): "Release  2026" → "Release 2026", the torrent omits a space)`,
+		"",
+	}, "\n")
+	if output.String() != want {
+		t.Fatalf("output =\n%s\nwant:\n%s", output.String(), want)
+	}
+}

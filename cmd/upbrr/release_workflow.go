@@ -516,6 +516,9 @@ func newCLIWorkflowSession(
 	if err := session.resolvePlaylistAction(ctx, input, session.intent.interaction, reader, cfg); err != nil {
 		return nil, err
 	}
+	if err := session.resolveTorrentSourceAction(ctx, input, reader); err != nil {
+		return nil, err
+	}
 	if session.current.Release == nil {
 		if pendingCLIWorkflowAction(session.current.Workflow.RequiredActions, api.RequiredActionConfirmCorrections) != nil {
 			ready = true
@@ -572,6 +575,41 @@ func (s *cliWorkflowSession) resolvePlaylistAction(
 			Preparation:      &input,
 		},
 	})
+}
+
+// resolveTorrentSourceAction asks which client torrent preparation pins. The
+// choice resumes the same preparation; it does not alter the stored request.
+func (s *cliWorkflowSession) resolveTorrentSourceAction(ctx context.Context, input api.PrepareInput, reader *bufio.Reader) error {
+	var answered api.RequiredActionID
+	for {
+		action := pendingCLIWorkflowAction(s.current.Workflow.RequiredActions, api.RequiredActionSelectTorrentSource)
+		if action == nil {
+			return nil
+		}
+		if action.ID == answered {
+			return errors.New("upbrr: preparation did not accept the torrent source choice")
+		}
+		selected, err := s.selectTorrentSource(ctx, reader, *action)
+		if err != nil {
+			return err
+		}
+		answered = action.ID
+		if err := s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
+			IdempotencyKey: s.nextIdempotencyKey("prepare-torrent-source"),
+			Goal:           api.WorkflowGoalPrepared,
+			Intent:         api.WorkflowIntent{Preparation: &input},
+			Answers: []api.RequiredActionAnswer{{
+				ActionID:         action.ID,
+				WorkflowRevision: action.WorkflowRevision,
+				SelectedValues:   []string{selected},
+			}},
+		}); err != nil {
+			return err
+		}
+		if selected == api.TorrentSourceConflictCancel {
+			return errors.New("upbrr: canceled at torrent source selection")
+		}
+	}
 }
 
 func pendingCLIWorkflowAction(actions []api.RequiredAction, kind api.RequiredActionKind) *api.RequiredAction {
@@ -1717,8 +1755,13 @@ func (s *cliWorkflowSession) collectContinuationActionAnswers(
 			// Desired intent or exact upload approval resolves these actions.
 		case api.RequiredActionApproveTrackers:
 			return nil, false, errors.New("upbrr: post-dupe tracker approval requires the composite upload flow")
-		case api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan, api.RequiredActionReprepare,
-			api.RequiredActionConfirmCorrections, api.RequiredActionReviewComparisons:
+		case api.RequiredActionSelectTorrentSource,
+			api.RequiredActionSelectPlaylist,
+			api.RequiredActionSelectMetadata,
+			api.RequiredActionConfirmRescan,
+			api.RequiredActionReprepare,
+			api.RequiredActionConfirmCorrections,
+			api.RequiredActionReviewComparisons:
 			return nil, false, fmt.Errorf("upbrr: release workflow requires action %s: %s", action.Kind, action.Prompt)
 		}
 	}

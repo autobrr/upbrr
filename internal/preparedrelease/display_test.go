@@ -10,8 +10,21 @@ import (
 	"reflect"
 	"testing"
 
+	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 	"github.com/autobrr/upbrr/pkg/api"
 )
+
+func TestClientTorrentDisplayPreservesIncompleteSearchWithoutMatches(t *testing.T) {
+	t.Parallel()
+	evidence := preparationstate.ClientEvidenceSnapshot{Disposition: preparationstate.ClientEvidenceDispositionSearched}
+	if display := clientTorrentDisplay(evidence); display != nil {
+		t.Fatalf("complete search produced a display without compared torrents: %#v", display)
+	}
+	evidence.Result.SourceSizeSearchIncomplete = true
+	if display := clientTorrentDisplay(evidence); display == nil || !display.SearchIncomplete || len(display.Groups) != 0 {
+		t.Fatalf("incomplete search lost its warning: %#v", display)
+	}
+}
 
 func TestProjectPreparedReleaseDisplayCanonicalFixture(t *testing.T) {
 	t.Parallel()

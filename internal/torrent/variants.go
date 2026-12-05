@@ -45,6 +45,15 @@ func (s *Service) Create(ctx context.Context, meta api.TorrentSubject) (_ api.To
 	logger := logging.FromContext(ctx, s.logger)
 	rehash := torrentOverrideEnabled(meta.TorrentOverrides.Rehash)
 	nohash := torrentOverrideEnabled(meta.TorrentOverrides.NoHash) && !rehash
+	if selected := meta.ConfirmedClientTorrent; selected != nil {
+		if rehash || selected.Path == "" || selected.InfoHash == "" || selected.ContentSHA256 == "" {
+			return api.TorrentResult{}, fmt.Errorf("torrent: selected client source cannot be reused: %w", internalerrors.ErrNotFound)
+		}
+		meta.ClientTorrentPath = ""
+		meta.ClientTorrentInfoHash = ""
+		meta.ClientTorrentCandidates = []api.ClientTorrentCandidate{*selected}
+		nohash = true
+	}
 	extractionCandidates, err := reusableTorrentCandidates(s.tmpRoot, meta)
 	if err != nil {
 		return api.TorrentResult{}, err
@@ -331,6 +340,9 @@ func (s *Service) Create(ctx context.Context, meta api.TorrentSubject) (_ api.To
 			return api.TorrentResult{}, fmt.Errorf("torrent: canceled after reusable variant probe: %w", err)
 		}
 		return api.TorrentResult{}, fmt.Errorf("torrent: reusable variants unavailable: %w", internalerrors.ErrNotFound)
+	}
+	if meta.ConfirmedClientTorrent != nil && len(selected) == 0 && len(meta.Trackers) > 0 {
+		return api.TorrentResult{}, fmt.Errorf("torrent: pinned client torrent satisfies no selected tracker without rehashing: %w", internalerrors.ErrNotFound)
 	}
 	var general string
 	if len(selected) == 0 {

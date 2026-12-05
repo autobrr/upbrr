@@ -311,8 +311,34 @@ export type ClientOverrides = Readonly<{
 
 export type ClientSearchPolicy = Readonly<{
   Client?: string | null;
+  IgnoreSource?: boolean;
   InfoHash?: string;
   Skip: boolean;
+  SourceClient?: string;
+}>;
+
+export type ClientTorrentGroup = Readonly<{
+  differences?: readonly TorrentSourceSizeDifference[];
+  reusable?: boolean;
+  status: TorrentSourceSizeStatus;
+  torrents: readonly ClientTorrentLocation[];
+}>;
+
+export type ClientTorrentLocation = Readonly<{
+  client: string;
+  dataLink?: TorrentDataLink;
+  infoHash: string;
+  name: string;
+  pieceLength?: number;
+  reusable?: boolean;
+  reuseIssue?: string;
+  savePath?: string;
+  selected?: boolean;
+}>;
+
+export type ClientTorrentSources = Readonly<{
+  groups: readonly ClientTorrentGroup[];
+  searchIncomplete?: boolean;
 }>;
 
 export type ComparisonAnalysisSummary = Readonly<{
@@ -1901,6 +1927,7 @@ export type PreparedReleaseDisplay = Readonly<{
   ReleaseName: string;
   TVDBNamingAvailable?: boolean;
   TrackerData: readonly TrackerPreview[];
+  clientTorrents?: ClientTorrentSources | null;
   comparisonSourceCapabilities?: ComparisonSourceCapabilities | null;
   hdrTargets?: readonly HDRAnalysisTarget[];
 }>;
@@ -2334,7 +2361,7 @@ export type ReleaseWorkflowUploadFeedback = Readonly<{
   response: ReleaseWorkflowUploadFeedbackResponse;
 }>;
 
-export type ReleaseWorkflowUploadFeedbackKind = "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "comparisonApproval" | "uploadApproval" | "reprepare" | "reconciliation";
+export type ReleaseWorkflowUploadFeedbackKind = "torrentSourceSelection" | "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "comparisonApproval" | "uploadApproval" | "reprepare" | "reconciliation";
 
 export type ReleaseWorkflowUploadFeedbackResponse = Readonly<{
   comparisonApproval?: ReleaseWorkflowUploadComparisonApproval | null;
@@ -2347,6 +2374,7 @@ export type ReleaseWorkflowUploadFeedbackResponse = Readonly<{
   reprepare?: ReleaseWorkflowUploadReprepare | null;
   rescanConfirmation?: ReleaseWorkflowUploadConfirmation | null;
   ruleAuthorization?: ReleaseWorkflowUploadConfirmation | null;
+  torrentSourceSelection?: ReleaseWorkflowUploadTorrentSourceSelection | null;
   trackerApproval?: ReleaseWorkflowUploadTrackerApproval | null;
   trackerAuthentication?: ReleaseWorkflowUploadTrackerAuthentication | null;
   trackerInput?: ReleaseWorkflowUploadTrackerInput | null;
@@ -2486,6 +2514,10 @@ export type ReleaseWorkflowUploadTorrent = Readonly<{
   rehash?: boolean | null;
 }>;
 
+export type ReleaseWorkflowUploadTorrentSourceSelection = Readonly<{
+  selection: string;
+}>;
+
 export type ReleaseWorkflowUploadTrackerApproval = Readonly<{
   confirmed: boolean;
   trackerIds: readonly TrackerID[];
@@ -2577,6 +2609,7 @@ export type RequiredAction = Readonly<{
   prompt: string;
   releaseRule?: string;
   status: RequiredActionStatus;
+  torrentSources?: ClientTorrentSources | null;
   trackerId?: TrackerID;
   workflowRevision: WorkflowRevision;
 }>;
@@ -2967,12 +3000,22 @@ export type TVmazeMetadata = Readonly<{
   Weight: number;
 }>;
 
+export type TorrentDataLink = string;
+
 export type TorrentOverrides = Readonly<{
   InfoHash?: string | null;
   MaxPieceSizeMiB?: number | null;
   NoHash?: boolean | null;
   Rehash?: boolean | null;
 }>;
+
+export type TorrentSourceSizeDifference = Readonly<{
+  localBytes: number;
+  path: string;
+  torrentBytes: number;
+}>;
+
+export type TorrentSourceSizeStatus = "matched" | "mismatched" | "unavailable";
 
 export type TrackAudioOrigin = string;
 

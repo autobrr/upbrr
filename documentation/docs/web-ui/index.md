@@ -279,4 +279,6 @@ Use **Dry Run** on the Upload page and disable client injection for the first te
 
 When a dry run requests a preparation decision, answer it to continue that same dry run automatically. Client injection remains pending until preparation is ready; no second **Run dry run** click is needed. The original skip-client-injection choice remains in effect.
 
+When client torrents disagree on the selected files' sizes, preparation asks which matching torrent to use, or whether to use no client torrent, and continues with that choice. The Input page lists the client torrents, including renamed copies of the same total size, grouped by matching file sizes and reusability under **Client torrents**, with save locations and piece sizes. Torrents whose data on disk is the selected file itself are marked as the same path, a hardlink or a symlink. Torrents that match in size but cannot be reused say why, such as a file name that differs from the selected file's. The **Client torrents** heading is outlined in red when any listed torrent cannot be used for this source. Dry runs and uploads re-check the chosen torrent and ask you to prepare again if client torrents changed.
+
 See [Upload workflow](../workflow/index.md) for stage ownership and review boundaries.

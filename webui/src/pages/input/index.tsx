@@ -14,6 +14,7 @@ import {
 import { PillCheckbox } from "../../components/ui/checkbox";
 import { TrackerIconImage } from "../../components/ui/tracker-icon";
 import RenderedDescription from "../../components/RenderedDescription";
+import { ClientTorrentGroups } from "../../components/ClientTorrentGroups";
 import type { TrackerIconCache } from "../../hooks/useTrackerIcons";
 import { trackerIconFor } from "../../hooks/useTrackerIcons";
 import type { InputFacet } from "../../releaseSession/types";
@@ -910,6 +911,12 @@ export default function InputPage(props: Props) {
   );
   const providerDisplays = preview.Display.Providers;
   const hasPreview = preview.ReleaseName || externalIDInfo.length > 0;
+  // Any listed torrent outside a reusable matching group cannot supply this source.
+  const hasUnusableClientTorrents = Boolean(
+    view.preview?.Display.clientTorrents?.groups.some(
+      (group) => group.status !== "matched" || !group.reusable,
+    ),
+  );
   const showReleaseDetails = Boolean(
     view.retainedReview ||
     hasPreview ||
@@ -1551,6 +1558,26 @@ export default function InputPage(props: Props) {
                   No MediaInfo report is available for this source.
                 </p>
               )}
+            </div>
+          </details>
+        ) : null}
+
+        {view.preview?.Display.clientTorrents ? (
+          <details
+            className={editDropdownClass}
+            data-client-torrents
+            open={view.preview.Display.clientTorrents.groups.length === 0}
+          >
+            <summary
+              className={`${disclosureSummaryClass} border bg-card text-foreground ${hasUnusableClientTorrents ? "border-destructive" : "border-foreground/20"}`}
+            >
+              Client torrents
+              {hasUnusableClientTorrents ? (
+                <span className="sr-only"> (includes torrents that cannot be used)</span>
+              ) : null}
+            </summary>
+            <div className="mt-3 min-w-0">
+              <ClientTorrentGroups sources={view.preview.Display.clientTorrents} />
             </div>
           </details>
         ) : null}

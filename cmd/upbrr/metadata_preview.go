@@ -37,6 +37,10 @@ func printMetadataPreview(output io.Writer, preview api.MetadataPreview, release
 			fmt.Fprintln(output, "Metadata identity unresolved: select a provider match or supply an exact provider ID before continuing.")
 		}
 	}
+	if preview.Display.ClientTorrents != nil {
+		fmt.Fprintln(output)
+		printCLIClientTorrents(output, "Client torrents (* = pinned for upload)", preview.Display.ClientTorrents)
+	}
 	warnings := make([]string, 0)
 	for _, diagnostic := range preview.Diagnostics {
 		if diagnostic.Severity == api.DiagnosticSeverityWarning && strings.TrimSpace(diagnostic.Message) != "" {

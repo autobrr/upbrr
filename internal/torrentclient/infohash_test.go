@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -586,5 +587,238 @@ func TestInfoHashPolicyRetryFindsOrdinaryAlternatives(t *testing.T) {
 	subject.ClientOverrides.Client = new("default")
 	if _, err := clients.SearchPathedTorrents(t.Context(), subject); err == nil {
 		t.Fatal("ordinary discovery ignored the selected client's failure")
+	}
+}
+
+func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "Example.Release.2026.mkv")
+	matchingHash, matchingData := createTestTorrent(t, dir, filepath.Base(source), 22)
+	artifact, err := metainfo.Load(bytes.NewReader(matchingData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := artifact.UnmarshalInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	localBytes := info.Length
+	info.Length++
+	artifact.InfoBytes, err = bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badHash := artifact.HashInfoBytes().String()
+	badData, err := bencode.Marshal(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var unavailableListing atomic.Bool
+	newClient := func(hash, name, content, tracker string, data []byte) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v2/torrents/search", "/api/v2/torrents/info":
+				requestedHash := r.URL.Query().Get("hashes")
+				if r.URL.Path == "/api/v2/torrents/info" && requestedHash == "" && hash == matchingHash && unavailableListing.Load() {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				items := []qbittorrent.Torrent{{
+					Hash:        hash,
+					Name:        name,
+					ContentPath: content,
+					Tracker:     tracker,
+				}}
+				if hash == badHash && len(data) != 0 && r.URL.Path == "/api/v2/torrents/search" ||
+					requestedHash != "" && requestedHash != hash {
+					items = nil
+				}
+				_ = json.NewEncoder(w).Encode(items)
+			case "/api/v2/torrents/properties":
+				_ = json.NewEncoder(w).Encode(qbittorrent.TorrentProperties{})
+			case "/api/v2/torrents/export":
+				_, _ = w.Write(data)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	cfg := config.Config{
+		MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(dir, "db.sqlite")},
+		ClientSetup:  config.ClientSetupConfig{DefaultClient: "matching", SearchClients: config.CSVList{"matching", "different"}},
+		TorrentClients: map[string]config.TorrentClientConfig{
+			"matching":  {Type: "qui", QuiProxyURL: newClient(matchingHash, filepath.Base(source), source, "", matchingData)},
+			"different": {Type: "qui", QuiProxyURL: newClient(badHash, filepath.Base(source), source, "https://blutopia.cc/announce/redacted", badData)},
+		},
+	}
+	subject := api.ClientSubject{
+		SourcePath:         source,
+		FileList:           []string{source},
+		CompareSourceSizes: true,
+	}
+	clients := NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t))
+	result, err := clients.SearchPathedTorrents(t.Context(), subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.TorrentCandidates) != 1 || result.TorrentCandidates[0].InfoHash != matchingHash ||
+		result.TorrentCandidates[0].Client != "matching" || result.SourceSizeSearchIncomplete {
+		t.Fatalf("reusable candidates = %+v, search incomplete = %t", result.TorrentCandidates, result.SourceSizeSearchIncomplete)
+	}
+	byClient := make(map[string]api.TorrentSourceSizeEvidence)
+	for _, evidence := range result.TorrentSourceSizes {
+		byClient[evidence.Client] = evidence
+	}
+	matching, different := byClient["matching"], byClient["different"]
+	if len(byClient) != 2 || matching.InfoHash != matchingHash || matching.Status != api.TorrentSourceSizeMatched ||
+		different.InfoHash != badHash || different.Status != api.TorrentSourceSizeMismatched || len(different.Differences) != 1 {
+		t.Fatalf("expected both client outcomes, got %+v", result.TorrentSourceSizes)
+	}
+	want := api.TorrentSourceSizeDifference{
+		Path:         filepath.Base(source),
+		LocalBytes:   localBytes,
+		TorrentBytes: localBytes + 1,
+	}
+	if different.Differences[0] != want {
+		t.Fatalf("difference = %+v, want %+v", different.Differences[0], want)
+	}
+	if !slices.Contains(result.MatchedTrackers, "BLU") {
+		t.Fatalf("size mismatch lost existing-client duplicate evidence: %v", result.MatchedTrackers)
+	}
+
+	// An older proxy can return name hits even if it has no full listing route.
+	unavailableListing.Store(true)
+	incomplete, err := clients.SearchPathedTorrents(t.Context(), subject)
+	if err != nil || !incomplete.SourceSizeSearchIncomplete || !slices.ContainsFunc(incomplete.TorrentCandidates, func(candidate api.ClientTorrentCandidate) bool {
+		return candidate.InfoHash == matchingHash && candidate.Client == "matching"
+	}) {
+		t.Fatalf("missing listing lost its warning or successful name hit: candidates=%+v incomplete=%t err=%v",
+			incomplete.TorrentCandidates, incomplete.SourceSizeSearchIncomplete, err)
+	}
+	unavailableListing.Store(false)
+
+	// A folder-hint hit is not proof of tracker presence without an export,
+	// but the missing export still makes the size search incomplete.
+	cfg.ClientSetup.SearchClients = config.CSVList{"matching", "different", "folder"}
+	cfg.TorrentClients["folder"] = config.TorrentClientConfig{Type: "qui", QuiProxyURL: newClient(badHash, topSubfolderSearchBase(source), dir, "https://passthepopcorn.me/announce/redacted", nil)}
+	clients = NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t))
+	incomplete, err = clients.SearchPathedTorrents(t.Context(), subject)
+	if err != nil || !incomplete.SourceSizeSearchIncomplete || slices.Contains(incomplete.MatchedTrackers, "PTP") {
+		t.Fatalf("folder export failure: incomplete=%t remaining matches=%v err=%v", incomplete.SourceSizeSearchIncomplete, incomplete.MatchedTrackers, err)
+	}
+
+	// The exact hash still supplies the selected source when the comparison's
+	// broad listing fails. Other clients only contribute duplicate evidence.
+	unavailableListing.Store(true)
+	subject.InfoHash, subject.SourceClient = matchingHash, "matching"
+	pinned, err := clients.SearchPathedTorrents(t.Context(), subject)
+	if err != nil || pinned.InfoHash != matchingHash || pinned.TorrentPath == "" || !pinned.SourceSizeSearchIncomplete {
+		t.Fatalf("exact hash was lost with the listing: hash=%s artifact=%t incomplete=%t err=%v",
+			pinned.InfoHash, pinned.TorrentPath != "", pinned.SourceSizeSearchIncomplete, err)
+	}
+	if !slices.Contains(pinned.MatchedTrackers, "BLU") || slices.Contains(pinned.MetadataMatchedTrackers, "BLU") ||
+		slices.ContainsFunc(pinned.TorrentComments, func(match api.TorrentMatch) bool { return match.Hash == badHash }) {
+		t.Fatalf("duplicate evidence and metadata provenance were conflated: dupes=%v metadata=%v",
+			pinned.MatchedTrackers, pinned.MetadataMatchedTrackers)
+	}
+}
+
+func TestPinnedLookupReplacesNameSearchEvidence(t *testing.T) {
+	t.Parallel()
+	const pinned = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const sibling = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	exact := api.ClientSearchResult{
+		InfoHash:           pinned,
+		TorrentSourceSizes: []api.TorrentSourceSizeEvidence{{InfoHash: pinned, Status: api.TorrentSourceSizeMismatched}},
+	}
+	scanned := api.ClientSearchResult{
+		InfoHash:    pinned,
+		TorrentPath: "weak.torrent",
+		TorrentSourceSizes: []api.TorrentSourceSizeEvidence{
+			{InfoHash: strings.ToUpper(pinned), Status: api.TorrentSourceSizeMatched},
+			{InfoHash: sibling, Status: api.TorrentSourceSizeMatched},
+		},
+		TorrentCandidates: []api.ClientTorrentCandidate{{InfoHash: pinned, Path: "weak.torrent"}, {InfoHash: sibling, Path: "sibling.torrent"}},
+	}
+	merged, matches := mergePinnedClientResult(pinned, exact, []api.TorrentMatch{{Hash: pinned, Name: "exact"}}, scanned,
+		[]api.TorrentMatch{{Hash: pinned, Name: "weak"}, {Hash: sibling, Name: "sibling"}})
+	// Only the strict exact lookup describes the pinned hash; its sibling is kept.
+	if len(merged.TorrentSourceSizes) != 2 || merged.TorrentSourceSizes[0].Status != api.TorrentSourceSizeMismatched ||
+		merged.TorrentSourceSizes[1].InfoHash != sibling {
+		t.Fatalf("sizes = %+v", merged.TorrentSourceSizes)
+	}
+	if len(merged.TorrentCandidates) != 1 || merged.TorrentCandidates[0].InfoHash != sibling || merged.TorrentPath != "" {
+		t.Fatalf("weak export for the pinned hash survived: candidates=%+v path=%q", merged.TorrentCandidates, merged.TorrentPath)
+	}
+	if len(matches) != 2 || matches[0].Name != "exact" || matches[1].Name != "sibling" {
+		t.Fatalf("matches = %+v", matches)
+	}
+	// A sibling's exact torrent never outranks the pinned exact torrent.
+	scanned.InfoHash, scanned.TorrentPath = sibling, "sibling.torrent"
+	exact.TorrentPath = "pinned.torrent"
+	if merged, _ = mergePinnedClientResult(pinned, exact, nil, scanned, nil); merged.InfoHash != pinned || merged.TorrentPath != "pinned.torrent" {
+		t.Fatalf("sibling replaced the pinned exact torrent: hash=%s path=%q", merged.InfoHash, merged.TorrentPath)
+	}
+}
+
+func TestSourceSizeComparisonRechecksOnlyPinnedHashOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	name := "Example.Release.2026.mkv"
+	source := filepath.Join(dir, name)
+	pin, pinData := createTestTorrent(t, dir, name, 22)
+	sibling, siblingData := createTestTorrent(t, dir, name, 21)
+	exports := map[string][]byte{pin: pinData, sibling: siblingData}
+	var mu sync.Mutex
+	var rechecked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = w.Write([]byte("Ok."))
+		case "/api/v2/torrents/info":
+			var items []qbittorrent.Torrent
+			for _, hash := range []string{sibling, pin} {
+				if filter := r.URL.Query().Get("hashes"); filter == "" || hash == filter {
+					items = append(items, qbittorrent.Torrent{
+						Hash:        hash,
+						Name:        name,
+						ContentPath: source,
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(items)
+		case "/api/v2/torrents/properties":
+			_ = json.NewEncoder(w).Encode(qbittorrent.TorrentProperties{})
+		case "/api/v2/torrents/export":
+			_, _ = w.Write(exports[r.URL.Query().Get("hash")])
+		case "/api/v2/torrents/recheck":
+			mu.Lock()
+			rechecked = append(rechecked, r.FormValue("hashes"))
+			mu.Unlock()
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.Config{
+		MainSettings:   config.MainSettingsConfig{DBPath: filepath.Join(dir, "db.sqlite")},
+		ClientSetup:    config.ClientSetupConfig{DefaultClient: "client"},
+		TorrentClients: map[string]config.TorrentClientConfig{"client": {Type: "qbit", URL: server.URL}},
+	}
+	result, err := NewServiceWithRegistry(cfg, api.NopLogger{}, trackerPatternRegistry(t)).SearchPathedTorrents(t.Context(), api.ClientSubject{
+		InfoHash:           pin,
+		SourcePath:         source,
+		FileList:           []string{source},
+		CompareSourceSizes: true,
+		ClientOverrides:    api.ClientOverrides{ForceRecheck: new(true)},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || result.InfoHash != pin || len(result.TorrentSourceSizes) != 2 || !slices.Equal(rechecked, []string{pin}) {
+		t.Fatalf("pin or comparison lost, or unexpected rechecks: pinned=%t compared=%d rechecks=%v err=%v",
+			result.InfoHash == pin, len(result.TorrentSourceSizes), rechecked, err)
 	}
 }

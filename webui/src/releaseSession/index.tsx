@@ -153,6 +153,16 @@ type ActiveSlotAuthority = Readonly<{
 const errorText = (error: unknown) =>
   error instanceof Error && error.message ? error.message : String(error);
 
+const selectedTrackerInputAnswers = (
+  answers: PendingInputUpdate["trackerInputAnswers"],
+  trackers: readonly string[],
+) =>
+  Object.fromEntries(
+    Object.entries(answers).filter(
+      ([tracker, fields]) => trackers.includes(tracker) && Object.keys(fields).length > 0,
+    ),
+  );
+
 const operationFailureFromError = (error: unknown): OperationFailure | null => {
   if (!error || typeof error !== "object" || !("failure" in error)) return null;
   const failure = (error as { failure?: unknown }).failure;
@@ -2151,7 +2161,12 @@ export function ReleaseSessionProvider({
         publishWorkflowCurrent(current, "ready");
         return Boolean(controls.acceptPendingInput && !controller.signal.aborted);
       }
-      if (pendingCorrectionReview(current)) {
+      if (
+        pendingCorrectionReview(current) ||
+        current.workflow.requiredActions?.some(
+          (action) => action.kind === "select_torrent_source" && action.status === "pending",
+        )
+      ) {
         const accepted = applyActiveInputSnapshot(
           activeSnapshotWithCurrent(current),
           "ready",
@@ -2163,16 +2178,12 @@ export function ReleaseSessionProvider({
         );
         return Boolean(controls.acceptPendingInput && accepted && !controller.signal.aborted);
       }
-      const trackerInputAnswers = Object.fromEntries(
-        Object.entries(update.trackerInputAnswers).filter(([tracker]) =>
-          update.selectedTrackers.includes(tracker),
-        ),
-      );
-      const hasTrackerInputAnswers = Object.values(trackerInputAnswers).some(
-        (answers) => Object.keys(answers).length > 0,
+      const trackerInputAnswers = selectedTrackerInputAnswers(
+        update.trackerInputAnswers,
+        update.selectedTrackers,
       );
       let trackerInputsAccepted = false;
-      if (hasTrackerInputAnswers) {
+      if (Object.keys(trackerInputAnswers).length > 0) {
         if (!current.inputReadiness || !current.release) {
           throw new Error(
             "Fact corrections were saved, but tracker Input answers need refreshed readiness.",
@@ -3828,6 +3839,77 @@ export function ReleaseSessionProvider({
               ],
             },
           ),
+        );
+      },
+      selectTorrentSource: (action, selection) => {
+        if (!runtimeInfoReady || action.kind !== "select_torrent_source") {
+          return Promise.resolve(false);
+        }
+        return runBackendWorkflow(
+          async (current, commandID, signal, updateAuthority) => {
+            const retained = current.workflow.requiredActions?.find(
+              (candidate) =>
+                candidate.id === action.id &&
+                candidate.kind === action.kind &&
+                candidate.status === "pending" &&
+                candidate.workflowRevision === action.workflowRevision &&
+                candidate.options?.some((option) => option.value === selection),
+            );
+            if (!retained || current.workflow.revision !== retained.workflowRevision) {
+              return current;
+            }
+            const draft = stateRef.current;
+            const prepared = await continueBackendGoal(
+              current,
+              "input_ready",
+              {},
+              commandID,
+              signal,
+              {
+                answers: [
+                  {
+                    actionId: retained.id,
+                    workflowRevision: retained.workflowRevision,
+                    selectedValues: [selection],
+                  },
+                ],
+              },
+            );
+            if (
+              selection === "cancel" ||
+              !prepared.inputReadiness ||
+              !prepared.release ||
+              pendingCorrectionReview(prepared) ||
+              prepared.workflow.requiredActions?.some(
+                (candidate) => candidate.kind === action.kind && candidate.status === "pending",
+              )
+            ) {
+              return prepared;
+            }
+            const trackerInputAnswers = selectedTrackerInputAnswers(
+              draft.trackerInputAnswers,
+              prepared.inputReadiness.selectedTrackerIds ?? draft.selectedTrackers,
+            );
+            if (Object.keys(trackerInputAnswers).length === 0) return prepared;
+            updateAuthority(prepared);
+            return continueBackendGoal(
+              prepared,
+              "input_ready",
+              { trackerInputAnswers },
+              `${commandID}-tracker-input`,
+              signal,
+            );
+          },
+          {
+            onSuccess: (current) => {
+              applyActiveInputSnapshot(
+                activeSnapshotWithCurrent(current),
+                "ready",
+                stateRef.current.inputEditRevision,
+                true,
+              );
+            },
+          },
         );
       },
       retryFailedUploads: () => {

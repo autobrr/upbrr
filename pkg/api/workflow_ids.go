@@ -265,6 +265,9 @@ const (
 type RequiredActionKind string
 
 const (
+	// RequiredActionSelectTorrentSource asks preparation to pin one client torrent
+	// after discovered torrents disagree with the selected files' sizes.
+	RequiredActionSelectTorrentSource RequiredActionKind = "select_torrent_source"
 	// RequiredActionSelectPlaylist requests a disc playlist choice.
 	RequiredActionSelectPlaylist RequiredActionKind = "select_playlist"
 	// RequiredActionSelectMetadata requests a metadata candidate choice.
@@ -325,6 +328,8 @@ type RequiredActionOption struct {
 
 // RequiredAction is a transport-safe backend-defined manual action.
 type RequiredAction struct {
+	// TorrentSources groups the compared client torrents for select_torrent_source.
+	TorrentSources *ClientTorrentSources `json:"torrentSources,omitempty"`
 	// ReleaseRule identifies a shared release-policy confirmation, never a tracker waiver.
 	ReleaseRule            string                     `json:"releaseRule,omitempty"`
 	CorrectionConfirmation *CorrectionConfirmation    `json:"correctionConfirmation,omitempty"`

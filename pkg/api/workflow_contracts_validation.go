@@ -163,6 +163,11 @@ func (s ReleaseSnapshot) Clone() (ReleaseSnapshot, error) { return cloneWorkflow
 
 // ComputeFingerprint returns the deterministic release-snapshot content fingerprint.
 func (s ReleaseSnapshot) ComputeFingerprint() (WorkflowFingerprint, error) {
+	if s.Display.ClientTorrents != nil {
+		sources := *s.Display.ClientTorrents
+		sources.SavePathAuthorities = nil
+		s.Display.ClientTorrents = &sources
+	}
 	return CanonicalWorkflowFingerprint(struct {
 		FactInstructions       ReleaseFactInstructionSnapshotRef
 		PreparationFingerprint WorkflowFingerprint `json:"preparationFingerprint,omitempty"`

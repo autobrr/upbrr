@@ -2099,6 +2099,8 @@ type TorrentSubject struct {
 	ClientTorrentInfoHash string
 	// ClientTorrentCandidates are captured client artifacts available for policy selection.
 	ClientTorrentCandidates []ClientTorrentCandidate
+	// ConfirmedClientTorrent limits reuse to the export pinned during preparation.
+	ConfirmedClientTorrent *ClientTorrentCandidate
 	// ClientTorrentDataVerified records complete, source-path-bound client evidence.
 	// Ordinary artifact reuse does not require this evidence.
 	ClientTorrentDataVerified bool
@@ -2123,6 +2125,7 @@ type TorrentSubject struct {
 type ClientSubject struct {
 	// InfoHash optionally selects one client torrent; exports still require source validation.
 	InfoHash        string
+	SourceClient    string
 	SourcePath      string
 	FileList        []string
 	DiscType        string
@@ -2130,6 +2133,8 @@ type ClientSubject struct {
 	ClientOverrides ClientOverrides
 	// FindAllCandidates requests additional exports when current artifacts do not satisfy policy.
 	FindAllCandidates bool
+	// CompareSourceSizes checks all matching exports, including those rejected for reuse.
+	CompareSourceSizes bool
 }
 
 // RuleDisposition identifies how a failed tracker rule affects live upload.
@@ -2807,14 +2812,18 @@ type TVmazeMetadata struct {
 }
 
 type ClientSearchResult struct {
-	InfoHash            string
-	TrackerIDs          map[string]string
-	FoundTrackerMatch   bool
-	TorrentComments     []TorrentMatch
-	PieceSizeConstraint string
-	FoundPreferredPiece string
-	MatchedTrackers     []string
-	TorrentPath         string
+	SourceSizeInventory        WorkflowFingerprint
+	TorrentSourceSizes         []TorrentSourceSizeEvidence
+	SourceSizeSearchIncomplete bool
+	InfoHash                   string
+	TrackerIDs                 map[string]string
+	FoundTrackerMatch          bool
+	TorrentComments            []TorrentMatch
+	PieceSizeConstraint        string
+	FoundPreferredPiece        string
+	MatchedTrackers            []string
+	MetadataMatchedTrackers    []string
+	TorrentPath                string
 	// TorrentCandidates retains alternative captured exports for later policy selection.
 	TorrentCandidates []ClientTorrentCandidate
 	// TorrentDataVerified reports that TorrentPath was selected from a complete
@@ -2824,9 +2833,15 @@ type ClientSearchResult struct {
 
 // ClientTorrentCandidate binds a captured metainfo artifact to its client infohash and bytes.
 type ClientTorrentCandidate struct {
+	// Client identifies the exporting client when source-size comparison is requested.
+	Client        string
 	Path          string
 	InfoHash      string
 	ContentSHA256 string
+	// AlternativeLayout retains an export for a layout other than the requested layout.
+	AlternativeLayout bool
+	// NeedsTailHash means file extraction needs a new final piece hash.
+	NeedsTailHash bool
 }
 
 type TorrentMatch struct {

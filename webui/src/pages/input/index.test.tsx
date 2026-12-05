@@ -1106,6 +1106,108 @@ describe("InputPage", () => {
     expect(screen.getByText("Matroska")).toBeVisible();
   });
 
+  it("lists prepared client torrents with the pinned torrent and its save location", () => {
+    const base = readyInputFacet(1);
+    const { rerender } = render(<InputPage facet={base} {...inputPageProps()} />);
+    expect(screen.queryByText("Client torrents")).toBeNull();
+    const preview = base.view.preview!;
+    const facet: InputFacet = {
+      ...base,
+      view: {
+        ...base.view,
+        preview: {
+          ...preview,
+          Display: {
+            ...preview.Display,
+            clientTorrents: {
+              groups: [
+                {
+                  status: "matched",
+                  reusable: true,
+                  torrents: [
+                    {
+                      client: "One",
+                      infoHash: "good",
+                      name: "Example.Release",
+                      savePath: "/data/a",
+                      pieceLength: 16777216,
+                      dataLink: "hardlink",
+                      reusable: true,
+                      selected: true,
+                    },
+                  ],
+                },
+                {
+                  status: "matched",
+                  torrents: [
+                    {
+                      client: "One",
+                      infoHash: "renamed",
+                      name: "Example.Release.DD5.1-GRP.mkv",
+                      savePath: "/data/cross-seed",
+                      pieceLength: 524288,
+                      dataLink: "symlink",
+                      reuseIssue:
+                        'file name differs (selected → torrent): "Release 2026" → "Release.2026", the torrent has "." where the selected name has a space',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+    rerender(<InputPage facet={facet} {...inputPageProps()} />);
+    const summary = screen.getByText(
+      (_, element) =>
+        element?.tagName === "SUMMARY" &&
+        element.textContent?.startsWith("Client torrents") === true,
+    );
+    // The flagged summary also tells assistive technology why it is outlined.
+    expect(summary).toHaveTextContent("Client torrents (includes torrents that cannot be used)");
+    fireEvent.click(summary);
+    const reusable = screen.getByRole("region", { name: "Matches the selected files — reusable" });
+    expect(within(reusable).getByText(/pinned for upload/)).toBeVisible();
+    expect(within(reusable).getByText(/\/data\/a/)).toBeVisible();
+    expect(
+      within(reusable).getByText("Piece 16 MiB · Hardlink of the selected source"),
+    ).toBeVisible();
+    const notReusable = screen.getByRole("region", {
+      name: "Matches the selected files — not reusable",
+    });
+    expect(within(notReusable).getByText(/\/data\/cross-seed/)).toBeVisible();
+    expect(
+      within(notReusable).getByText("Piece 0.5 MiB · Symlink to the selected source"),
+    ).toBeVisible();
+    expect(
+      within(notReusable).getByText(
+        /^Not reusable: file name differs .*"Release 2026" → "Release\.2026"/,
+      ),
+    ).toBeVisible();
+  });
+
+  it("shows an incomplete client search warning when there are no torrent groups", () => {
+    const base = readyInputFacet(1);
+    const preview = base.view.preview!;
+    const facet = {
+      ...base,
+      view: {
+        ...base.view,
+        preview: {
+          ...preview,
+          Display: {
+            ...preview.Display,
+            clientTorrents: { groups: [], searchIncomplete: true },
+          },
+        },
+      },
+    };
+    render(<InputPage facet={facet} {...inputPageProps()} />);
+    expect(screen.getByText("Some clients or torrents could not be checked.")).toBeVisible();
+    expect(screen.queryByText(/includes torrents that cannot be used/)).toBeNull();
+  });
+
   it("shows the prepared BDInfo summary instead of MediaInfo for Blu-ray discs", () => {
     const base = readyInputFacet(1);
     const summary = "Disc Title: Example Movie\nPlaylist: 00001.MPLS\nVideo: <script>HEVC</script>";

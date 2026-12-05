@@ -493,7 +493,7 @@ test("strict composite stops cleanly when every tracker is auth-blocked", async 
     expect(blocked.descriptions).toBeUndefined();
     expect(workspace.fake.counters.trackerUploads).toBe(0);
     expect(workspace.fake.counters.clientSearches).toBe(
-      releaseWorkflowParityFixture.expectedClientSearches,
+      releaseWorkflowParityFixture.expectedClientSearchesForPreparation,
     );
     expect(workspace.fake.counters.clientInjections).toBe(0);
     expect(await readE2EAuthCounters(workspace)).toEqual({

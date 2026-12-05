@@ -13,6 +13,8 @@ type PreparedReleaseDisplay struct {
 	// CanKeepFolder identifies a supplied folder containing one selected movie or episode video, not a pack or disc.
 	CanKeepFolder bool                `json:",omitempty"`
 	HDRTargets    []HDRAnalysisTarget `json:"hdrTargets,omitempty"`
+	// ClientTorrents lists the client torrents preparation compared with the selected files.
+	ClientTorrents *ClientTorrentSources `json:"clientTorrents,omitempty"`
 	// Commentary is the effective prepared value after explicit corrections.
 	Commentary    bool `json:",omitempty"`
 	ReleaseName   string

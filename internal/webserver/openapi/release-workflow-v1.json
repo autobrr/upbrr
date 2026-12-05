@@ -1294,15 +1294,102 @@
               }
             ]
           },
+          "IgnoreSource": {
+            "type": "boolean"
+          },
           "InfoHash": {
             "type": "string"
           },
           "Skip": {
             "type": "boolean"
+          },
+          "SourceClient": {
+            "type": "string"
           }
         },
         "required": [
           "Skip"
+        ]
+      },
+      "ClientTorrentGroup": {
+        "type": "object",
+        "properties": {
+          "differences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TorrentSourceSizeDifference"
+            }
+          },
+          "reusable": {
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TorrentSourceSizeStatus"
+          },
+          "torrents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientTorrentLocation"
+            }
+          }
+        },
+        "required": [
+          "status",
+          "torrents"
+        ]
+      },
+      "ClientTorrentLocation": {
+        "type": "object",
+        "properties": {
+          "client": {
+            "type": "string"
+          },
+          "dataLink": {
+            "$ref": "#/components/schemas/TorrentDataLink"
+          },
+          "infoHash": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pieceLength": {
+            "type": "integer"
+          },
+          "reusable": {
+            "type": "boolean"
+          },
+          "reuseIssue": {
+            "type": "string"
+          },
+          "savePath": {
+            "type": "string"
+          },
+          "selected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client",
+          "infoHash",
+          "name"
+        ]
+      },
+      "ClientTorrentSources": {
+        "type": "object",
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClientTorrentGroup"
+            }
+          },
+          "searchIncomplete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "groups"
         ]
       },
       "ComparisonAnalysisSummary": {
@@ -7419,6 +7506,16 @@
               "$ref": "#/components/schemas/TrackerPreview"
             }
           },
+          "clientTorrents": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientTorrentSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "comparisonSourceCapabilities": {
             "anyOf": [
               {
@@ -9517,6 +9614,7 @@
       "ReleaseWorkflowUploadFeedbackKind": {
         "type": "string",
         "enum": [
+          "torrentSourceSelection",
           "playlistSelection",
           "metadataSelection",
           "rescanConfirmation",
@@ -9624,6 +9722,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ReleaseWorkflowUploadConfirmation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "torrentSourceSelection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseWorkflowUploadTorrentSourceSelection"
               },
               {
                 "type": "null"
@@ -10426,6 +10534,17 @@
           }
         }
       },
+      "ReleaseWorkflowUploadTorrentSourceSelection": {
+        "type": "object",
+        "properties": {
+          "selection": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "selection"
+        ]
+      },
       "ReleaseWorkflowUploadTrackerApproval": {
         "type": "object",
         "properties": {
@@ -10779,6 +10898,16 @@
           },
           "status": {
             "$ref": "#/components/schemas/RequiredActionStatus"
+          },
+          "torrentSources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientTorrentSources"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "trackerId": {
             "$ref": "#/components/schemas/TrackerID"
@@ -12298,6 +12427,9 @@
           "Weight"
         ]
       },
+      "TorrentDataLink": {
+        "type": "string"
+      },
       "TorrentOverrides": {
         "type": "object",
         "properties": {
@@ -12342,6 +12474,33 @@
             ]
           }
         }
+      },
+      "TorrentSourceSizeDifference": {
+        "type": "object",
+        "properties": {
+          "localBytes": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "torrentBytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "localBytes",
+          "path",
+          "torrentBytes"
+        ]
+      },
+      "TorrentSourceSizeStatus": {
+        "type": "string",
+        "enum": [
+          "matched",
+          "mismatched",
+          "unavailable"
+        ]
       },
       "TrackAudioOrigin": {
         "type": "string"

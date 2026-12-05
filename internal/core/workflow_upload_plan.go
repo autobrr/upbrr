@@ -74,6 +74,7 @@ type workflowUploadPlanBuilder struct {
 }
 
 type workflowUploadExecution struct {
+	verifyTorrentSource   func(context.Context) error
 	diagnostic            bool
 	dupes                 map[api.TrackerID]api.TrackerDupeAssessment
 	sourceManifest        *api.SourceManifest
@@ -356,7 +357,15 @@ func (b workflowUploadPlanBuilder) Build(
 	var pendingTorrent api.TorrentPublication
 	var pendingTorrentScopes []string
 	if len(eligible) > 0 && b.torrents != nil {
-		torrentResult, err := b.prepareWorkflowTorrent(ctx, subject, torrentSubject)
+		selected, sourceScan, err := b.verifyWorkflowTorrentSource(ctx, subject, torrentSubject)
+		if err != nil {
+			return api.UploadPlan{}, nil, err
+		}
+		// A forced rehash still verifies the pin but generates a fresh torrent.
+		if rehash := torrentSubject.TorrentOverrides.Rehash; rehash == nil || !*rehash {
+			torrentSubject.ConfirmedClientTorrent = selected
+		}
+		torrentResult, err := b.prepareWorkflowTorrent(ctx, subject, torrentSubject, sourceScan)
 		if err != nil {
 			return api.UploadPlan{}, nil, fmt.Errorf("workflow upload plan: prepare torrent: %w", err)
 		}
@@ -384,6 +393,9 @@ func (b workflowUploadPlanBuilder) Build(
 				if _, ok := skipped[projection.TrackerID]; ok {
 					trackerStatuses[projection.TrackerID] = api.StageStatusSkipped
 					trackerReasons[projection.TrackerID] = "Tracker skipped because its torrent would require rehashing."
+					if selected != nil {
+						trackerReasons[projection.TrackerID] = "The selected existing torrent cannot satisfy this tracker's torrent requirements without rehashing."
+					}
 					continue
 				}
 				remaining = append(remaining, projection)
@@ -457,6 +469,14 @@ func (b workflowUploadPlanBuilder) Build(
 		crossSeeds:            append([]api.UploadedTorrent(nil), subject.CrossSeedTorrents...),
 		projections:           workflowProjectionMap(planProjections),
 		inputFingerprint:      inputFingerprint,
+	}
+	if options.DryRun && subject.ClientSearchPerformed && len(eligible) > 0 && b.torrents != nil {
+		search := api.UploadSubject{ClientSearchPerformed: true, ClientSearchPolicy: subject.ClientSearchPolicy}
+		torrentSubject.ForceRecheck = false
+		execution.verifyTorrentSource = func(ctx context.Context) error {
+			_, _, err := b.verifyWorkflowTorrentSource(ctx, search, torrentSubject)
+			return err
+		}
 	}
 	readyCount := 0
 	skippedCount := 0
@@ -616,6 +636,7 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 	ctx context.Context,
 	subject api.UploadSubject,
 	input api.TorrentSubject,
+	sourceScan *clientdiscovery.Evidence,
 ) (result api.TorrentResult, err error) {
 	var mu sync.Mutex
 	openScopes := make(map[string]struct{})
@@ -657,7 +678,19 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 	}()
 
 	forcedRehash := input.TorrentOverrides.Rehash != nil && *input.TorrentOverrides.Rehash
-	if b.clients != nil && !forcedRehash {
+	if subject.ClientSearchPolicy.IgnoreSource {
+		if !forcedRehash && input.TorrentOverrides.NoHash != nil && *input.TorrentOverrides.NoHash {
+			return api.TorrentResult{}, errTorrentSourceRequiresHash
+		}
+		input.TorrentOverrides.Rehash = new(true)
+		forcedRehash = true
+	}
+	if sourceScan != nil {
+		// Use the same compared snapshots for reuse instead of admitting a
+		// second, uninspected set from the client after a clean comparison.
+		input.ClientTorrentCandidates = append(slices.Clone(input.ClientTorrentCandidates), sourceScan.TorrentCandidates...)
+	}
+	if b.clients != nil && !forcedRehash && input.ConfirmedClientTorrent == nil && sourceScan == nil {
 		probe := input
 		probe.TorrentOverrides.NoHash = new(true)
 		probe.SkipIfRehashTrackers = nil
@@ -1481,6 +1514,13 @@ func (e *workflowUploadExecution) CompleteDryRunInjection(
 	updated.SemanticFingerprint = fingerprint
 	e.trackers[index] = updated
 	return updated, nil
+}
+
+func (e *workflowUploadExecution) VerifyTorrentSource(ctx context.Context) error {
+	if e.verifyTorrentSource == nil {
+		return nil
+	}
+	return e.verifyTorrentSource(ctx)
 }
 
 func (e *workflowUploadExecution) Execute(

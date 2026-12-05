@@ -46,11 +46,12 @@ type cliPrompt struct {
 	Required         bool
 	Options          []cliPromptOption
 	HidePlainOptions bool
+	NumberedOptions  bool
 }
 
 // cliPromptOption separates a display label from the exact value returned to
 // the existing workflow answer parser.
-type cliPromptOption struct{ Label, Value string }
+type cliPromptOption struct{ Label, Value, Detail string }
 
 type cliAnswer struct {
 	ID         uint64
@@ -211,6 +212,11 @@ func cliPlainPromptText(prompt cliPrompt) string {
 			} else {
 				fmt.Fprintf(&text, "  %s. %s\n", safeTerminalText(option.Value), safeTerminalText(option.Label))
 			}
+			if option.Detail != "" {
+				for line := range strings.SplitSeq(safeTerminalText(option.Detail), "\n") {
+					fmt.Fprintf(&text, "     %s\n", line)
+				}
+			}
 		}
 	}
 	text.WriteString(safeTerminalText(prompt.Question))
@@ -297,6 +303,7 @@ func safeCLIPrompt(prompt cliPrompt) cliPrompt {
 	prompt.Options = slices.Clone(prompt.Options)
 	for i := range prompt.Options {
 		prompt.Options[i].Label = safeTerminalText(prompt.Options[i].Label)
+		prompt.Options[i].Detail = safeTerminalText(prompt.Options[i].Detail)
 	}
 	return prompt
 }
