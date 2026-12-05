@@ -125,7 +125,6 @@ function priorMerge(run, current) {
     run.head_branch !== current.headRef ||
     run.run_attempt !== 1 ||
     !sha(run.head_sha) ||
-    run.head_sha === current.head ||
     !Number.isSafeInteger(run.id) ||
     !Number.isSafeInteger(run.workflow_id) ||
     !Number.isSafeInteger(run.run_number) ||
@@ -235,7 +234,6 @@ export async function selectPRChecks(
   const workflow = `.github/workflows/${kind}.yml`;
   const ref = `refs/pull/${pr?.number}/merge`;
   const current = {
-    head,
     workflow,
     ref,
     repository: env.GITHUB_REPOSITORY,
@@ -309,7 +307,7 @@ export async function selectPRChecks(
     // ponytail: bound the lookback. Missing older proofs re-run their checks.
     for (const listed of runs.sort((a, b) => b.run_number - a.run_number)) {
       const olderMerge = priorMerge(listed, current);
-      if (!olderMerge) continue;
+      if (!olderMerge || olderMerge === merge) continue;
       const url = `${api}/runs/${listed.id}/attempts/1`;
       const run = await request(url);
       if (
@@ -320,7 +318,6 @@ export async function selectPRChecks(
         continue;
 
       try {
-        git(["merge-base", "--is-ancestor", run.head_sha, head]);
         // A checkout may lack an older synthetic merge even when origin serves it.
         const showParents = ["show", "-s", "--format=%P", olderMerge];
         let parents;
@@ -330,12 +327,15 @@ export async function selectPRChecks(
           git(["fetch", "--quiet", "--no-tags", "origin", olderMerge], "pipe");
           parents = git(showParents, "pipe");
         }
-        if (parents !== `${base} ${run.head_sha}`) continue;
+        const [olderBase, olderHead, extraParent] = parents.split(" ");
+        if (!sha(olderBase) || olderHead !== run.head_sha || extraParent) continue;
+        git(["merge-base", "--is-ancestor", olderBase, base], "pipe");
+        git(["merge-base", "--is-ancestor", olderHead, head], "pipe");
         git([
           "diff",
           "--no-ext-diff",
           "--quiet",
-          base,
+          olderBase,
           olderMerge,
           "--",
           ...trustedPaths,
@@ -347,6 +347,7 @@ export async function selectPRChecks(
           olderMerge,
           merge,
           "--",
+          ...trustedPaths,
           ...coverageInputs,
         ]);
       } catch {

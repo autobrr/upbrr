@@ -57,7 +57,7 @@ function fixture(
   const merge = (head, parent = base) =>
     git(
       "commit-tree",
-      `${head}^{tree}`,
+      git("merge-tree", "--write-tree", parent, head),
       "-p",
       parent,
       "-p",
@@ -124,14 +124,14 @@ function jobList(jobs) {
   return { jobs, total_count: jobs.length };
 }
 
-function checkout(fixture, head, kind) {
-  const merge = fixture.merge(head);
+function checkout(fixture, head, kind, base = fixture.base) {
+  const merge = fixture.merge(head, base);
   fixture.git("checkout", "-q", "--detach", merge);
   const event = {
     number: 42,
     pull_request: {
       number: 42,
-      base: { sha: fixture.base, ref: "main", repo: { id: 100 } },
+      base: { sha: base, ref: "main", repo: { id: 100 } },
       head: { sha: head, ref: headRef, repo: { id: 200 } },
     },
   };
@@ -167,6 +167,7 @@ test("scopes production edits using platform and test imports on the PR and prio
       "internal/bridge/bridge.go":
         'package bridge\nimport _ "example.invalid/ci/internal/leaf"\n',
       "internal/core/core.go": "package core\n",
+      "internal/metadata/meta.go": "package metadata\n",
       "internal/core/leaf_linux_test.go":
         '//go:build race\n\npackage core\nimport _ "example.invalid/ci/internal/leaf"\n',
       "internal/releaseworkflow/flow.go": "package releaseworkflow\n",
@@ -193,9 +194,17 @@ test("scopes production edits using platform and test imports on the PR and prio
   ];
   const fresh = await select(requestFor([], {}));
   assert.deepEqual(JSON.parse(fresh.go_shards), [...consumers, "other"]);
-  const incremental = await select(requestFor([old], { 1: jobList(jobs) }));
-  assert.deepEqual(JSON.parse(incremental.go_shards), ["other"]);
+  repo.git("checkout", "-q", "--detach", repo.base);
+  const advancedBase = repo.commit(
+    "internal/metadata/meta.go",
+    "package metadata\nconst Version = 2\n",
+  );
+  const incremental = await checkout(repo, head, "checks", advancedBase)(
+    requestFor([old], { 1: jobList(jobs) }),
+  );
+  assert.deepEqual(JSON.parse(incremental.go_shards), ["media-metadata", "other"]);
 
+  repo.git("checkout", "-q", "--detach", head);
   const activated = repo.commit(inactive, "package isolated\n");
   const missingOldOwner = await checkout(repo, activated, "checks")(
     requestFor([], {}),
@@ -287,18 +296,19 @@ test("reuses only the same workflow's passing checks and keeps Go formatting on 
   assert.deepEqual(logSelection, { logpolicy: true, logcheck: true });
 });
 
-test("fetches missing prior merges quietly and reuses coverage only for the same base", async (t) => {
+test("fetches an earlier tested merge quietly after the base advances with the same PR head", async (t) => {
   const repo = fixture(t);
-  const head = repo.commit("docs/guide.md", "new guide\n");
-  const earlierBase = repo.git("rev-parse", `${repo.base}^`);
-  const movedBaseMerge = repo.merge(repo.priorHead, earlierBase);
+  repo.git("checkout", "-q", "--detach", repo.base);
+  const advancedBase = repo.commit("docs/guide.md", "new guide\n");
+  repo.git("branch", "current", repo.merge(repo.priorHead, advancedBase));
   repo.git("update-ref", "refs/ci-fixtures/prior", repo.priorMerge);
-  repo.git("update-ref", "refs/ci-fixtures/prior-base", movedBaseMerge);
-  repo.git("clone", "-q", "--no-local", "--single-branch", ".", "checkout");
+  repo.git(
+    "clone", "-q", "--no-local", "--single-branch", "--branch", "current", ".", "checkout",
+  );
   process.chdir("checkout");
 
   const kind = "golangci-lint";
-  const select = checkout(repo, head, kind);
+  const select = checkout(repo, repo.priorHead, kind, advancedBase);
   const run = priorRun(kind, 1, repo.priorHead, repo.priorMerge);
   const jobs = jobList([
     job(run, selector, scopeStep),
@@ -309,8 +319,7 @@ test("fetches missing prior merges quietly and reuses coverage only for the same
 
   const stderr = t.mock.method(process.stderr, "write", () => true);
   for (const [name, merge, expected] of [
-    ["same base", repo.priorMerge, { ...full, go_lint: false }],
-    ["base movement", movedBaseMerge, full],
+    ["fast-forwarded base", repo.priorMerge, { ...full, go_lint: false }],
     ["unavailable merge", "f".repeat(40), full],
   ]) {
     assert.throws(() => repo.git("cat-file", "-e", `${merge}^{commit}`), name);
@@ -321,12 +330,49 @@ test("fetches missing prior merges quietly and reuses coverage only for the same
       name,
     );
   }
-  repo.git("cat-file", "-e", `${movedBaseMerge}^{commit}`);
+  repo.git("cat-file", "-e", `${repo.priorMerge}^{commit}`);
   const diagnostics = stderr.mock.calls
     .map(({ arguments: [chunk] }) => String(chunk))
     .join("");
   assert.match(diagnostics, /Verified golangci-lint coverage:/);
   assert.doesNotMatch(diagnostics, /fatal:/i);
+});
+
+test("selects E2E impact from both sides of a base advance and rejects changed proof inputs", async (t) => {
+  const apiSpec = "webui/e2e/api-full-upload.spec.ts";
+  const repo = fixture(t, { [apiSpec]: "initial spec\n" });
+  const head = repo.commit(repo.spec, "updated PR spec\n");
+  repo.git("checkout", "-q", "--detach", repo.base);
+  const advancedBase = repo.commit(apiSpec, "updated base spec\n");
+  const kind = "e2e";
+  const run = priorRun(kind, 1, repo.priorHead, repo.priorMerge);
+  const request = requestFor([run], {
+    1: jobList([
+      job(run, selector, scopeStep),
+      job(run, "Playwright E2E (1/4)", "Verify test network isolation", "Run E2E"),
+      ...[2, 3, 4].map((shard) =>
+        job(run, `Playwright E2E (${shard}/4)`, "Run E2E"),
+      ),
+    ]),
+  });
+  for (const [currentHead, base, expected] of [
+    [head, repo.base, "[2,3,4]"],
+    [repo.priorHead, advancedBase, "[1]"],
+    [head, advancedBase, "[1,2,3,4]"],
+  ]) {
+    const select = checkout(repo, currentHead, kind, base);
+    assert.equal((await select(request)).shards, expected);
+  }
+
+  for (const path of [
+    ".github/actions/shared/action.yml",
+    "documentation/package.json",
+  ]) {
+    repo.git("checkout", "-q", "--detach", advancedBase);
+    const changedBase = repo.commit(path, "{}\n");
+    const select = checkout(repo, repo.priorHead, kind, changedBase);
+    assert.equal((await select(request)).shards, "[1,2,3,4]", path);
+  }
 });
 
 test("uses tested merge trees for the E2E delta and falls back without verifiable provenance", async (t) => {
@@ -351,7 +397,15 @@ test("uses tested merge trees for the E2E delta and falls back without verifiabl
     (await select(requestFor([run], { 1: verifiedJobs }))).shards,
     "[2,3,4]",
   );
-  const changedBase = repo.merge(repo.priorHead, head);
+  const rolledBackBase = repo.merge(repo.priorHead, head);
+  const replacedBase = repo.git(
+    "commit-tree",
+    `${repo.base}^{tree}`,
+    "-p",
+    `${repo.base}^`,
+    "-m",
+    "rewritten base",
+  );
   const unrelated = repo.merge(repo.base, repo.priorHead);
   const divergent = repo.git(
     "commit-tree",
@@ -377,16 +431,25 @@ test("uses tested merge trees for the E2E delta and falls back without verifiabl
       },
     ],
     ["missing merge provenance", { referenced_workflows: [] }],
-    ["base movement", priorRun("e2e", 1, repo.priorHead, changedBase)],
+    ["base rollback", priorRun("e2e", 1, repo.priorHead, rolledBackBase)],
+    [
+      "divergent base force push",
+      priorRun("e2e", 1, repo.priorHead, repo.merge(repo.priorHead, replacedBase)),
+    ],
     ["wrong merge parents", priorRun("e2e", 1, repo.priorHead, unrelated)],
     [
-      "divergent force push",
+      "divergent PR force push",
       priorRun("e2e", 1, divergent, repo.merge(divergent)),
     ],
   ];
   for (const [name, overrides] of cases) {
+    const candidate = { ...run, ...overrides };
     const selection = await select(
-      requestFor([{ ...run, ...overrides }], { 1: verifiedJobs }),
+      requestFor([candidate], {
+        1: jobList(
+          verifiedJobs.jobs.map((job) => ({ ...job, head_sha: candidate.head_sha })),
+        ),
+      }),
     );
     assert.equal(selection.shards, "[1,2,3,4]", name);
   }

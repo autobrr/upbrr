@@ -81,17 +81,21 @@ the loopback test script select the checks that consume them. TS/TSX, unit
 tests, dependencies and generated inputs keep the full frontend set.
 
 Each PR workflow can reuse a check that passed on an earlier merge tree for
-the same PR, base and source repository. The selector verifies the merge
-commit and the successful jobs and steps through GitHub Actions, then checks
-whether the tree diff affects that check. A skipped job or step adds no
-coverage. The selector can look back past an intervening failed, canceled or
-skipped run and still checks the whole delta from the proven tree. Historical
-proof is limited to first attempts, unchanged CI definitions, unchanged
-dependency configuration and up to 12 recent successful runs per workflow.
-A change of base commit or branch invalidates earlier proof. When the selector
-finds no usable proof in the current head's ancestry, it uses the complete PR
-diff. Changed-file Go formatting always uses the complete PR diff when
-selected. The selector logs the run, attempt and merge commit used as evidence.
+the same PR, target branch and source repository. The selector verifies the
+merge parents and the successful jobs and steps through GitHub Actions. The
+earlier base and PR head must be ancestors of their current counterparts, so
+coverage can survive a fast-forward of the target branch even when the PR head
+stays the same. The selector compares the full tested merge trees so changes
+from either branch count toward the checks that need to run.
+
+A skipped job or step adds no coverage. The selector can look back past an
+intervening failed, canceled or skipped run and still checks the whole delta
+from the proven tree. Historical proof is limited to first attempts, unchanged
+trusted CI definitions, unchanged dependency configuration and up to 12
+recent successful runs per workflow. When the selector finds no usable proof,
+it uses the complete PR diff. Changed-file Go formatting always uses the
+complete PR diff when selected. The selector logs the run, attempt and merge
+commit used as evidence.
 
 Go PRs can narrow the matrix for edits to existing production Go files and
 their accompanying tests. For the first run, the selector compares the target
