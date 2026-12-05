@@ -80,7 +80,17 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Set up Go for package impact
+        id: go-impact
+        if: inputs.workflow == 'checks' && github.event_name == 'pull_request'
+        uses: actions/setup-go@v6
+        continue-on-error: true
+        with:
+          go-version-file: go.mod
+          cache: false
       - run: node --test scripts/ci/select-pr-checks.test.mjs
+        env:
+          GO_IMPACT_AVAILABLE: ${{ steps.go-impact.outcome == 'success' }}
       - if: inputs.workflow == 'checks'
         run: node --test scripts/ci/checks-scope.test.mjs
       - if: inputs.workflow == 'e2e'
@@ -91,5 +101,6 @@ jobs:
         id: scope
         env:
           WORKFLOW: ${{ inputs.workflow }}
+          GO_IMPACT_AVAILABLE: ${{ steps.go-impact.outcome == 'success' }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/select-pr-checks.mjs "$WORKFLOW" >> "$GITHUB_OUTPUT"

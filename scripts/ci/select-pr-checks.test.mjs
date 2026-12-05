@@ -16,7 +16,11 @@ const headRef = "feature";
 const selector = "Select checks / Base main";
 const scopeStep = "Select CI inputs";
 
-function fixture(t) {
+function fixture(
+  t,
+  initialFiles = {},
+  firstEdit = ["internal/core/feature.go", "package core\n"],
+) {
   const cwd = process.cwd();
   const dir = mkdtempSync(join(tmpdir(), "upbrr-pr-scope-"));
   process.chdir(dir);
@@ -42,11 +46,14 @@ function fixture(t) {
   };
   const spec = "webui/e2e/web-full-upload.spec.ts";
   commit(spec, "initial spec\n");
+  for (const [path, contents] of Object.entries(initialFiles)) {
+    commit(path, contents);
+  }
   const base = commit(
     "Makefile",
     "lint:\n\techo lint\ne2e-build:\n\techo build\n",
   );
-  const priorHead = commit("internal/core/feature.go", "package core\n");
+  const priorHead = commit(...firstEdit);
   const merge = (head, parent = base) =>
     git(
       "commit-tree",
@@ -141,6 +148,69 @@ function checkout(fixture, head, kind) {
   return (request, envOverrides) =>
     selectPRChecks(kind, event, { ...env, ...envOverrides }, request);
 }
+
+test("scopes production edits using platform and test imports on the PR and prior merge trees", {
+  skip: process.env.GO_IMPACT_AVAILABLE === "false",
+}, async (t) => {
+  const leaf = "internal/leaf/leaf.go";
+  const isolated = "internal/isolated/isolated.go";
+  const isolatedTest = "internal/isolated/isolated_test.go";
+  const inactive = "internal/isolated/inactive.go";
+  const repo = fixture(
+    t,
+    {
+      "go.mod": "module example.invalid/ci\n\ngo 1.23\n",
+      [leaf]: "package leaf\nconst Version = 1\n",
+      [isolated]: "package isolated\n",
+      [isolatedTest]: "package isolated\n",
+      [inactive]: "//go:build e2e\n\npackage isolated\n",
+      "internal/bridge/bridge.go":
+        'package bridge\nimport _ "example.invalid/ci/internal/leaf"\n',
+      "internal/core/core.go": "package core\n",
+      "internal/core/leaf_linux_test.go":
+        '//go:build race\n\npackage core\nimport _ "example.invalid/ci/internal/leaf"\n',
+      "internal/releaseworkflow/flow.go": "package releaseworkflow\n",
+      "internal/releaseworkflow/leaf_windows_test.go":
+        'package releaseworkflow_test\nimport _ "example.invalid/ci/internal/bridge"\n',
+    },
+    [leaf, "package leaf\nconst Version = 2\n"],
+  );
+  repo.commit(isolated, "package isolated\nconst Version = 2\n");
+  const head = repo.commit(
+    isolatedTest,
+    "package isolated\nconst testVersion = 2\n",
+  );
+  const select = checkout(repo, head, "checks");
+  const old = priorRun("checks", 1, repo.priorHead, repo.priorMerge);
+  const consumers = ["core", "core-comparisons", "core-hdr", "workflow"];
+  const jobs = [
+    job(old, selector, scopeStep),
+    ...consumers.flatMap((shard) =>
+      ["ubuntu-latest", "windows-latest", "macos-latest"].map((platform) =>
+        job(old, `Go tests (${platform} / ${shard})`, "Run Go tests"),
+      ),
+    ),
+  ];
+  const fresh = await select(requestFor([], {}));
+  assert.deepEqual(JSON.parse(fresh.go_shards), [...consumers, "other"]);
+  const incremental = await select(requestFor([old], { 1: jobList(jobs) }));
+  assert.deepEqual(JSON.parse(incremental.go_shards), ["other"]);
+
+  const activated = repo.commit(inactive, "package isolated\n");
+  const missingOldOwner = await checkout(repo, activated, "checks")(
+    requestFor([], {}),
+  );
+  assert.deepEqual(JSON.parse(missingOldOwner.go_shards), allGoShards);
+
+  // Start from the same head so the old graph supports all changed paths.
+  repo.git("checkout", "-q", "--detach", head);
+  const broken = repo.commit(
+    isolated,
+    'package isolated\nimport _ "example.invalid/missing"\n',
+  );
+  const failedGraph = await checkout(repo, broken, "checks")(requestFor([], {}));
+  assert.deepEqual(JSON.parse(failedGraph.go_shards), allGoShards);
+});
 
 test("reuses each Go shard only after all platforms passed, including across a no-op run", async (t) => {
   const repo = fixture(t);

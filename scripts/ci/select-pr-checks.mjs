@@ -13,6 +13,7 @@ import {
   selectGoTestShards,
 } from "./checks-scope.mjs";
 import { selectE2EShards } from "./e2e-scope.mjs";
+import { goTestGraphs } from "./go-test-impact.mjs";
 import {
   lintPolicies,
   loggingPolicies,
@@ -68,7 +69,7 @@ function select(kind, files, range) {
   if (kind === "checks") {
     const suites = selectChecks(paths);
     if (suites.delete("go")) {
-      for (const shard of selectGoTestShards(files) ?? allGoShards)
+      for (const shard of selectGoTestShards(files, range) ?? allGoShards)
         suites.add(shard);
     }
     return suites;
@@ -229,7 +230,7 @@ export async function selectPRChecks(
   const base = pr?.base?.sha;
   const head = pr?.head?.sha;
   const fullFiles = sha(base) && sha(head) ? changedFiles(base, head) : null;
-  const full = select(kind, fullFiles, { base, head });
+  let full = select(kind, fullFiles, { base, head });
   const workflow = `.github/workflows/${kind}.yml`;
   const ref = `refs/pull/${pr?.number}/merge`;
   const current = {
@@ -278,6 +279,20 @@ export async function selectPRChecks(
     }
     git("diff", "--no-ext-diff", "--quiet", base, merge, "--", ...trustedPaths);
 
+    const graphs =
+      kind === "checks" && env.GO_IMPACT_AVAILABLE !== "false"
+        ? goTestGraphs()
+        : undefined;
+    if (kind === "checks") {
+      // The Go matrix tests the provider's merge checkout, including any
+      // package/import changes on the target branch after the PR forked.
+      const mergedFiles = changedFiles(base, merge, { trees: true });
+      full = select(kind, mergedFiles && [...fullFiles, ...mergedFiles], {
+        base,
+        head: merge,
+        graphs,
+      });
+    }
     const api = `/repos/${current.repository}/actions`;
     const query = new URLSearchParams({
       event: "pull_request",
@@ -347,6 +362,7 @@ export async function selectPRChecks(
         base: olderMerge,
         head: merge,
         trees: true,
+        graphs,
       });
       latestDelta ??= delta;
       for (const key of coverage) {
