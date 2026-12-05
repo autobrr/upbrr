@@ -3,20 +3,35 @@
 
 import { execFileSync } from "node:child_process";
 
-export function changedPaths(base, head) {
+export function changedFiles(base, head, { trees = false } = {}) {
   if (!base || !head) return null;
   try {
     // Keep old and new rename paths, deletions, and every changed file without API pagination limits.
-    const paths = execFileSync(
+    const fields = execFileSync(
       "git",
-      ["diff", "--name-only", "--no-renames", "-z", `${base}...${head}`, "--"],
+      [
+        "diff",
+        "--name-status",
+        "--no-renames",
+        "-z",
+        ...(trees ? [base, head] : [`${base}...${head}`]),
+        "--",
+      ],
       {
         encoding: "utf8",
       },
-    );
-    return paths.split("\0").filter(Boolean);
+    ).split("\0");
+    const files = [];
+    for (let i = 0; i < fields.length - 1; i += 2) {
+      files.push({ status: fields[i], path: fields[i + 1] });
+    }
+    return files;
   } catch {
-    console.warn("Could not read the complete PR diff. Selecting all checks.");
+    console.warn("Could not read the CI input diff.");
     return null;
   }
+}
+
+export function changedPaths(base, head) {
+  return changedFiles(base, head)?.map(({ path }) => path) ?? null;
 }

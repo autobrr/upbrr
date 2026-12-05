@@ -17,27 +17,17 @@ concurrency:
 
 jobs:
   select-checks:
-    runs-on: ubuntu-latest
-    outputs:
-      go: ${{ steps.scope.outputs.go }}
-      frontend: ${{ steps.scope.outputs.frontend }}
-      docs: ${{ steps.scope.outputs.docs }}
-      monitor: ${{ steps.scope.outputs.monitor }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - run: node --test scripts/ci/checks-scope.test.mjs
-      - id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci/checks-scope.mjs "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+    name: Select checks
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/select-pr-checks.yml
+    with:
+      workflow: checks
 
   test-go:
     needs: select-checks
-    if: needs.select-checks.outputs.go == 'true'
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.select-checks.result != 'success' || needs.select-checks.outputs.go != 'false') }}
     name: Go tests (${{ matrix.os }} / ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -45,14 +35,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [core, core-comparisons, core-hdr, workflow, media-metadata, other]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.select-checks.result == 'success' && needs.select-checks.outputs.go_shards || '["core","core-comparisons","core-hdr","workflow","media-metadata","other"]') }}
         include:
           - { os: ubuntu-latest, mode: race }
           - { os: windows-latest, mode: native }
           - { os: macos-latest, mode: native }
-          - { shard: core, skip: '^Test.*(HDR|Native|Decoded|Comparison).*$' }
-          - { shard: core-comparisons, run: '^Test.*Comparison.*$' }
-          - { shard: core-hdr, run: '^Test.*(HDR|Native|Decoded).*$', skip: '^Test.*Comparison.*$' }
 
     steps:
       - name: Checkout
@@ -141,8 +128,6 @@ jobs:
         env:
           TEST_SHARD: ${{ matrix.shard }}
           TEST_MODE: ${{ matrix.mode }}
-          TEST_RUN: ${{ matrix.run }}
-          TEST_SKIP: ${{ matrix.skip }}
         # Single-package shards use all 4 vCPUs; multi-package race shards bound
         # per-binary workers to avoid 4x4 oversubscription while keeping default -p.
         run: |
@@ -151,8 +136,11 @@ jobs:
           $perBinary = if ($env:TEST_MODE -eq 'race' -and $packages.Count -gt 1) { 2 } else { 4 }
           $testFlags = @('-json', "-cpu=$perBinary", "-parallel=$perBinary", '-timeout', '20m')
           if ($env:TEST_MODE -eq 'race') { $testFlags += '-race' }
-          if ($env:TEST_RUN) { $testFlags += @('-run', $env:TEST_RUN) }
-          if ($env:TEST_SKIP) { $testFlags += @('-skip', $env:TEST_SKIP) }
+          switch ($env:TEST_SHARD) {
+            'core' { $testFlags += @('-skip', '^Test.*(HDR|Native|Decoded|Comparison).*$') }
+            'core-comparisons' { $testFlags += @('-run', '^Test.*Comparison.*$') }
+            'core-hdr' { $testFlags += @('-run', '^Test.*(HDR|Native|Decoded).*$', '-skip', '^Test.*Comparison.*$') }
+          }
           # Native redirection keeps test events out of PowerShell's pipeline/logger.
           if ($env:RUNNER_OS -eq 'Linux') {
             bash scripts/ci/test-loopback.sh go test @testFlags @packages > "$env:RUNNER_TEMP/go-tests.jsonl"
@@ -198,10 +186,16 @@ jobs:
 
   test-frontend:
     needs: select-checks
-    if: github.event_name != 'push' && needs.select-checks.outputs.frontend == 'true'
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend != 'false') }}
     name: Frontend checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      RUN_LINT: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_lint != 'false' }}
+      RUN_KNIP: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_knip != 'false' }}
+      RUN_TYPES: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_types != 'false' }}
+      RUN_UNIT: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_unit != 'false' }}
+      RUN_FORMAT: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_format != 'false' }}
 
     steps:
       - name: Checkout
@@ -220,35 +214,28 @@ jobs:
           cache-dependency-path: webui/pnpm-lock.yaml
 
       - name: Install frontend dependencies
+        id: install
         working-directory: webui
         run: pnpm install --frozen-lockfile
 
-      # Prettier keeps its own per-file cache keyed on Prettier's version and the
-      # effective config, so the Actions cache key only needs to change when one of
-      # those changes. Hashing the config files (not source) keeps the key stable
-      # across PRs, giving a high hit rate on the primary key.
-      - name: Restore Prettier cache
-        id: prettier-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: webui/node_modules/.cache/prettier
-          key: prettier-${{ runner.os }}-${{ hashFiles('webui/package.json', 'webui/pnpm-lock.yaml', 'webui/.prettierrc*', 'webui/prettier.config.*') }}
-          restore-keys: |
-            prettier-${{ runner.os }}-
-
       - name: Run frontend lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_LINT == 'true' }}
         working-directory: webui
         run: pnpm run lint
 
       - name: Run frontend dead-code lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_KNIP == 'true' }}
         working-directory: webui
         run: pnpm run lint:dead
 
       - name: Run frontend typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_TYPES == 'true' }}
         working-directory: webui
         run: pnpm run typecheck
 
       - name: Prepare Linux test network isolation
+        id: unit-network
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_UNIT == 'true' }}
         run: |
           if ! command -v nft >/dev/null; then
             sudo apt-get update
@@ -256,19 +243,35 @@ jobs:
           fi
 
       - name: Run frontend unit tests
+        if: ${{ !cancelled() && steps.unit-network.outcome == 'success' }}
         run: bash scripts/ci/test-loopback.sh pnpm --dir webui run test:unit
 
+      # Prettier keeps its own per-file cache keyed on Prettier's version and the
+      # effective config, so the Actions cache key only needs to change when one of
+      # those changes. Hashing the config files (not source) keeps the key stable
+      # across PRs, giving a high hit rate on the primary key.
+      - name: Restore Prettier cache
+        id: prettier-cache
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_FORMAT == 'true' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: webui/node_modules/.cache/prettier
+          key: prettier-${{ runner.os }}-${{ hashFiles('webui/package.json', 'webui/pnpm-lock.yaml', 'webui/.prettierrc*', 'webui/prettier.config.*') }}
+          restore-keys: |
+            prettier-${{ runner.os }}-
+
       - name: Check frontend formatting
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_FORMAT == 'true' }}
         working-directory: webui
         run: pnpm run format:check
 
       # Save only when the primary key wasn't an exact restore-hit so we don't retry
-      # writing to an existing cache entry (no-op warning). `always()` lets the cache
+      # writing to an existing cache entry (no-op warning). `!cancelled()` lets the cache
       # persist even when `format:check` found diffs — the cache contents are valid
       # regardless of pass/fail. This follows the documented split-restore/save pattern
       # in actions/cache's README.
       - name: Save Prettier cache
-        if: always() && steps.prettier-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.prettier-cache.outcome == 'success' && steps.prettier-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: webui/node_modules/.cache/prettier
@@ -276,7 +279,7 @@ jobs:
 
   test-documentation:
     needs: select-checks
-    if: github.event_name != 'push' && needs.select-checks.outputs.docs == 'true'
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.select-checks.result != 'success' || needs.select-checks.outputs.docs != 'false') }}
     name: Documentation checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -310,7 +313,7 @@ jobs:
   vulnerability-monitor-tests:
     name: Vulnerability monitor tests
     needs: select-checks
-    if: github.event_name != 'push' && needs.select-checks.outputs.monitor == 'true'
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.select-checks.result != 'success' || needs.select-checks.outputs.monitor != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -318,4 +321,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install PyYAML==6.0.3
-      - run: python -m unittest discover -s scripts/vulnerability -v
+      - name: Run vulnerability monitor tests
+        run: python -m unittest discover -s scripts/vulnerability -v

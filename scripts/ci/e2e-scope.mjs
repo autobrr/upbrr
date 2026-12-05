@@ -1,7 +1,7 @@
 // Copyright (c) 2025-2026, Audionut and the autobrr contributors.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import { changedPaths } from "./changed-paths.mjs";
+import { changedFiles } from "./changed-paths.mjs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ const runtimeRoots = [
   "webui/public/",
   "webui/scripts/",
   "webui/e2e/",
+  ".github/actions/prepare-e2e/",
 ];
 const buildFiles = new Set([
   "go.mod",
@@ -40,9 +41,18 @@ const buildFiles = new Set([
   "scripts/sync-webui-assets.sh",
   "scripts/sync-webui-assets.ps1",
   ".github/workflows/e2e.yml",
-  ".github/actions/prepare-e2e/action.yml",
+  ".github/workflows/select-pr-checks.yml",
   "scripts/ci/changed-paths.mjs",
+  "scripts/ci/select-pr-checks.mjs",
 ]);
+const specShards = new Map([
+  ["webui/e2e/api-full-upload.spec.ts", [1]],
+  ["webui/e2e/cli-full-upload.spec.ts", [1]],
+  ["webui/e2e/web-base-path-smoke.spec.ts", [1]],
+  ["webui/e2e/web-smoke.spec.ts", [1]],
+  ["webui/e2e/web-full-upload.spec.ts", [2, 3, 4]],
+]);
+const allShards = [1, 2, 3, 4];
 
 export function isFrontendUnitTest(path) {
   return (
@@ -92,49 +102,62 @@ function buildRelevantMakefile(text) {
   return relevant;
 }
 
-function makefileAffectsE2E(base, head) {
+function makefileAffectsE2E(base, head, trees) {
   try {
-    const mergeBase = execFileSync("git", ["merge-base", base, head], {
-      encoding: "utf8",
-    }).trim();
+    const from = trees
+      ? base
+      : execFileSync("git", ["merge-base", base, head], {
+          encoding: "utf8",
+        }).trim();
     const read = (ref) =>
       execFileSync("git", ["show", `${ref}:Makefile`], { encoding: "utf8" });
     return (
-      buildRelevantMakefile(read(mergeBase)) !==
-      buildRelevantMakefile(read(head))
+      buildRelevantMakefile(read(from)) !== buildRelevantMakefile(read(head))
     );
   } catch {
     return true;
   }
 }
 
-/** Selects the inputs to the embedded application and the normal Playwright projects. */
-export function requiresE2E(paths) {
-  return paths.some((path) => {
-    if (path.endsWith("_test.go") || isFrontendUnitTest(path)) return false;
-    if (/(^|\/)(AGENTS|CLAUDE|README)\.md$/.test(path)) return false;
-    if (
-      /^internal\/(architecturepolicy|literalpolicy|logpolicy|pathing\/policy)\//.test(
-        path,
-      )
-    ) {
-      return false;
-    }
-    if (
-      /^webui\/(e2e\/visual-quality[^/]*\.spec\.ts|visual-quality[^/]*\.config\.ts)$/.test(
-        path,
-      )
-    ) {
-      return false;
-    }
-    return (
-      runtimeRoots.some((root) => path.startsWith(root)) ||
-      buildFiles.has(path) ||
-      /^webui\/(\.env[^/]*|tsconfig[^/]*\.json|(vite|vitest|playwright)\.config\.[^/]+)$/.test(
-        path,
-      )
-    );
-  });
+function affectsE2E(path) {
+  if (path.endsWith("_test.go") || isFrontendUnitTest(path)) return false;
+  if (/(^|\/)(AGENTS|CLAUDE|README)\.md$/.test(path)) return false;
+  if (
+    /^internal\/(architecturepolicy|literalpolicy|logpolicy|pathing\/policy)\//.test(
+      path,
+    )
+  ) {
+    return false;
+  }
+  if (
+    /^webui\/(e2e\/visual-quality[^/]*\.spec\.ts|visual-quality[^/]*\.config\.ts)$/.test(
+      path,
+    )
+  ) {
+    return false;
+  }
+  return (
+    runtimeRoots.some((root) => path.startsWith(root)) ||
+    buildFiles.has(path) ||
+    /^webui\/(\.env[^/]*|tsconfig[^/]*\.json|(vite|vitest|playwright)\.config\.[^/]+)$/.test(
+      path,
+    )
+  );
+}
+
+export function selectE2EShards(files, { base, head, trees } = {}) {
+  if (files === null) return allShards;
+  const shards = new Set();
+  for (const { status, path } of files) {
+    if (!affectsE2E(path)) continue;
+    if (path === "Makefile" && base && !makefileAffectsE2E(base, head, trees))
+      continue;
+    const selected = specShards.get(path);
+    // Playwright can redistribute the full-upload tests across all three jobs.
+    if (status !== "M" || !selected) return allShards;
+    for (const shard of selected) shards.add(shard);
+  }
+  return allShards.filter((shard) => shards.has(shard));
 }
 
 if (
@@ -142,9 +165,6 @@ if (
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   const [base, head] = process.argv.slice(2);
-  const paths = changedPaths(base, head);
-  if (paths?.includes("Makefile") && !makefileAffectsE2E(base, head)) {
-    paths.splice(paths.indexOf("Makefile"), 1);
-  }
-  console.log(paths === null || requiresE2E(paths));
+  const files = changedFiles(base, head);
+  console.log(JSON.stringify(selectE2EShards(files, { base, head })));
 }

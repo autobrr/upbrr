@@ -12,20 +12,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-logpolicy:
+    name: Select checks
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/select-pr-checks.yml
+    with:
+      workflow: logpolicy
+
   logpolicy:
+    needs: select-logpolicy
+    if: ${{ !cancelled() && (needs.select-logpolicy.result != 'success' || needs.select-logpolicy.outputs.logpolicy != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      RUN_LOGCHECK: ${{ needs.select-logpolicy.result != 'success' || needs.select-logpolicy.outputs.logcheck != 'false' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Setup Go
+        if: env.RUN_LOGCHECK == 'true'
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
       - name: Run logging policy checker
+        if: env.RUN_LOGCHECK == 'true'
         run: go run ./cmd/logpolicy
 
       - name: Test logging report publisher

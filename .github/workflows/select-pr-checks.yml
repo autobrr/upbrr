@@ -1,0 +1,95 @@
+name: Select PR checks
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        required: true
+        type: string
+    outputs:
+      go:
+        value: ${{ jobs.select.outputs.go }}
+      go_shards:
+        value: ${{ jobs.select.outputs.go_shards }}
+      frontend:
+        value: ${{ jobs.select.outputs.frontend }}
+      frontend_lint:
+        value: ${{ jobs.select.outputs.frontend_lint }}
+      frontend_knip:
+        value: ${{ jobs.select.outputs.frontend_knip }}
+      frontend_types:
+        value: ${{ jobs.select.outputs.frontend_types }}
+      frontend_unit:
+        value: ${{ jobs.select.outputs.frontend_unit }}
+      frontend_format:
+        value: ${{ jobs.select.outputs.frontend_format }}
+      docs:
+        value: ${{ jobs.select.outputs.docs }}
+      monitor:
+        value: ${{ jobs.select.outputs.monitor }}
+      shards:
+        value: ${{ jobs.select.outputs.shards }}
+      lint:
+        value: ${{ jobs.select.outputs.lint }}
+      go_lint:
+        value: ${{ jobs.select.outputs.go_lint }}
+      go_format:
+        value: ${{ jobs.select.outputs.go_format }}
+      architecture:
+        value: ${{ jobs.select.outputs.architecture }}
+      go_policies:
+        value: ${{ jobs.select.outputs.go_policies }}
+      workflow_contract:
+        value: ${{ jobs.select.outputs.workflow_contract }}
+      correction_choices:
+        value: ${{ jobs.select.outputs.correction_choices }}
+      logpolicy:
+        value: ${{ jobs.select.outputs.logpolicy }}
+      logcheck:
+        value: ${{ jobs.select.outputs.logcheck }}
+
+jobs:
+  select:
+    name: Base ${{ github.base_ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.scope.outputs.go }}
+      go_shards: ${{ steps.scope.outputs.go_shards }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      frontend_lint: ${{ steps.scope.outputs.frontend_lint }}
+      frontend_knip: ${{ steps.scope.outputs.frontend_knip }}
+      frontend_types: ${{ steps.scope.outputs.frontend_types }}
+      frontend_unit: ${{ steps.scope.outputs.frontend_unit }}
+      frontend_format: ${{ steps.scope.outputs.frontend_format }}
+      docs: ${{ steps.scope.outputs.docs }}
+      monitor: ${{ steps.scope.outputs.monitor }}
+      shards: ${{ steps.scope.outputs.shards }}
+      lint: ${{ steps.scope.outputs.lint }}
+      go_lint: ${{ steps.scope.outputs.go_lint }}
+      go_format: ${{ steps.scope.outputs.go_format }}
+      architecture: ${{ steps.scope.outputs.architecture }}
+      go_policies: ${{ steps.scope.outputs.go_policies }}
+      workflow_contract: ${{ steps.scope.outputs.workflow_contract }}
+      correction_choices: ${{ steps.scope.outputs.correction_choices }}
+      logpolicy: ${{ steps.scope.outputs.logpolicy }}
+      logcheck: ${{ steps.scope.outputs.logcheck }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node --test scripts/ci/select-pr-checks.test.mjs
+      - if: inputs.workflow == 'checks'
+        run: node --test scripts/ci/checks-scope.test.mjs
+      - if: inputs.workflow == 'e2e'
+        run: node --test scripts/ci/e2e-scope.test.mjs
+      - if: inputs.workflow == 'golangci-lint'
+        run: node --test scripts/ci/policy-scope.test.mjs
+      - name: Select CI inputs
+        id: scope
+        env:
+          WORKFLOW: ${{ inputs.workflow }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/select-pr-checks.mjs "$WORKFLOW" >> "$GITHUB_OUTPUT"

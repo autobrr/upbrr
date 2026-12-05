@@ -73,7 +73,47 @@ the remaining packages. Core tests are partitioned by their top-level names; all
 other packages enter exactly one shard. New packages default to the remaining
 packages shard unless they match an existing owner. List the packages for a shard with
 `pwsh -NoProfile -File scripts/ci/go-test-packages.ps1 -Shard <name>`. Linux shards use the race detector; Windows and macOS shards run native tests. `make test-go` still runs the full race suite locally.
-Go ownership checks and golangci-lint share one runner. On pull requests, the checks workflow selects Go, frontend, documentation and vulnerability-monitor jobs from the complete diff. Shared or unclassified inputs run all potentially affected suites. Main pushes still warm Go caches and manual runs select every suite.
+Pull-request jobs start with the complete merge-base diff, including deletions and
+both sides of renames. The [checks workflow](.github/workflows/checks.yml)
+selects Go, frontend, documentation and vulnerability-monitor jobs. Frontend
+checks share one dependency install. Formatting config, ESLint config and
+the loopback test script select the checks that consume them. TS/TSX, unit
+tests, dependencies and generated inputs keep the full frontend set.
+
+Each PR workflow can reuse a check that passed on an earlier merge tree for
+the same PR, base and source repository. The selector verifies the merge
+commit and the successful jobs and steps through GitHub Actions, then checks
+whether the tree diff affects that check. A skipped job or step adds no
+coverage. The selector can look back past an intervening failed, canceled or
+skipped run and still checks the whole delta from the proven tree. Historical
+proof is limited to first attempts, unchanged CI definitions, unchanged
+dependency configuration and up to 12 recent successful runs per workflow.
+A change of base commit or branch invalidates earlier proof. When the selector
+finds no usable proof in the current head's ancestry, it uses the complete PR
+diff. Changed-file Go formatting always uses the complete PR diff when
+selected. The selector logs the run, attempt and merge commit used as evidence.
+
+Go PRs can narrow the matrix when their only Go inputs are edits to existing
+test files in the package directories listed in [the checks selector](scripts/ci/checks-scope.mjs).
+They run the owning shards and the remaining-packages shard, which includes
+repository-wide tests, on all three platforms. Core test edits select all
+three core shards because the test binaries share source and setup. Production
+source, fixtures, shared inputs, and additions, deletions or renames of Go
+tests use the full matrix. Main pushes still warm every Go shard's caches.
+
+Go lint and repository policies share one runner. Go test-only edits select
+Go lint, changed-file formatting, architecture, path and literal checks.
+Go tests under `internal/` and `cmd/upbrr/` also select logging policy.
+Frontend TS/TSX selects architecture. Frontend `.test.ts` and `.test.tsx`
+files also select logging policy. Generated transport types and correction
+choices select their generation checks. Logging reporter edits run the
+publisher tests without setting up Go. The trusted logging count report still
+follows each completed PR logging-policy workflow.
+
+Shared or unclassified paths use conservative defaults. Unreadable diffs or
+failed selectors run the applicable checks in full, and manual runs cover all
+suites. Selected frontend checks and Go policies can still report results
+after another check fails.
 
 ## How to contribute
 
@@ -297,7 +337,7 @@ make frontend-bundle  # Vite bundle only
 
 ### End-to-end checks
 
-Each of the four Ubuntu Playwright shards is eligible as soon as the PR workflow starts. Each checks the full merge-base diff before installing tools or building the embedded app. Go unit tests, Vitest specs and their known test-only helpers can skip Playwright while their owning unit checks run. Runtime, build and normal E2E changes select all four shards, including deleted files and either side of a rename. Manual runs and unreadable diffs run the full suite. See [the E2E selector](scripts/ci/e2e-scope.mjs) for path selection. A trusted main job seeds the shared compilation, FFmpeg and Chromium caches used by the PR shards.
+One job selects the Ubuntu Playwright shards from the PR diff and any verified earlier E2E results. Go unit tests, Vitest specs and their known test-only helpers can skip Playwright while their owning unit checks run. Edits to existing, known E2E specs select shard 1 for the four projects it owns, all three web-full-upload shards for that project's spec, or both groups when both are affected. Runtime, build, shared harness and unclassified E2E inputs use all four shards, as do spec additions, deletions and renames. Manual runs, unreadable PR diffs and selector failures run the full suite. See [the E2E selector](scripts/ci/e2e-scope.mjs) for path selection. A trusted main job seeds the shared compilation, FFmpeg and Chromium caches used by the PR shards.
 
 Before local E2E validation, fetch the PR target branch and inspect the branch diff from its merge base, staged changes, unstaged changes, and untracked files. For a target of `origin/main` (use `upstream/main` for a fork when appropriate):
 
