@@ -7744,7 +7744,6 @@ func (m *Module) mutateDescriptionOverride(
 	for index := range current.Descriptions {
 		if strings.EqualFold(strings.TrimSpace(current.Descriptions[index].GroupKey), groupKey) {
 			targetIndex = index
-			groupKey = current.Descriptions[index].GroupKey
 			break
 		}
 	}
@@ -7759,33 +7758,9 @@ func (m *Module) mutateDescriptionOverride(
 	if !ok {
 		return CommandResult{}, ErrPrivateResourceUnavailable
 	}
+	target := current.Descriptions[targetIndex]
 	instructions = cloneDescriptionInstructions(instructions)
-	matchedOverride := false
-	overrides := make([]api.DescriptionOverrideInput, 0, len(instructions.Overrides)+1)
-	for _, override := range instructions.Overrides {
-		if strings.EqualFold(strings.TrimSpace(override.GroupKey), groupKey) {
-			matchedOverride = true
-			if source != nil {
-				overrides = append(overrides, api.DescriptionOverrideInput{
-					GroupKey:   groupKey,
-					Source:     *source,
-					Final:      true,
-					TrackerIDs: slices.Clone(current.Descriptions[targetIndex].TrackerIDs),
-				})
-			}
-			continue
-		}
-		overrides = append(overrides, override)
-	}
-	if source != nil && !matchedOverride {
-		overrides = append(overrides, api.DescriptionOverrideInput{
-			GroupKey:   groupKey,
-			Source:     *source,
-			Final:      true,
-			TrackerIDs: slices.Clone(current.Descriptions[targetIndex].TrackerIDs),
-		})
-	}
-	instructions.Overrides = overrides
+	instructions.Overrides = editDescriptionOverrides(instructions.Overrides, target, source)
 	if err := instructions.Validate(); err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow validate description override: %w", err)
 	}
@@ -7824,27 +7799,57 @@ func (m *Module) mutateDescriptionOverride(
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow rebuild description group: %w", err)
 	}
-	var rebuiltTarget *api.RenderedDescription
-	for index := range rebuilt.Descriptions {
-		if strings.EqualFold(strings.TrimSpace(rebuilt.Descriptions[index].GroupKey), groupKey) {
-			rebuiltTarget = &rebuilt.Descriptions[index]
+	affectedTrackers := make(map[api.TrackerID]bool, len(target.TrackerIDs))
+	// A split or merge can change both tracker membership and display keys.
+	affectedGroups := map[string]bool{target.GroupKey: true}
+	for groups := slices.Concat(current.Descriptions, rebuilt.Descriptions); len(groups) > 0; {
+		remaining := slices.DeleteFunc(groups, func(desc api.RenderedDescription) bool {
+			if !affectedGroups[desc.GroupKey] && !slices.ContainsFunc(desc.TrackerIDs, func(id api.TrackerID) bool {
+				return affectedTrackers[id]
+			}) {
+				return false
+			}
+			affectedGroups[desc.GroupKey] = true
+			for _, id := range desc.TrackerIDs {
+				affectedTrackers[id] = true
+			}
+			return true
+		})
+		if len(remaining) == len(groups) {
 			break
 		}
+		groups = remaining
 	}
-	if rebuiltTarget == nil {
-		return CommandResult{}, fmt.Errorf("release workflow rebuild description group: %w", ErrPrivateResourceUnavailable)
+
+	var rebuiltTargets []api.RenderedDescription
+	rebuiltTrackers := make(map[api.TrackerID]bool, len(affectedTrackers))
+	for _, desc := range rebuilt.Descriptions {
+		if !affectedGroups[desc.GroupKey] {
+			continue
+		}
+		rebuiltTargets = append(rebuiltTargets, desc)
+		for _, id := range desc.TrackerIDs {
+			rebuiltTrackers[id] = true
+		}
 	}
 
 	updated := current
 	updated.HDRArtifacts = retainedHDRArtifacts
-	updated.Descriptions = append([]api.RenderedDescription(nil), current.Descriptions...)
-	updated.Descriptions[targetIndex] = *rebuiltTarget
+	updated.Descriptions = make([]api.RenderedDescription, 0, len(current.Descriptions))
+	for index, desc := range current.Descriptions {
+		switch {
+		case !affectedGroups[desc.GroupKey]:
+			updated.Descriptions = append(updated.Descriptions, desc)
+		case slices.ContainsFunc(desc.TrackerIDs, func(id api.TrackerID) bool { return !rebuiltTrackers[id] }):
+			return CommandResult{}, fmt.Errorf("release workflow rebuild description group: %w", ErrPrivateResourceUnavailable)
+		case index == targetIndex:
+			updated.Descriptions = append(updated.Descriptions, rebuiltTargets...)
+		}
+	}
 	updated.InputFingerprint = rebuilt.InputFingerprint
 	updated.TemplateFingerprint = rebuilt.TemplateFingerprint
 	updated.TrackerApproval = targets.TrackerApproval()
-	targetTrackers := make(map[api.TrackerID]struct{}, len(rebuiltTarget.TrackerIDs))
-	for _, trackerID := range rebuiltTarget.TrackerIDs {
-		targetTrackers[trackerID] = struct{}{}
+	for trackerID := range affectedTrackers {
 		delete(updated.HDRArtifacts, trackerID)
 		if artifacts := rebuilt.HDRArtifacts[trackerID]; len(artifacts) > 0 {
 			if updated.HDRArtifacts == nil {
@@ -7855,23 +7860,23 @@ func (m *Module) mutateDescriptionOverride(
 	}
 	updated.TrackerResults = make([]api.DescriptionTrackerResult, 0, len(current.TrackerResults))
 	for _, result := range current.TrackerResults {
-		if _, target := targetTrackers[result.TrackerID]; !target {
+		if !affectedTrackers[result.TrackerID] {
 			updated.TrackerResults = append(updated.TrackerResults, result)
 		}
 	}
 	for _, result := range rebuilt.TrackerResults {
-		if _, target := targetTrackers[result.TrackerID]; target {
+		if affectedTrackers[result.TrackerID] {
 			updated.TrackerResults = append(updated.TrackerResults, result)
 		}
 	}
 	updated.Failures = make([]api.WorkflowFailure, 0, len(current.Failures)+len(rebuilt.Failures))
 	for _, failure := range current.Failures {
-		if _, target := targetTrackers[failure.TrackerID]; !target {
+		if !affectedTrackers[failure.TrackerID] {
 			updated.Failures = append(updated.Failures, failure)
 		}
 	}
 	for _, failure := range rebuilt.Failures {
-		if _, target := targetTrackers[failure.TrackerID]; target {
+		if affectedTrackers[failure.TrackerID] {
 			updated.Failures = append(updated.Failures, failure)
 		}
 	}
@@ -7905,6 +7910,42 @@ func (m *Module) mutateDescriptionOverride(
 		}
 	}
 	return result, nil
+}
+
+func editDescriptionOverrides(overrides []api.DescriptionOverrideInput, target api.RenderedDescription, source *string) []api.DescriptionOverrideInput {
+	retained := make([]api.DescriptionOverrideInput, 0, len(overrides)+1)
+	for _, override := range overrides {
+		if len(override.TrackerIDs) == 0 {
+			if strings.EqualFold(strings.TrimSpace(override.GroupKey), strings.TrimSpace(target.GroupKey)) {
+				continue
+			}
+		} else {
+			override.TrackerIDs = slices.DeleteFunc(slices.Clone(override.TrackerIDs), func(id api.TrackerID) bool {
+				return slices.Contains(target.TrackerIDs, api.TrackerID(strings.ToUpper(strings.TrimSpace(string(id)))))
+			})
+			if len(override.TrackerIDs) == 0 {
+				continue
+			}
+		}
+		retained = append(retained, override)
+	}
+	if source == nil {
+		return retained
+	}
+	key := target.GroupKey
+	// A retained override can still own the display key for other trackers.
+	base, _, _ := strings.Cut(key, "|")
+	for variant := 2; slices.ContainsFunc(retained, func(override api.DescriptionOverrideInput) bool {
+		return strings.EqualFold(strings.TrimSpace(override.GroupKey), strings.TrimSpace(key))
+	}); variant++ {
+		key = fmt.Sprintf("%s|variant:%d|global", base, variant)
+	}
+	return append(retained, api.DescriptionOverrideInput{
+		GroupKey:   key,
+		TrackerIDs: slices.Clone(target.TrackerIDs),
+		Source:     *source,
+		Final:      true,
+	})
 }
 
 func validateDescriptionBuild(projections api.TrackerReleaseProjectionSet, snapshot api.DescriptionSet) error {

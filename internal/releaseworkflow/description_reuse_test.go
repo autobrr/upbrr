@@ -9,9 +9,110 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/autobrr/upbrr/pkg/api"
 )
+
+func TestEditDescriptionOverridesMatchesMergedGroupByTracker(t *testing.T) {
+	t.Parallel()
+	target := api.RenderedDescription{GroupKey: "unit3d", TrackerIDs: []api.TrackerID{"AITHER", "BLU"}}
+	dp := api.DescriptionOverrideInput{
+		GroupKey:   "dp",
+		TrackerIDs: []api.TrackerID{"DP"},
+		Source:     "DP edit",
+		Final:      true,
+	}
+	overrides := []api.DescriptionOverrideInput{
+		{
+			GroupKey:   "unit3d|aither|tracker:AITHER",
+			TrackerIDs: []api.TrackerID{"AITHER"},
+			Source:     "AITHER note",
+		},
+		{
+			GroupKey:   "unit3d|blu|tracker:BLU",
+			TrackerIDs: []api.TrackerID{"BLU"},
+			Source:     "BLU edit",
+			Final:      true,
+		},
+		dp,
+	}
+	if reset := editDescriptionOverrides(overrides, target, nil); !reflect.DeepEqual(reset, []api.DescriptionOverrideInput{dp}) {
+		t.Fatalf("reset left unexpected overrides: %+v", reset)
+	}
+	edit := "Replacement edit"
+	want := []api.DescriptionOverrideInput{dp, {
+		GroupKey:   target.GroupKey,
+		TrackerIDs: target.TrackerIDs,
+		Source:     edit,
+		Final:      true,
+	}}
+	if saved := editDescriptionOverrides(overrides, target, &edit); !reflect.DeepEqual(saved, want) {
+		t.Fatalf("save left unexpected overrides: %+v", saved)
+	}
+}
+
+func TestResetDescriptionOverrideRejoinsSiblingGroup(t *testing.T) {
+	t.Parallel()
+	module, _, _ := newCompositeUploadTestModule(t)
+	module.descriptionBuilder = descriptionRegroupingBuilderFake{&descriptionBuilderFake{testing: t}}
+	request := compositeUploadTestRequest(true, api.ReleaseWorkflowUploadModeDebug, "description-regroup")
+	request.Trackers.Include = []api.TrackerID{"ALPHA", "BETA", "GAMMA"}
+	started, err := module.StartUpload(t.Context(), testOwnerID, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := approveCompositeUploadTrackers(t, module, waitCompositeUploadTestOperation(t, module, started),
+		request.Trackers.Include, "description-regroup-approval")
+	override := api.DescriptionOverrideInput{
+		GroupKey:   "alpha|variant:2|global",
+		TrackerIDs: []api.TrackerID{"ALPHA", "BETA"},
+		Source:     "Edited description",
+		Final:      true,
+	}
+	current = executeCommand(t, module, GenerateDescriptionsCommand{
+		WorkflowID:       current.Workflow.ID,
+		ExpectedRevision: current.Workflow.Revision,
+		Instructions:     api.DescriptionInstructions{Overrides: []api.DescriptionOverrideInput{override}},
+	})
+	if groups := current.Descriptions.Descriptions; len(groups) != 2 || groups[1].Source != override.Source {
+		t.Fatalf("expected a separate edited group, got %+v", groups)
+	}
+	reset := executeCommand(t, module, ResetDescriptionOverrideCommand{
+		WorkflowID:       current.Workflow.ID,
+		ExpectedRevision: current.Workflow.Revision,
+		Descriptions:     *current.Workflow.Descriptions,
+		GroupKey:         override.GroupKey,
+	})
+	if groups := reset.Descriptions.Descriptions; len(groups) != 1 ||
+		!slices.Equal(groups[0].TrackerIDs, request.Trackers.Include) || groups[0].Source != "Example description for alpha." {
+		t.Fatalf("reset did not publish the reunited default group: %+v", groups)
+	}
+}
+
+type descriptionRegroupingBuilderFake struct{ *descriptionBuilderFake }
+
+func (b descriptionRegroupingBuilderFake) Build(ctx context.Context, release api.ReleaseRef,
+	projections api.TrackerReleaseProjectionSet, media api.MediaArtifactSet, private any, instructions api.DescriptionInstructions,
+	now time.Time,
+) (api.DescriptionSet, error) {
+	built, err := b.descriptionBuilderFake.Build(ctx, release, projections, media, private, instructions, now)
+	if err != nil || len(instructions.Overrides) == 0 {
+		return built, err
+	}
+	override := instructions.Overrides[0]
+	built.Descriptions[0].TrackerIDs = slices.DeleteFunc(built.Descriptions[0].TrackerIDs, func(id api.TrackerID) bool {
+		return slices.Contains(override.TrackerIDs, id)
+	})
+	built.Descriptions = append(built.Descriptions, api.RenderedDescription{
+		GroupKey:           override.GroupKey,
+		TrackerIDs:         override.TrackerIDs,
+		Source:             override.Source,
+		Rendered:           "<p>" + override.Source + "</p>",
+		ContentFingerprint: testFingerprint(b.testing, "edited-group"),
+	})
+	return built, nil
+}
 
 func TestDescriptionCacheFailureAllowsNewKeyRetryAtOriginalRevision(t *testing.T) {
 	t.Parallel()

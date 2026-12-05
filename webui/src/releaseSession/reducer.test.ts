@@ -172,8 +172,8 @@ describe("sessionReducer upload intent", () => {
     });
     state = sessionReducer(state, {
       type: "description_edited",
-      groupKey: "unit3d",
-      raw: "unsaved",
+      draftKey: "aither-draft",
+      draft: { groupKey: "unit3d", trackerIds: ["AITHER"], raw: "unsaved" },
     });
     state = {
       ...state,
@@ -185,8 +185,7 @@ describe("sessionReducer upload intent", () => {
     });
     expect(refreshed.descriptions).toBe(state.descriptions);
     const changed = sessionReducer(state, { type: "trackers_received", trackers: ["AITHER"] });
-    expect(changed.descriptions.rawByGroup).toEqual({});
-    expect(changed.descriptions.dirtyGroups).toEqual([]);
+    expect(changed.descriptions.drafts).toEqual({});
     expect(changed.descriptions.renderedByGroup).toEqual({});
   });
 
@@ -214,11 +213,11 @@ describe("sessionReducer upload intent", () => {
       let state = sessionReducer(initial, action);
       state = sessionReducer(state, {
         type: "description_edited",
-        groupKey: "unit3d",
-        raw: "unsaved",
+        draftKey: "aither-draft",
+        draft: { groupKey: "unit3d", trackerIds: ["AITHER"], raw: "unsaved" },
       });
       const refreshed = sessionReducer(state, action);
-      expect(refreshed.descriptions.rawByGroup.unit3d).toBe("unsaved");
+      expect(refreshed.descriptions.drafts["aither-draft"]?.raw).toBe("unsaved");
       const nextSnapshot = change.includes("workflow")
         ? { ...snapshot, revision: 2, current: current("workflow-two", 1) }
         : snapshot;
@@ -239,11 +238,10 @@ describe("sessionReducer upload intent", () => {
             }
           : {}),
       });
-      expect(changed.descriptions.rawByGroup).toEqual({});
-      expect(changed.descriptions.dirtyGroups).toEqual([]);
+      expect(changed.descriptions.drafts).toEqual({});
       if (change === "unfinished workflow") {
         const completed = sessionReducer(changed, { ...action, snapshot: nextSnapshot });
-        expect(completed.descriptions.rawByGroup).toEqual({});
+        expect(completed.descriptions.drafts).toEqual({});
       }
     },
   );
@@ -274,8 +272,8 @@ describe("sessionReducer upload intent", () => {
     let state = sessionReducer(initial, action);
     state = sessionReducer(state, {
       type: "description_edited",
-      groupKey: "unit3d",
-      raw: "old generation draft",
+      draftKey: "aither-draft",
+      draft: { groupKey: "unit3d", trackerIds: ["AITHER"], raw: "old generation draft" },
     });
     const priorSessionRevision = state.sessionRevision;
     const screenshotRevision = state.screenshots.revision + 1;
@@ -290,7 +288,7 @@ describe("sessionReducer upload intent", () => {
       status: "ready",
       current: workflow(2),
     });
-    expect(state.descriptions.rawByGroup).toEqual({});
+    expect(state.descriptions.drafts).toEqual({});
     expect(state.sessionRevision).toBe(priorSessionRevision + 1);
     state = sessionReducer(state, {
       type: "screenshot_previewed",
@@ -301,15 +299,15 @@ describe("sessionReducer upload intent", () => {
     expect(state.screenshots.previewImage).toBe("");
     state = sessionReducer(state, {
       type: "description_edited",
-      groupKey: "unit3d",
-      raw: "new generation draft",
+      draftKey: "aither-draft",
+      draft: { groupKey: "unit3d", trackerIds: ["AITHER"], raw: "new generation draft" },
     });
     state = sessionReducer(state, {
       ...action,
       snapshot: { ...action.snapshot, current: workflow(2) },
       preview: preview(sourcePath, 2),
     });
-    expect(state.descriptions.rawByGroup.unit3d).toBe("new generation draft");
+    expect(state.descriptions.drafts["aither-draft"]?.raw).toBe("new generation draft");
     expect(state.sessionRevision).toBe(priorSessionRevision + 1);
   });
 
@@ -334,8 +332,8 @@ describe("sessionReducer upload intent", () => {
     let state = sessionReducer(initial, action);
     state = sessionReducer(state, {
       type: "description_edited",
-      groupKey: "unit3d",
-      raw: "unsaved",
+      draftKey: "aither-draft",
+      draft: { groupKey: "unit3d", trackerIds: ["AITHER"], raw: "unsaved" },
     });
     const capturedInputEditRevision = state.inputEditRevision;
     state = sessionReducer(state, {
@@ -350,7 +348,7 @@ describe("sessionReducer upload intent", () => {
     expect(state.sourceDraft).toBe("C:\\media\\Next.Release.2026.mkv");
     expect(state.selectedTrackers).toEqual(["BLU"]);
     expect(state.preparationDirty).toBe(false);
-    expect(state.descriptions.rawByGroup).toEqual({});
+    expect(state.descriptions.drafts).toEqual({});
   });
 
   it("retains an explicit source ID clear until preparation resolves the source again", () => {

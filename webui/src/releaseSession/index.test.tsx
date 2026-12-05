@@ -5041,7 +5041,6 @@ describe("useReleaseSession", () => {
           await reload();
         });
         expect(editor).toHaveValue("unsaved description");
-        expect(result.current.descriptions.view.dirtyGroups).toEqual(["unit3d"]);
       }
       fireEvent.change(editor, { target: { value: "" } });
       await act(async () => {
@@ -5061,20 +5060,35 @@ describe("useReleaseSession", () => {
     const saveDescriptionOverride = vi
       .fn()
       .mockResolvedValueOnce(withDescription(8, "edited source"));
-    const resetDescriptionOverride = vi
-      .fn()
-      .mockResolvedValueOnce(withDescription(9, "regenerated source"));
+    const regenerated = withDescription(9, "regenerated source");
+    const resetDescriptionOverride = vi.fn().mockResolvedValueOnce({
+      ...regenerated,
+      descriptions: {
+        ...regenerated.descriptions!,
+        descriptions: [
+          { ...regenerated.descriptions!.descriptions[0], trackerIds: ["AITHER", "BLU"] },
+        ],
+      },
+    });
     window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);
+    const ports = portsFor({
+      resumeWorkflowID: workflowID,
+      workflow: workflowPorts({
+        current: async () => withDescription(7, "generated source"),
+        saveDescriptionOverride,
+        resetDescriptionOverride,
+      }),
+    });
+    function DescriptionEditor() {
+      const session = useReleaseSession();
+      return <DescriptionBuilderPage facet={session.descriptions} sourcePath="Example.mkv" />;
+    }
     const { result, unmount } = renderHook(useReleaseSession, {
-      wrapper: wrapperFor(
-        portsFor({
-          resumeWorkflowID: workflowID,
-          workflow: workflowPorts({
-            current: async () => withDescription(7, "generated source"),
-            saveDescriptionOverride,
-            resetDescriptionOverride,
-          }),
-        }),
+      wrapper: ({ children }) => (
+        <ReleaseSessionProvider ports={ports}>
+          {children}
+          <DescriptionEditor />
+        </ReleaseSessionProvider>
       ),
     });
 
@@ -5095,7 +5109,14 @@ describe("useReleaseSession", () => {
     );
     expect(result.current.descriptions.view.notice).toBe("Description saved.");
 
-    await act(() => result.current.descriptions.reset("unit3d"));
+    fireEvent.click(screen.getByRole("button", { name: "Expand BLU" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Raw description for BLU" }), {
+      target: { value: "unsaved BLU draft" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Expand AITHER" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reset group AITHER" }));
+    });
 
     expect(resetDescriptionOverride).toHaveBeenCalledWith(
       expect.anything(),
@@ -5108,6 +5129,16 @@ describe("useReleaseSession", () => {
       "regenerated source",
     );
     expect(result.current.descriptions.view.notice).toBe("Description reset.");
+    expect(screen.getByRole("textbox", { name: "Raw description for AITHER, BLU" })).toHaveValue(
+      "regenerated source",
+    );
+    expect(screen.getByRole("textbox", { name: "Unsaved draft for BLU" })).toHaveValue(
+      "unsaved BLU draft",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft for BLU" }));
+    expect(
+      screen.queryByRole("textbox", { name: "Unsaved draft for BLU" }),
+    ).not.toBeInTheDocument();
 
     unmount();
     window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
@@ -5276,7 +5307,7 @@ describe("useReleaseSession", () => {
       expect(result.current.descriptions.view.artifact?.descriptions[0]?.source).toBe(
         "edited source",
       );
-      expect(result.current.descriptions.view.dirtyGroups).toEqual([]);
+      expect(result.current.descriptions.view.rawByGroup).toEqual({});
     } finally {
       unmount();
       window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");

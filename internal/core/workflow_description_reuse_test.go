@@ -1491,6 +1491,10 @@ func TestWorkflowDescriptionReuseMigratesDPGroupAndResetsCleanly(t *testing.T) {
 func testWorkflowDescriptionReuseDPGroupMigration(t *testing.T, savedGroup, overrideGroup string, overrideTrackers []api.TrackerID, final bool) {
 	t.Helper()
 	f := newWorkflowDescriptionReuseFixture(t)
+	// Use stable fingerprint inputs while leaving media files in the test directory.
+	const sourcePath = "Example.Release.2026.mkv"
+	f.currentRelease.SourcePath = sourcePath
+	f.builder.config.MainSettings.DBPath = ""
 	// Simulate a saved release from before DP had its own description group.
 	f.projections.Projections = []api.TrackerReleaseProjection{
 		{
@@ -1526,10 +1530,14 @@ func testWorkflowDescriptionReuseDPGroupMigration(t *testing.T, savedGroup, over
 		Source:     savedEdit,
 		Final:      final,
 	}}
-	if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
-		t.Fatal(err)
-	}
-	f.repository.value.RendererVersion = "description-renderer-v19-paragraph-spacing"
+	f.repository.store(sourcePath, api.ReusableDescription{
+		RendererVersion: "description-renderer-v19-paragraph-spacing",
+		// Captured with the v5 writer at b2b6fa854^ using these synthetic inputs.
+		CompatibilityFingerprint: "1e53026504fc320f5bc3c841c2426746c07015f4f58891efb8675868c44acc42",
+		Descriptions:             f.snapshot.Descriptions,
+		TrackerResults:           f.snapshot.TrackerResults,
+		Overrides:                f.instructions.Overrides,
+	})
 
 	// Upgrade: DP now carries its dedicated "dp" description group.
 	f.projections.Projections[1].DescriptionGroup = "dp"
@@ -1593,18 +1601,37 @@ func testWorkflowDescriptionReuseDPGroupMigration(t *testing.T, savedGroup, over
 	if err != nil || rebuilt.Status != api.StageStatusCompleted {
 		t.Fatalf("rebuild after DP reset = %+v, err=%v", rebuilt, err)
 	}
+	clear(byTracker)
 	for _, desc := range rebuilt.Descriptions {
 		for _, trackerID := range desc.TrackerIDs {
-			switch trackerID {
-			case "AITHER":
-				if desc.Source != siblingSource {
-					t.Fatalf("DP reset altered sibling edit: %q", desc.Source)
-				}
-			case "DP":
-				if !strings.Contains(desc.Source, "Template v1") || strings.Contains(desc.Source, "Saved shared edit") {
-					t.Fatalf("DP reset did not regenerate default description: %q", desc.Source)
-				}
-			}
+			byTracker[trackerID] = desc
 		}
+	}
+	if sibling, ok := byTracker["AITHER"]; !ok || sibling.Source != siblingSource {
+		t.Fatalf("DP reset altered sibling edit: %q", sibling.Source)
+	}
+	if dp, ok := byTracker["DP"]; !ok || !strings.Contains(dp.Source, "Template v1") || strings.Contains(dp.Source, "Saved shared edit") {
+		t.Fatalf("DP reset did not regenerate default description: %q", dp.Source)
+	}
+}
+
+func TestAlignRestoredOverridesKeepsEditForFailedTracker(t *testing.T) {
+	t.Parallel()
+	overrides := []api.DescriptionOverrideInput{{
+		GroupKey:   "unit3d",
+		TrackerIDs: []api.TrackerID{"AITHER", "DP"},
+		Source:     "Saved shared note",
+	}}
+	rendered := []api.RenderedDescription{{GroupKey: "unit3d", TrackerIDs: []api.TrackerID{"AITHER"}}}
+	retained := alignRestoredOverridesToSnapshot(overrides, rendered)
+	if err := (api.DescriptionInstructions{Overrides: retained}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(retained) != 2 ||
+		retained[0].GroupKey != rendered[0].GroupKey ||
+		!slices.Equal(retained[0].TrackerIDs, []api.TrackerID{"AITHER"}) ||
+		!slices.Equal(retained[1].TrackerIDs, []api.TrackerID{"DP"}) ||
+		retained[0].Source != overrides[0].Source || retained[1].Source != overrides[0].Source {
+		t.Fatalf("partial rebuild lost or reassigned saved notes: %+v", retained)
 	}
 }

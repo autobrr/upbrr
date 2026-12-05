@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	dpImageTag      = regexp.MustCompile(`(?is)\[img(?:[=\s][^\]]*)?\](.*?)\[/img\]`)
+	dpImageTag      = regexp.MustCompile(`(?is)(\[img(?:[=\s][^\]]*)?\])(.*?)\[/img\]`)
 	dpComparisonTag = regexp.MustCompile(`(?is)\[comparison=([^\]]+)\](.*?)\[/comparison\]`)
 )
 
@@ -19,7 +19,11 @@ func normalizeDescriptionImages(value string) string {
 	return description.MapOutsideLiteralBlocks(value, func(value string) string {
 		value = dpComparisonTag.ReplaceAllStringFunc(value, resizeComparison)
 		return dpImageTag.ReplaceAllStringFunc(value, func(tag string) string {
-			body := dpImageTag.FindStringSubmatch(tag)[1]
+			parts := dpImageTag.FindStringSubmatch(tag)
+			body := description.BBCodeImageURL(parts[1])
+			if body == "" {
+				body = parts[2]
+			}
 			if strings.TrimSpace(body) == "" {
 				return tag
 			}

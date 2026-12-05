@@ -471,6 +471,12 @@ export type UploadedImagesFacet = Readonly<{
   remove(artifactID: string, host: string): Promise<boolean>;
 }>;
 
+export type DescriptionDraft = Readonly<{
+  groupKey: string;
+  trackerIds: readonly string[];
+  raw: string;
+}>;
+
 export type DescriptionsFacet = Readonly<{
   view: Readonly<{
     revision: number;
@@ -478,13 +484,14 @@ export type DescriptionsFacet = Readonly<{
     artifact?: DescriptionSet | null;
     rawByGroup: Readonly<Record<string, string>>;
     renderedByGroup: Readonly<Record<string, string>>;
-    dirtyGroups: readonly string[];
+    unmatchedDrafts: Readonly<Record<string, DescriptionDraft>>;
     staleReason: string;
     notice: string;
     error: string;
   }>;
   load(): Promise<boolean>;
   edit(groupKey: string, raw: string): void;
+  discardDraft(draftKey: string): void;
   render(groupKey: string): Promise<boolean>;
   save(groupKey: string): Promise<boolean>;
   reset(groupKey: string): Promise<boolean>;

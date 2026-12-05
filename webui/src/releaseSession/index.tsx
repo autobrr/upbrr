@@ -3017,27 +3017,47 @@ export function ReleaseSessionProvider({
         signal,
       ),
     );
-    if (completed) dispatch({ type: "description_dirty_cleared" });
+    if (completed) dispatch({ type: "description_draft_cleared" });
     return completed;
   };
 
-  // Unedited groups have no local raw entry; they keep the backend artifact source.
-  const descriptionSource = (key: string): string =>
-    state.descriptions.rawByGroup[key] ??
-    workflowView.current?.descriptions?.descriptions.find((group) => group.groupKey === key)
-      ?.source ??
-    "";
+  const descriptionSet = workflowView.current?.descriptions;
+  const descriptionEditors = new Map(
+    descriptionSet?.descriptions?.map((group) => [
+      group.groupKey,
+      {
+        group,
+        // Backend group keys can be reused with different tracker memberships.
+        draftKey: group.trackerIds?.length
+          ? JSON.stringify([...group.trackerIds].sort())
+          : group.groupKey,
+      },
+    ]),
+  );
+  const unmatchedDrafts = { ...state.descriptions.drafts };
+  const rawByGroup: Record<string, string> = {};
+  const renderedByGroup: Record<string, string> = {};
+  for (const [groupKey, { draftKey }] of descriptionEditors) {
+    const draft = unmatchedDrafts[draftKey];
+    if (draft) {
+      rawByGroup[groupKey] = draft.raw;
+      delete unmatchedDrafts[draftKey];
+    }
+    const rendered = state.descriptions.renderedByGroup[draftKey];
+    if (rendered !== undefined) renderedByGroup[groupKey] = rendered;
+  }
 
   const renderDescription = async (groupKey: string): Promise<boolean> => {
+    const key = groupKey.trim();
+    const editor = descriptionEditors.get(key);
+    if (!editor) return false;
     const command = beginWorkflow("descriptions", access.descriptions.reason);
     if (!command) return false;
-    const key = groupKey.trim();
     const inputRevision = state.descriptions.inputRevision;
     try {
       const html = await activePorts.descriptions.render(
-        descriptionSource(key),
-        workflowView.current?.descriptions?.descriptions.find((group) => group.groupKey === key)
-          ?.imagePreviews ?? {},
+        rawByGroup[key] ?? editor.group.source,
+        editor.group.imagePreviews ?? {},
         command.controller.signal,
       );
       if (command.controller.signal.aborted) return false;
@@ -3046,7 +3066,7 @@ export function ReleaseSessionProvider({
         sessionRevision: command.sessionRevision,
         revision: command.revision,
         inputRevision,
-        groupKey: key,
+        draftKey: editor.draftKey,
         html,
       });
       return !command.controller.signal.aborted;
@@ -3060,22 +3080,23 @@ export function ReleaseSessionProvider({
 
   const saveDescription = async (groupKey: string, reset: boolean): Promise<boolean> => {
     const key = groupKey.trim();
-    if (!key || !workflowView.current?.descriptions) return false;
+    const editor = descriptionEditors.get(key);
+    if (!editor) return false;
     const completed = await runBackendWorkflow((current, commandID, signal) =>
       reset
         ? activePorts.workflow.resetDescriptionOverride(current, key, commandID, signal)
         : activePorts.workflow.saveDescriptionOverride(
             current,
             key,
-            descriptionSource(key),
+            rawByGroup[key] ?? editor.group.source,
             commandID,
             signal,
           ),
     );
     if (completed) {
       dispatch({
-        type: "description_dirty_cleared",
-        groupKey: key,
+        type: "description_draft_cleared",
+        draftKey: editor.draftKey,
         notice: reset ? "Description reset." : "Description saved.",
       });
     }
@@ -4646,16 +4667,26 @@ export function ReleaseSessionProvider({
       view: {
         revision: state.descriptions.revision,
         status: workflowView.status,
-        artifact: workflowView.current?.descriptions || null,
-        rawByGroup: state.descriptions.rawByGroup,
-        renderedByGroup: state.descriptions.renderedByGroup,
-        dirtyGroups: state.descriptions.dirtyGroups,
+        artifact: descriptionSet || null,
+        rawByGroup,
+        renderedByGroup,
+        unmatchedDrafts,
         staleReason: state.descriptions.staleReason,
         notice: state.descriptions.notice,
         error: workflowView.failure?.Message || state.descriptions.error,
       },
       load: loadDescriptions,
-      edit: (groupKey, raw) => dispatch({ type: "description_edited", groupKey, raw }),
+      edit: (groupKey, raw) => {
+        const editor = descriptionEditors.get(groupKey.trim());
+        if (editor) {
+          dispatch({
+            type: "description_edited",
+            draftKey: editor.draftKey,
+            draft: { groupKey, trackerIds: editor.group.trackerIds || [], raw },
+          });
+        }
+      },
+      discardDraft: (draftKey) => dispatch({ type: "description_draft_cleared", draftKey }),
       render: renderDescription,
       save: (groupKey) => saveDescription(groupKey, false),
       reset: (groupKey) => saveDescription(groupKey, true),

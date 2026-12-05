@@ -822,10 +822,12 @@ func alignRestoredOverridesToSnapshot(
 		trackerIDs []api.TrackerID
 	}
 	aligned := make([]api.DescriptionOverrideInput, 0, len(descriptions))
+	rendered := make(map[api.TrackerID]bool)
 	for _, desc := range descriptions {
 		var groups []matchedGroup
 		groupBySemantic := make(map[overrideSemantic]int)
 		for _, trackerID := range desc.TrackerIDs {
+			rendered[trackerID] = true
 			idx := slices.IndexFunc(overrides, func(override api.DescriptionOverrideInput) bool {
 				return slices.ContainsFunc(override.TrackerIDs, func(candidate api.TrackerID) bool {
 					return strings.EqualFold(strings.TrimSpace(string(candidate)), string(trackerID))
@@ -847,27 +849,35 @@ func alignRestoredOverridesToSnapshot(
 		if len(groups) == 0 {
 			continue
 		}
-		if len(groups) == 1 {
-			aligned = append(aligned, api.DescriptionOverrideInput{
-				GroupKey:   desc.GroupKey,
-				TrackerIDs: groups[0].trackerIDs,
-				Source:     groups[0].override.Source,
-				Final:      groups[0].override.Final,
-			})
-			continue
-		}
 		base, _, _ := trackers.ParseDescriptionGroupKey(desc.GroupKey)
 		if base == "" {
 			base = strings.TrimSpace(desc.GroupKey)
 		}
 		for _, group := range groups {
-			aligned = append(aligned, api.DescriptionOverrideInput{
-				GroupKey:   alignedDistinctOverrideGroupKey(base, group.trackerIDs),
-				TrackerIDs: group.trackerIDs,
-				Source:     group.override.Source,
-				Final:      group.override.Final,
-			})
+			override := group.override
+			override.GroupKey = desc.GroupKey
+			override.TrackerIDs = group.trackerIDs
+			if len(groups) > 1 {
+				override.GroupKey = alignedDistinctOverrideGroupKey(base, group.trackerIDs)
+			}
+			aligned = append(aligned, override)
 		}
+	}
+	for _, override := range overrides {
+		override.TrackerIDs = slices.DeleteFunc(slices.Clone(override.TrackerIDs), func(trackerID api.TrackerID) bool {
+			return rendered[trackerID]
+		})
+		if len(override.TrackerIDs) == 0 {
+			continue
+		}
+		// A partial rebuild may give a previously shared key to the successful lanes.
+		if slices.ContainsFunc(aligned, func(current api.DescriptionOverrideInput) bool {
+			return strings.EqualFold(strings.TrimSpace(current.GroupKey), strings.TrimSpace(override.GroupKey))
+		}) {
+			base, _, _ := trackers.ParseDescriptionGroupKey(override.GroupKey)
+			override.GroupKey = alignedDistinctOverrideGroupKey(base, override.TrackerIDs)
+		}
+		aligned = append(aligned, override)
 	}
 	return aligned
 }

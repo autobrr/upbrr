@@ -18,11 +18,14 @@ type Props = {
   onImageOpen?: (url: string, alt: string) => void;
 };
 
-const groupLabel = (groupKey: string, trackers: string[]) => {
+const groupLabel = (groupKey: string, trackers: readonly string[]) => {
   if (trackers.length > 0) return trackers.join(", ");
   if (groupKey === "unit3d") return "Unit3D";
   return groupKey || "Description";
 };
+
+const editorStyle =
+  "min-h-[170px] w-full resize-y rounded-lg border border-border bg-card px-3 py-2 text-[0.95rem] leading-6 text-foreground";
 
 export default function DescriptionBuilderPage(props: Props) {
   const {
@@ -72,6 +75,34 @@ export default function DescriptionBuilderPage(props: Props) {
 
       {builderError ? <p className={pageStyle.error}>{builderError}</p> : null}
       {builderSaved ? <p className="mt-[9px] text-status-success">{builderSaved}</p> : null}
+
+      {Object.entries(view.unmatchedDrafts).map(([draftKey, draft]) => {
+        const label = groupLabel(draft.groupKey, draft.trackerIds);
+        return (
+          <section className={`${pageStyle.panel} grid gap-3`} key={draftKey}>
+            <h2>Unsaved draft for {label}</h2>
+            <p className="text-muted-foreground">
+              Tracker groups changed. You can copy this draft.
+            </p>
+            <textarea
+              aria-label={`Unsaved draft for ${label}`}
+              className={editorStyle}
+              value={draft.raw}
+              readOnly
+            />
+            <div>
+              <button
+                className="ghost"
+                type="button"
+                aria-label={`Discard draft for ${label}`}
+                onClick={() => facet.discardDraft(draftKey)}
+              >
+                Discard draft
+              </button>
+            </div>
+          </section>
+        );
+      })}
 
       {builderLoading && groups.length === 0 ? (
         <section className={pageStyle.panel}>
@@ -181,7 +212,7 @@ export default function DescriptionBuilderPage(props: Props) {
                     </div>
                     <textarea
                       aria-label={`Raw description for ${label}`}
-                      className="min-h-[170px] w-full resize-y rounded-lg border border-border bg-card px-3 py-2 text-[0.95rem] leading-6 text-foreground"
+                      className={editorStyle}
                       value={raw}
                       onChange={(event) => {
                         const nextValue = event.target.value;
