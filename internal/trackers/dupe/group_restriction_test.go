@@ -56,6 +56,33 @@ func TestGroupRestrictionIgnoresOnlyConfirmedDifferentGroups(t *testing.T) {
 			wantReason: "configured_other_group",
 		},
 		{
+			name: "display title suffix alone does not identify the group",
+			candidate: TrackerCandidate{
+				Name:            "Synthetic Series - Finale",
+				DisplayNameOnly: true,
+				Type:            "WEB-DL",
+				Resolution:      "1080p",
+				Season:          1,
+				Episode:         1,
+			},
+			want:       api.DupeRelationSameSlot,
+			wantReason: "same_tracker_slot",
+		},
+		{
+			name: "display title does not contradict a structured different group",
+			candidate: TrackerCandidate{
+				Name:            "Synthetic Series - Finale",
+				DisplayNameOnly: true,
+				Group:           "Other",
+				Type:            "WEB-DL",
+				Resolution:      "1080p",
+				Season:          1,
+				Episode:         1,
+			},
+			want:       api.DupeRelationCoexists,
+			wantReason: "configured_other_group",
+		},
+		{
 			name: "same group",
 			candidate: TrackerCandidate{
 				Name:       "Example.Show.S01E01.1080p.WEB-DL-NTb",

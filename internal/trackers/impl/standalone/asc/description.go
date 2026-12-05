@@ -5,36 +5,26 @@ package asc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/description"
-	"github.com/autobrr/upbrr/internal/httpclient"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	"github.com/autobrr/upbrr/internal/metadata/tmdb"
 	"github.com/autobrr/upbrr/internal/providerid"
-	"github.com/autobrr/upbrr/internal/redaction"
 	"github.com/autobrr/upbrr/internal/services/db"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/standalone"
 	"github.com/autobrr/upbrr/pkg/api"
 )
-
-type layoutData struct {
-	Images  map[string]string
-	Ratings []map[string]any
-}
 
 type richCreditItem struct {
 	ID          int    `json:"id"`
@@ -154,7 +144,7 @@ func fetchRichEpisode(ctx context.Context, client *tmdb.Client, tmdbID, season, 
 	return ep, nil
 }
 
-func buildDescription(ctx context.Context, meta api.UploadSubject, cfg config.Config, assets trackers.DescriptionAssets, layoutID string) string {
+func buildDescription(ctx context.Context, meta api.UploadSubject, cfg config.Config, assets trackers.DescriptionAssets) string {
 	if assets.Final {
 		return strings.TrimSpace(assets.Description)
 	}
@@ -162,7 +152,6 @@ func buildDescription(ctx context.Context, meta api.UploadSubject, cfg config.Co
 	if assets.Override && strings.TrimSpace(assets.Description) != "" {
 		return strings.TrimSpace(assets.Description)
 	}
-	layout, _ := fetchLayout(ctx, cfg.MainSettings.DBPath, meta, layoutID)
 
 	apiKey := strings.TrimSpace(cfg.MainSettings.TMDBAPI)
 	tmdbID := meta.Identity.TMDBID
@@ -190,17 +179,16 @@ func buildDescription(ctx context.Context, meta api.UploadSubject, cfg config.Co
 		}
 	}
 
-	return composeDescription(meta, cfg.Description, assets.Description, descriptionInputs{
-		layout:  layout,
+	rendered := composeDescription(meta, cfg.Description, assets.Description, descriptionInputs{
 		media:   richMedia,
 		cast:    richCast,
 		episode: richEpisode,
-		report:  buildMediaInfo(meta, cfg.MainSettings.DBPath),
+		report:  ascUploadMediaInfo(buildMediaInfo(meta, cfg.MainSettings.DBPath)),
 	})
+	return strings.TrimSpace(stripForeignDescriptionImages(rendered))
 }
 
 type descriptionInputs struct {
-	layout  layoutData
 	media   *richMediaResponse
 	cast    []richCreditItem
 	episode *richEpisodeDetails
@@ -213,7 +201,7 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 		overview.Hidden = false
 		defaults.ItemOptions["plot"] = overview
 	}
-	layout, richMedia, richCast, richEpisode := inputs.layout, inputs.media, inputs.cast, inputs.episode
+	richMedia, richCast, richEpisode := inputs.media, inputs.cast, inputs.episode
 	heading := func(key, text string) string { return description.Heading(defaults.Labels, "asc."+key, text) }
 	parts := []description.Section{{Text: "[center]"}}
 	appendPart := func(id, text string) {
@@ -222,34 +210,16 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 		}
 	}
 
-	for idx := 1; idx <= 3; idx++ {
-		if image := layout.Images[fmt.Sprintf("BARRINHA_CUSTOM_T_%d", idx)]; image != "" {
-			appendPart("", formatImage(image))
-		}
-	}
-	if image := layout.Images["BARRINHA_APRESENTA"]; image != "" {
-		appendPart("", formatImage(image))
-	}
 	appendPart("", "[size=3]"+resolveUploadTitle(meta)+"[/size]")
-
-	appendSection := func(id, key, content string) {
-		if strings.TrimSpace(content) == "" {
-			return
-		}
-		if image := layout.Images[key]; image != "" {
-			appendPart(id, formatImage(image))
-		}
-		appendPart(id, content)
-	}
 
 	// 1. Poster
 	if poster := resolvePoster(meta); poster != "" {
 		poster = strings.ReplaceAll(poster, "/t/p/original/", "/t/p/w500/")
-		appendSection("poster", "BARRINHA_CAPA", formatImage(poster))
+		appendPart("poster", formatImage(poster))
 	}
 
 	// 2. Overview
-	appendSection("plot", "BARRINHA_SINOPSE", resolveOverview(meta, standalone.QuestionnaireAnswers(meta, "ASC")))
+	appendPart("plot", resolveOverview(meta, standalone.QuestionnaireAnswers(meta, "ASC")))
 
 	// 3. Episode Specific Section
 	if categoryOf(meta) == "TV" && !meta.TVPack && meta.EpisodeInt > 0 {
@@ -270,7 +240,7 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 	}
 
 	// 4. Technical Sheet
-	appendSection("technical", "BARRINHA_FICHA_TECNICA", buildTechnicalSheet(meta, richMedia, defaults.Labels))
+	appendPart("technical", buildTechnicalSheet(meta, richMedia, defaults.Labels))
 
 	// 5. Production Companies
 	if prodComp := buildProductionCompanies(meta, defaults.Labels); prodComp != "" {
@@ -278,7 +248,7 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 	}
 
 	// 6. Cast
-	appendSection("cast", "BARRINHA_ELENCO", buildCastSection(meta, richCast))
+	appendPart("cast", buildCastSection(meta, richCast))
 
 	// 7. Seasons Section (TV Packs / TV Seasons list)
 	if tmdb := meta.ProviderMetadata.TMDB; categoryOf(meta) == "TV" && tmdb != nil && len(tmdb.PTBRSeasons) > 0 {
@@ -312,41 +282,25 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 			innerContent := strings.Join(innerContentParts, "\n")
 			seasonsContent = append(seasonsContent, fmt.Sprintf("\n[spoiler=%s]%s[/spoiler]\n", seasonName, innerContent))
 		}
-		appendSection("seasons", "BARRINHA_EPISODIOS", strings.Join(seasonsContent, ""))
+		appendPart("seasons", strings.Join(seasonsContent, ""))
 	}
 
 	// 8. Ratings Section
 	var ratingsList []map[string]any
-	ratingsList = append(ratingsList, layout.Ratings...)
-	hasIMDbRating := false
-	hasTMDbRating := false
-	for _, r := range ratingsList {
-		source, _ := r["Source"].(string)
-		if source == "Internet Movie Database" {
-			hasIMDbRating = true
-		}
-		if source == "TMDb" {
-			hasTMDbRating = true
-		}
-	}
-	if !hasIMDbRating && meta.ProviderMetadata.IMDB != nil && meta.ProviderMetadata.IMDB.Rating > 0 {
+	if meta.ProviderMetadata.IMDB != nil && meta.ProviderMetadata.IMDB.Rating > 0 {
 		ratingsList = append(ratingsList, map[string]any{
 			"Source": "Internet Movie Database",
 			"Value":  fmt.Sprintf("%.1f/10", meta.ProviderMetadata.IMDB.Rating),
 		})
 	}
-	if !hasTMDbRating && richMedia != nil && richMedia.VoteAverage > 0 {
+	if richMedia != nil && richMedia.VoteAverage > 0 {
 		ratingsList = append(ratingsList, map[string]any{
 			"Source": "TMDb",
 			"Value":  fmt.Sprintf("%.1f/10", richMedia.VoteAverage),
 		})
 	}
 
-	criticsKey := "BARRINHA_CRITICAS" //nolint:misspell
-	if categoryOf(meta) == "MOVIE" && layout.Images["BARRINHA_INFORMACOES"] != "" {
-		criticsKey = "BARRINHA_INFORMACOES"
-	}
-	appendSection("ratings", criticsKey, buildRatingsBBCode(meta, ratingsList))
+	appendPart("ratings", buildRatingsBBCode(meta, ratingsList))
 
 	// 9. MediaInfo/BDInfo
 	if media := inputs.report; media != "" {
@@ -359,120 +313,39 @@ func composeDescription(meta api.UploadSubject, defaults config.DescriptionSetti
 		appendPart("custom_header", customHeader)
 	}
 
-	for idx := 1; idx <= 3; idx++ {
-		if image := layout.Images[fmt.Sprintf("BARRINHA_CUSTOM_B_%d", idx)]; image != "" {
-			appendPart("", formatImage(image))
-		}
-	}
 	appendPart("", "[/center]")
 	appendPart("", "[center][url=https://github.com/autobrr/upbrr]Upload realizado via upbrr[/url][/center]")
 	return strings.TrimSpace(description.FormatSections(parts, defaults))
 }
 
-func fetchLayout(ctx context.Context, dbPath string, meta api.UploadSubject, layoutID string) (layoutData, error) {
-	cached, err := readLayoutCache(dbPath, layoutID)
-	if err == nil {
-		return cached, nil
-	}
-	cookies, _, err := LoadCookies(ctx, dbPath)
-	if err != nil {
-		return layoutData{}, err
-	}
-	form := url.Values{
-		"imdb":   {metautil.FirstNonEmptyTrimmed(resolveIMDbIDText(meta), "tt0013442")},
-		"layout": {metautil.FirstNonEmptyTrimmed(strings.TrimSpace(layoutID), "2")},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/search.php", strings.NewReader(form.Encode()))
-	if err != nil {
-		return layoutData{}, fmt.Errorf("trackers: ASC create layout request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", userAgent)
-	for _, cookie := range cookies {
-		req.AddCookie(cookie)
-	}
-	resp, err := httpclient.New(httpclient.DefaultTimeout).Do(req)
-	if err != nil {
-		return layoutData{}, fmt.Errorf("trackers: ASC fetch layout: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return layoutData{}, fmt.Errorf("layout fetch status %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return layoutData{}, fmt.Errorf("trackers: ASC read layout response: %w", err)
-	}
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return layoutData{}, fmt.Errorf("trackers: ASC unmarshal layout response: %s", redaction.RedactValue(err.Error(), nil))
-	}
-	var raw map[string]any
-	if err := json.Unmarshal(payload["ASC"], &raw); err != nil {
-		return layoutData{}, fmt.Errorf("trackers: ASC unmarshal layout data: %s", redaction.RedactValue(err.Error(), nil))
-	}
-	layout := normalizeLayout(raw)
-	_ = writeLayoutCache(dbPath, layoutID, payload["ASC"])
-	return layout, nil
-}
+var ascDescriptionImage = regexp.MustCompile(`(?is)\[img(?:=[^\]]*)?\]\s*(.*?)\s*\[/img\]`)
+var ascEmptyImageLink = regexp.MustCompile(`(?is)\[url=[^\]]*\]\s*\[/url\]`)
 
-func normalizeLayout(raw map[string]any) layoutData {
-	layout := layoutData{Images: make(map[string]string)}
-	for key, value := range raw {
-		if strings.HasPrefix(key, "BARRINHA_") {
-			text := strings.TrimSpace(fmt.Sprint(value))
-			if text != "" && text != "<nil>" {
-				layout.Images[key] = text
-			}
+func hasForeignImages(description string) bool {
+	for _, match := range ascDescriptionImage.FindAllStringSubmatch(description, -1) {
+		if !ascHostedImage(match[1]) {
+			return true
 		}
 	}
-	if ratingsVal, ok := raw["Ratings"]; ok {
-		if ratingsSlice, ok := ratingsVal.([]any); ok {
-			for _, r := range ratingsSlice {
-				if rMap, ok := r.(map[string]any); ok {
-					layout.Ratings = append(layout.Ratings, rMap)
-				}
-			}
+	return false
+}
+
+func stripForeignDescriptionImages(description string) string {
+	return ascEmptyImageLink.ReplaceAllString(ascDescriptionImage.ReplaceAllStringFunc(description, func(tag string) string {
+		if ascHostedImage(ascDescriptionImage.FindStringSubmatch(tag)[1]) {
+			return tag
 		}
-	}
-	return layout
-}
-
-func readLayoutCache(dbPath string, layoutID string) (layoutData, error) {
-	payload, err := os.ReadFile(layoutCachePath(dbPath, layoutID))
-	if err != nil {
-		return layoutData{}, fmt.Errorf("trackers: ASC read layout cache: %w", err)
-	}
-	var raw map[string]any
-	if err := json.Unmarshal(payload, &raw); err != nil {
-		return layoutData{}, fmt.Errorf("trackers: ASC unmarshal layout cache: %w", err)
-	}
-	return normalizeLayout(raw), nil
-}
-
-func writeLayoutCache(dbPath string, layoutID string, payload []byte) error {
-	path := layoutCachePath(dbPath, layoutID)
-	if path == "" {
-		return errors.New("missing layout cache path")
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("trackers: ASC create layout cache dir: %w", err)
-	}
-	if err := os.WriteFile(path, payload, 0o600); err != nil {
-		return fmt.Errorf("trackers: ASC write layout cache: %w", err)
-	}
-	return nil
-}
-
-func layoutCachePath(dbPath string, layoutID string) string {
-	if strings.TrimSpace(dbPath) == "" {
 		return ""
+	}), "")
+}
+
+func ascHostedImage(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return false
 	}
-	cacheRoot, err := db.Subdir(dbPath, "cache")
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(cacheRoot, "asc_layout_"+metautil.FirstNonEmptyTrimmed(strings.TrimSpace(layoutID), "2")+".json")
+	host := strings.ToLower(parsed.Hostname())
+	return host == siteHost || strings.HasSuffix(host, "."+siteHost)
 }
 
 func buildTechnicalSheet(meta api.UploadSubject, richMedia *richMediaResponse, labels map[string]string) string {
@@ -611,27 +484,14 @@ func buildCastSection(meta api.UploadSubject, richCast []richCreditItem) string 
 }
 
 func buildRatingsBBCode(meta api.UploadSubject, ratingsList []map[string]any) string {
-	if len(ratingsList) == 0 {
-		return ""
-	}
-	ratingsMap := map[string]string{
-		"Internet Movie Database": "[img]https://i.postimg.cc/Pr8Gv4RQ/IMDB.png[/img]",
-		"Rotten Tomatoes":         "[img]https://i.postimg.cc/rppL76qC/rotten.png[/img]",
-		"Metacritic":              "[img]https://i.postimg.cc/SKkH5pNg/Metacritic45x45.png[/img]",
-		"TMDb":                    "[img]https://i.postimg.cc/T13yyzyY/tmdb.png[/img]",
-	}
 	var parts []string
 	for _, rating := range ratingsList {
 		source, _ := rating["Source"].(string)
 		valueRaw := rating["Value"]
-		if source == "" || valueRaw == nil {
+		if valueRaw == nil {
 			continue
 		}
-		value := strings.TrimSpace(fmt.Sprint(valueRaw))
-		imgTag, ok := ratingsMap[source]
-		if !ok {
-			continue
-		}
+		label := source
 		switch source {
 		case "Internet Movie Database":
 			imdbURL := ""
@@ -641,14 +501,19 @@ func buildRatingsBBCode(meta api.UploadSubject, ratingsList []map[string]any) st
 			if imdbURL == "" && meta.Identity.IMDBID > 0 {
 				imdbURL = providerid.IMDb(meta.Identity.IMDBID).URL()
 			}
-			parts = append(parts, fmt.Sprintf("\n[url=%s]%s[/url]\n[b]%s[/b]\n", imdbURL, imgTag, value))
+			if imdbURL != "" {
+				label = fmt.Sprintf("[url=%s]%s[/url]", imdbURL, source)
+			}
 		case "TMDb":
-			category := strings.ToLower(categoryOf(meta))
-			tmdbID := meta.Identity.TMDBID
-			parts = append(parts, fmt.Sprintf("[url=https://www.themoviedb.org/%s/%d]%s[/url]\n[b]%s[/b]\n", category, tmdbID, imgTag, value))
+			if tmdbID := meta.Identity.TMDBID; tmdbID > 0 {
+				category := strings.ToLower(categoryOf(meta))
+				label = fmt.Sprintf("[url=https://www.themoviedb.org/%s/%d]%s[/url]", category, tmdbID, source)
+			}
+		case "Rotten Tomatoes", "Metacritic":
 		default:
-			parts = append(parts, fmt.Sprintf("%s\n[b]%s[/b]\n", imgTag, value))
+			continue
 		}
+		parts = append(parts, fmt.Sprintf("%s [b]%s[/b]", label, strings.TrimSpace(fmt.Sprint(valueRaw))))
 	}
 	return strings.Join(parts, "\n")
 }
@@ -708,7 +573,7 @@ func prepareDescription(ctx context.Context, req trackers.PreparationInput) (tra
 	if err != nil {
 		assets = trackers.DescriptionAssets{}
 	}
-	description := buildDescription(ctx, req.Meta, req.Runtime.DescriptionConfig(), assets, req.TrackerConfig.CustomLayout)
+	description := buildDescription(ctx, req.Meta, req.Runtime.DescriptionConfig(), assets)
 	return trackers.DescriptionResult{
 		Group:       "asc",
 		Description: strings.TrimSpace(description),
@@ -724,7 +589,7 @@ func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLay
 		}
 	}
 	return []trackers.DescriptionLayoutItem{
-		{Label: "Tracker layout banner and release title"},
+		{Label: "Release title"},
 		{
 			ID:         "poster",
 			Label:      "Poster",
@@ -805,7 +670,6 @@ func renderDescriptionSample(
 	_ config.TrackerConfig,
 ) (string, error) {
 	inputs := descriptionInputs{
-		layout: layoutData{Images: map[string]string{"BARRINHA_APRESENTA": sample.Subject.ProviderMetadata.TMDB.Logo}},
 		report: sample.Report,
 	}
 	return composeDescription(sample.Subject, defaults, sample.Assets.Description, inputs), nil

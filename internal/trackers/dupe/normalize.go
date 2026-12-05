@@ -321,6 +321,10 @@ func normalizeTargetFacts(target api.TrackerDuplicateTarget) normalizedFacts {
 
 func normalizeCandidateFacts(candidate TrackerCandidate) normalizedFacts {
 	title := parseReleaseTitle(candidate.Name, FactOriginTrackerTitle)
+	if candidate.DisplayNameOnly {
+		// A display title's suffix is not release-group evidence.
+		title.Group = ""
+	}
 	typeValue := candidate.Type
 	typeSourceField := "type"
 	if candidate.CanonicalType != "" {
@@ -341,12 +345,7 @@ func normalizeCandidateFacts(candidate TrackerCandidate) normalizedFacts {
 			FactOriginTrackerAPI,
 			FactOriginTrackerTitle,
 		),
-		Resolution: mergeResolutionFact(
-			canonicalResolution(candidate.Resolution),
-			title.Resolution,
-			FactOriginTrackerAPI,
-			FactOriginTrackerTitle,
-		),
+		Resolution: candidateResolutionFact(candidate, title.Resolution),
 		Codec: mergeStructuredAndTitleFact(
 			canonicalCodec(candidate.Codec),
 			"codec",
@@ -1394,6 +1393,18 @@ const (
 	resolutionOverlapping
 	resolutionDisjoint
 )
+
+func candidateResolutionFact(candidate TrackerCandidate, title string) Fact {
+	if len(candidate.ResolutionConflicts) > 0 {
+		return Fact{
+			Status:         FactContradictory,
+			Origin:         FactOriginTrackerAPI,
+			SourceFields:   []string{"resolution"},
+			Contradictions: slices.Clone(candidate.ResolutionConflicts),
+		}
+	}
+	return mergeResolutionFact(canonicalResolution(candidate.Resolution), title, FactOriginTrackerAPI, FactOriginTrackerTitle)
+}
 
 func mergeResolutionFact(structured string, title string, structuredOrigin FactOrigin, titleOrigin FactOrigin) Fact {
 	structured = strings.TrimSpace(structured)

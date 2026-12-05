@@ -399,7 +399,6 @@ type TrackerConfig struct {
 	FaviconURL          string `yaml:"favicon_url" json:"FaviconURL"`
 	GuruTrump           bool   `yaml:"guru_trump" json:"GuruTrump"`
 	UploaderStatus      bool   `yaml:"uploader_status" json:"UploaderStatus"`
-	CustomLayout        string `yaml:"custom_layout" json:"CustomLayout"`
 	TagForCustomRelease string `yaml:"tag_for_custom_release" json:"TagForCustomRelease"`
 	CheckForRules       bool   `yaml:"check_for_rules" json:"CheckForRules"`
 	ModQ                bool   `yaml:"modq" json:"ModQ"`

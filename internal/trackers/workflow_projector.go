@@ -443,6 +443,10 @@ func applyWorkflowProjectionRequirements(
 				}
 			}
 		}
+		if minimum := descriptor.WorkflowMedia.LocalScreenshotCount; minimum > 0 {
+			projection.Artifacts.LocalScreenshotsOnly = true
+			projection.Artifacts.ScreenshotCount = max(projection.Artifacts.ScreenshotCount, minimum)
+		}
 	}
 	projection.Artifacts.Description = descriptor.UploadContentMode.UsesDescription()
 	projection.Artifacts.AllowEmptyDescription = descriptor.UploadContentMode == UploadContentModeOptionalDescription
@@ -508,7 +512,7 @@ func safeTrackerConfigFingerprint(trackerConfig config.TrackerConfig) (api.Workf
 		HasLogin           bool
 		HasPasskey         bool
 		UploaderStatus     bool
-		CustomLayout       string
+		CustomLayout       string // Retain the legacy zero field for compatible review fingerprints.
 		TagForCustom       string
 		CheckForRules      bool
 		ModQ               bool
@@ -536,7 +540,6 @@ func safeTrackerConfigFingerprint(trackerConfig config.TrackerConfig) (api.Workf
 		HasLogin:           strings.TrimSpace(trackerConfig.Username) != "" && strings.TrimSpace(trackerConfig.Password) != "",
 		HasPasskey:         strings.TrimSpace(trackerConfig.Passkey) != "",
 		UploaderStatus:     trackerConfig.UploaderStatus,
-		CustomLayout:       trackerConfig.CustomLayout,
 		TagForCustom:       trackerConfig.TagForCustomRelease,
 		CheckForRules:      trackerConfig.CheckForRules,
 		ModQ:               trackerConfig.ModQ,
