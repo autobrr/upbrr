@@ -1,10 +1,12 @@
 // Copyright (c) 2025-2026, Audionut and the autobrr contributors.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { changedFiles } from "./changed-paths.mjs";
 import { isFrontendUnitTest } from "./e2e-scope.mjs";
+import { goTestConsumers } from "./go-test-impact.mjs";
 
 export const frontendChecks = [
   "frontend_lint",
@@ -22,17 +24,20 @@ export const allGoShards = [
   "other",
 ];
 const allSuites = ["go", ...frontendChecks, "docs", "monitor"];
-// Only these package directories qualify for test-only selection. Keep their
-// ownership aligned with go-test-packages.ps1, which lists packages on each OS.
-const goTestOwners = new Map([
-  ["internal/core", ["core", "core-comparisons", "core-hdr"]],
-  ["internal/releaseworkflow", ["workflow"]],
-  ["internal/preparedrelease", ["workflow"]],
-  ["internal/webserver", ["workflow"]],
-  ["internal/metadata", ["media-metadata"]],
-  ["internal/services/hdranalysis", ["media-metadata"]],
-  ["cmd/upbrr", ["other"]],
-  ["pkg/api", ["other"]],
+const packageOwners = Object.entries(
+  JSON.parse(
+    readFileSync(new URL("./go-test-owners.json", import.meta.url), "utf8"),
+  ),
+).map(([name, pattern]) => [name, new RegExp(pattern, "i")]);
+const localGoTests = new Set([
+  "internal/core",
+  "internal/releaseworkflow",
+  "internal/preparedrelease",
+  "internal/webserver",
+  "internal/metadata",
+  "internal/services/hdranalysis",
+  "cmd/upbrr",
+  "pkg/api",
 ]);
 const frontendToolChecks = new Map([
   ["webui/.prettierignore", ["frontend_format"]],
@@ -86,25 +91,44 @@ export function selectChecks(paths) {
   return new Set(paths === null ? allSuites : paths.flatMap(suitesFor));
 }
 
-export function selectGoTestShards(files) {
+function addPackageShards(shards, pkg) {
+  const [owner = "other"] =
+    packageOwners.find(([, pattern]) => pattern.test(pkg)) ?? [];
+  if (owner === "core") {
+    for (const shard of ["core", "core-comparisons", "core-hdr"]) shards.add(shard);
+  } else {
+    shards.add(owner === "media" || owner === "metadata" ? "media-metadata" : owner);
+  }
+  // The other shard includes tests that inspect source across packages.
+  shards.add("other");
+}
+
+export function selectGoTestShards(files, range) {
   if (files === null) return null;
-  const shards = new Set();
+  const paths = new Set();
   for (const { status, path } of files) {
     if (!suitesFor(path).includes("go")) continue;
-    const owners = goTestOwners.get(posix.dirname(path));
-    // ponytail: limit narrowing to existing package-local tests. Broaden only
-    // with evidence for consumers of production, fixture and platform inputs.
     if (
       status !== "M" ||
-      !owners ||
-      !path.endsWith("_test.go") ||
-      !/^[a-z0-9][a-z0-9_]*\.go$/i.test(posix.basename(path))
+      !/^(cmd|internal|pkg)\//.test(path) ||
+      !/^[a-z0-9][a-z0-9_]*\.go$/i.test(posix.basename(path)) ||
+      !path.endsWith(".go")
     ) {
       return null;
     }
-    for (const owner of owners) shards.add(owner);
-    // The other shard includes tests that inspect source across packages.
-    shards.add("other");
+    paths.add(path);
+  }
+  const shards = new Set();
+  if ([...paths].some((path) => !path.endsWith("_test.go"))) {
+    const consumers = range?.graphs && goTestConsumers(paths, range);
+    if (!consumers) return null;
+    for (const pkg of consumers) addPackageShards(shards, pkg);
+  } else {
+    for (const path of paths) {
+      const dir = posix.dirname(path);
+      if (!localGoTests.has(dir)) return null;
+      addPackageShards(shards, `/${dir}`);
+    }
   }
   return [...shards];
 }
