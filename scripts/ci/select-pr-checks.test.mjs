@@ -287,6 +287,48 @@ test("reuses only the same workflow's passing checks and keeps Go formatting on 
   assert.deepEqual(logSelection, { logpolicy: true, logcheck: true });
 });
 
+test("fetches missing prior merges quietly and reuses coverage only for the same base", async (t) => {
+  const repo = fixture(t);
+  const head = repo.commit("docs/guide.md", "new guide\n");
+  const earlierBase = repo.git("rev-parse", `${repo.base}^`);
+  const movedBaseMerge = repo.merge(repo.priorHead, earlierBase);
+  repo.git("update-ref", "refs/ci-fixtures/prior", repo.priorMerge);
+  repo.git("update-ref", "refs/ci-fixtures/prior-base", movedBaseMerge);
+  repo.git("clone", "-q", "--no-local", "--single-branch", ".", "checkout");
+  process.chdir("checkout");
+
+  const kind = "golangci-lint";
+  const select = checkout(repo, head, kind);
+  const run = priorRun(kind, 1, repo.priorHead, repo.priorMerge);
+  const jobs = jobList([
+    job(run, selector, scopeStep),
+    job(run, "golangci-lint", "Run golangci-lint"),
+  ]);
+  const full = await select(requestFor([], {}));
+  assert.equal(full.go_lint, true);
+
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  for (const [name, merge, expected] of [
+    ["same base", repo.priorMerge, { ...full, go_lint: false }],
+    ["base movement", movedBaseMerge, full],
+    ["unavailable merge", "f".repeat(40), full],
+  ]) {
+    assert.throws(() => repo.git("cat-file", "-e", `${merge}^{commit}`), name);
+    const candidate = priorRun(kind, 1, repo.priorHead, merge);
+    assert.deepEqual(
+      await select(requestFor([candidate], { 1: jobs })),
+      expected,
+      name,
+    );
+  }
+  repo.git("cat-file", "-e", `${movedBaseMerge}^{commit}`);
+  const diagnostics = stderr.mock.calls
+    .map(({ arguments: [chunk] }) => String(chunk))
+    .join("");
+  assert.match(diagnostics, /Verified golangci-lint coverage:/);
+  assert.doesNotMatch(diagnostics, /fatal:/i);
+});
+
 test("uses tested merge trees for the E2E delta and falls back without verifiable provenance", async (t) => {
   const repo = fixture(t);
   repo.commit(repo.spec, "updated spec\n");
