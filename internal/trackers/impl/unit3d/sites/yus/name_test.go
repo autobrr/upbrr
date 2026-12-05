@@ -84,7 +84,7 @@ func TestYUSStructuredName(t *testing.T) {
 }
 func TestYUSPolicy(t *testing.T) {
 	p := unit3d.NewWithProfile(Profile()).ReleaseNamePolicy()
-	if p.ID != "unit3d/yus/v13" || p.Structured == nil {
+	if p.ID != "unit3d/yus/v14" || p.Structured == nil {
 		t.Fatalf("%#v", p)
 	}
 }
@@ -512,6 +512,175 @@ func TestYUSProgrammeLanguageAndDefaultAudioNaming(t *testing.T) {
 			}
 			if !strings.Contains(got, wantAudio) {
 				t.Fatalf("default audio missing: %s", got)
+			}
+		})
+	}
+}
+
+func TestYUSAnimeRestoresAvailableAKA(t *testing.T) {
+	t.Parallel()
+	policy := unit3d.NewWithProfile(Profile()).ReleaseNamePolicy()
+	opaque := "Catalog Upload-GRP"
+	for _, tc := range []struct {
+		name                string
+		anime               bool
+		aka                 string
+		override            *string
+		want                string
+		rebuilt             bool
+		withoutLocale       bool
+		providerRecoversAKA bool
+		providerUnavailable bool
+	}{
+		{
+			name:  "anime",
+			anime: true,
+			aka:   "AKA Alternate",
+			want:  "IMDb Series AKA Alternate US 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
+		{
+			name:     "anime override",
+			anime:    true,
+			aka:      "AKA Alternate",
+			override: &opaque,
+			want:     "IMDb Series AKA Alternate US 2026 S01E02 1080p WEB-DL H.265-GRP",
+			rebuilt:  true,
+		},
+		{
+			name:          "alternate before TVDB year without locale",
+			anime:         true,
+			aka:           "AKA Alternate",
+			withoutLocale: true,
+			want:          "IMDb Series AKA Alternate 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
+		{
+			name:                "anime override with provider-replaced alternate",
+			anime:               true,
+			aka:                 "AKA IMDb Series",
+			providerRecoversAKA: true,
+			override:            &opaque,
+			want:                "IMDb Series AKA Hoshi no Monogatari US 2026 S01E02 1080p WEB-DL H.265-GRP",
+			rebuilt:             true,
+		},
+		{
+			name:                "anime override with no generated alternate",
+			anime:               true,
+			providerRecoversAKA: true,
+			override:            &opaque,
+			want:                "IMDb Series AKA Hoshi no Monogatari US 2026 S01E02 1080p WEB-DL H.265-GRP",
+			rebuilt:             true,
+		},
+		{
+			name:                "retained opaque anime name without provider",
+			anime:               true,
+			providerUnavailable: true,
+			want:                opaque,
+		},
+		{
+			name:  "anime without alternate",
+			anime: true,
+			want:  "IMDb Series US 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
+		{
+			name:     "anime override without distinct alternate",
+			anime:    true,
+			aka:      "AKA IMDb Series",
+			override: &opaque,
+			want:     opaque,
+		},
+		{
+			name:     "anime override without alternate",
+			anime:    true,
+			override: &opaque,
+			want:     opaque,
+		},
+		{
+			name: "non-anime",
+			aka:  "AKA Alternate",
+			want: "IMDb Series US 2026 S01E02 1080p WEB-DL H.265-GRP",
+		},
+		{
+			name:     "non-anime override",
+			aka:      "AKA Alternate",
+			override: &opaque,
+			want:     opaque,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			title := "Series"
+			if tc.providerRecoversAKA {
+				title = "Hoshi no Monogatari"
+			}
+			subject := yusSubject(t, api.ReleaseNameRequest{
+				Category:    "TV",
+				Type:        "WEBDL",
+				Title:       title,
+				Year:        2026,
+				SearchYear:  "2026",
+				AltTitle:    tc.aka,
+				Season:      "S01",
+				Episode:     "E02",
+				Resolution:  "1080p",
+				VideoEncode: "H.265",
+				Tag:         "-GRP",
+			})
+			subject.Anime = tc.anime
+			subject.NamePresentation.OmitAlternateTitle = !tc.providerRecoversAKA
+			for i := range subject.GeneratedName.Components {
+				c := &subject.GeneratedName.Components[i]
+				if c.Role == api.NameRoleAlternateTitle && !tc.providerRecoversAKA {
+					c.AvailableValue, c.Value, c.Present = c.Value, "", false
+					c.Manual = true
+				}
+			}
+			generatedBefore := subject.GeneratedName.Render().Name
+			subject.ReleaseName = generatedBefore
+			subject.Identity.IMDBID = 1
+			subject.ProviderMetadata = api.SourceScopedMetadata{
+				SourcePath: subject.SourcePath,
+				Generation: 1,
+				IMDB:       &api.IMDBMetadata{IMDBID: 1, Title: "IMDb Series"},
+				TVDB: &api.TVDBMetadata{
+					TVDBID:      1,
+					NameEnglish: "TVDB Series",
+					NameDisambiguation: api.TVDBNameDisambiguation{
+						CanonicalName: "TVDB Series",
+						Status:        api.MetadataEvidenceStatusComplete,
+						Source:        "tvdb-name/v1",
+						IncludeYear:   true,
+						IncludeLocale: !tc.withoutLocale,
+						Locale:        "US",
+					},
+				},
+			}
+			if tc.providerRecoversAKA {
+				subject.ProviderMetadata.IMDB.AKA = title
+			}
+			if tc.providerUnavailable {
+				subject.ProviderMetadata.IMDB = nil
+				subject.ReleaseName = opaque
+			}
+			prepared, failure := trackers.PrepareInputWithReleaseNamePolicy(trackers.PreparationInput{
+				Tracker:             "YUS",
+				Meta:                subject,
+				RequestedUploadName: tc.override,
+			}, policy)
+			if failure != nil {
+				t.Fatal(failure)
+			}
+			reviewed, failure := trackers.PrepareInputWithReleaseNamePolicy(prepared, policy)
+			if failure != nil {
+				t.Fatal(failure)
+			}
+			if got, err := reviewed.ReviewedUploadName(); err != nil || got != tc.want {
+				t.Fatalf("reviewed name = %q (%v), want %q", got, err, tc.want)
+			}
+			rebuilt := false
+			for _, decision := range reviewed.Projection.PolicyDecisions {
+				rebuilt = rebuilt || decision.Code == "release_name_override" && decision.Decision == "rebuilt"
+			}
+			if rebuilt != tc.rebuilt || subject.GeneratedName.Render().Name != generatedBefore {
+				t.Fatal("opaque rebuild decision or preparation ownership changed")
 			}
 		})
 	}
