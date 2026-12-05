@@ -99,10 +99,11 @@ function outputs(kind, selected) {
   return { logpolicy: selected.size > 0, logcheck: has("logcheck") };
 }
 
-function git(...args) {
+function git(args, stdio) {
   return execFileSync("git", args, {
     encoding: "utf8",
     timeout: 15_000,
+    stdio,
   }).trim();
 }
 
@@ -272,12 +273,12 @@ export async function selectPRChecks(
       "scripts/ci",
     ];
     if (
-      git("rev-parse", "HEAD") !== merge ||
-      git("show", "-s", "--format=%P", merge) !== `${base} ${head}`
+      git(["rev-parse", "HEAD"]) !== merge ||
+      git(["show", "-s", "--format=%P", merge]) !== `${base} ${head}`
     ) {
       return outputs(kind, full);
     }
-    git("diff", "--no-ext-diff", "--quiet", base, merge, "--", ...trustedPaths);
+    git(["diff", "--no-ext-diff", "--quiet", base, merge, "--", ...trustedPaths]);
 
     const graphs =
       kind === "checks" && env.GO_IMPACT_AVAILABLE !== "false"
@@ -319,16 +320,18 @@ export async function selectPRChecks(
         continue;
 
       try {
-        git("merge-base", "--is-ancestor", run.head_sha, head);
+        git(["merge-base", "--is-ancestor", run.head_sha, head]);
+        // A checkout may lack an older synthetic merge even when origin serves it.
+        const showParents = ["show", "-s", "--format=%P", olderMerge];
         let parents;
         try {
-          parents = git("show", "-s", "--format=%P", olderMerge);
+          parents = git(showParents, "pipe");
         } catch {
-          git("fetch", "--quiet", "--no-tags", "origin", olderMerge);
-          parents = git("show", "-s", "--format=%P", olderMerge);
+          git(["fetch", "--quiet", "--no-tags", "origin", olderMerge], "pipe");
+          parents = git(showParents, "pipe");
         }
         if (parents !== `${base} ${run.head_sha}`) continue;
-        git(
+        git([
           "diff",
           "--no-ext-diff",
           "--quiet",
@@ -336,8 +339,8 @@ export async function selectPRChecks(
           olderMerge,
           "--",
           ...trustedPaths,
-        );
-        git(
+        ]);
+        git([
           "diff",
           "--no-ext-diff",
           "--quiet",
@@ -345,7 +348,7 @@ export async function selectPRChecks(
           merge,
           "--",
           ...coverageInputs,
-        );
+        ]);
       } catch {
         continue;
       }
