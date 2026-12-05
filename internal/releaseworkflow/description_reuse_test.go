@@ -23,6 +23,7 @@ func TestEditDescriptionOverridesMatchesMergedGroupByTracker(t *testing.T) {
 		Source:     "DP edit",
 		Final:      true,
 	}
+	shared := api.DescriptionOverrideInput{GroupKey: "unit3d|custom|global", Source: "Shared note"}
 	overrides := []api.DescriptionOverrideInput{
 		{
 			GroupKey:   "unit3d|aither|tracker:AITHER",
@@ -36,17 +37,18 @@ func TestEditDescriptionOverridesMatchesMergedGroupByTracker(t *testing.T) {
 			Final:      true,
 		},
 		dp,
+		shared,
 	}
-	if reset := editDescriptionOverrides(overrides, target, nil); !reflect.DeepEqual(reset, []api.DescriptionOverrideInput{dp}) {
+	if reset := editDescriptionOverrides(overrides, target, nil); !reflect.DeepEqual(reset, []api.DescriptionOverrideInput{dp, shared}) {
 		t.Fatalf("reset left unexpected overrides: %+v", reset)
 	}
 	edit := "Replacement edit"
-	want := []api.DescriptionOverrideInput{dp, {
+	want := []api.DescriptionOverrideInput{{
 		GroupKey:   target.GroupKey,
 		TrackerIDs: target.TrackerIDs,
 		Source:     edit,
 		Final:      true,
-	}}
+	}, dp, shared}
 	if saved := editDescriptionOverrides(overrides, target, &edit); !reflect.DeepEqual(saved, want) {
 		t.Fatalf("save left unexpected overrides: %+v", saved)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/autobrr/upbrr/internal/description"
 	imagehost "github.com/autobrr/upbrr/internal/imagehosting/host"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -33,6 +34,7 @@ type workflowDescriptionTrackerService interface {
 type workflowDescriptionBuilder struct {
 	config         config.Config
 	legacyDefaults *config.DescriptionSettingsConfig
+	registry       *trackers.Registry
 	resolver       workflowDescriptionSubjectResolver
 	trackers       workflowDescriptionTrackerService
 	reuse          api.DescriptionReuseRepository

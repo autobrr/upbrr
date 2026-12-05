@@ -362,7 +362,12 @@ export type SessionAction =
   | Readonly<{ type: "upload_image_selected"; artifactID: string; selected: boolean }>
   | Readonly<{ type: "upload_images_selected_all"; selected: boolean }>
   | Readonly<{ type: "description_edited"; draftKey: string; draft: DescriptionDraft }>
-  | Readonly<{ type: "description_draft_cleared"; draftKey?: string; notice?: string }>
+  | Readonly<{
+      type: "description_draft_cleared";
+      draftKey: string;
+      expectedDraft?: DescriptionDraft | null;
+      notice?: string;
+    }>
   | Readonly<{
       type: "description_rendered";
       sessionRevision: number;
@@ -2094,15 +2099,19 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
         },
       };
     case "description_draft_cleared": {
+      const { drafts, renderedByGroup } = state.descriptions;
+      const clearDraft =
+        action.expectedDraft === undefined ||
+        action.expectedDraft === (drafts[action.draftKey] ?? null);
       const keepEntry = ([key]: [string, unknown]) => key !== action.draftKey;
       return {
         ...state,
         descriptions: {
           ...state.descriptions,
-          drafts: Object.fromEntries(Object.entries(state.descriptions.drafts).filter(keepEntry)),
-          renderedByGroup: Object.fromEntries(
-            Object.entries(state.descriptions.renderedByGroup).filter(keepEntry),
-          ),
+          drafts: clearDraft
+            ? Object.fromEntries(Object.entries(drafts).filter(keepEntry))
+            : drafts,
+          renderedByGroup: Object.fromEntries(Object.entries(renderedByGroup).filter(keepEntry)),
           notice: action.notice || "",
         },
       };

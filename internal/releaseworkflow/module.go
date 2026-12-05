@@ -7940,7 +7940,8 @@ func editDescriptionOverrides(overrides []api.DescriptionOverrideInput, target a
 	}); variant++ {
 		key = fmt.Sprintf("%s|variant:%d|global", base, variant)
 	}
-	return append(retained, api.DescriptionOverrideInput{
+	// The asset selector breaks equally specific matches in input order.
+	return slices.Insert(retained, 0, api.DescriptionOverrideInput{
 		GroupKey:   key,
 		TrackerIDs: slices.Clone(target.TrackerIDs),
 		Source:     *source,

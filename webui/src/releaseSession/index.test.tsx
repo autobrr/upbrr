@@ -5108,6 +5108,7 @@ describe("useReleaseSession", () => {
       "standalone source",
     );
     expect(result.current.descriptions.view.notice).toBe("Description saved.");
+    expect(result.current.descriptions.view.rawByGroup.unit3d).toBeUndefined();
 
     fireEvent.click(screen.getByRole("button", { name: "Expand BLU" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Raw description for BLU" }), {
@@ -5143,6 +5144,46 @@ describe("useReleaseSession", () => {
     unmount();
     window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
   });
+
+  it.each(["save", "reset"] as const)(
+    "preserves a newer draft while %s is pending",
+    async (operation) => {
+      const workflowID = "workflow-editing-description";
+      const current = workflowCurrentWithDescriptions(workflowID, 7, "generated source");
+      const pending = createDeferred<ReleaseWorkflowCurrent>();
+      const mutate = vi.fn(() => pending.promise);
+      const { result } = renderHook(useReleaseSession, {
+        wrapper: wrapperFor(
+          portsFor({
+            resumeWorkflowID: workflowID,
+            workflow: workflowPorts({
+              current: async () => current,
+              saveDescriptionOverride: mutate,
+              resetDescriptionOverride: mutate,
+            }),
+          }),
+        ),
+      });
+
+      await waitFor(() => expect(result.current.descriptions.view.artifact?.revision).toBe(7));
+      act(() => result.current.descriptions.edit("unit3d", "first draft"));
+      let completion!: Promise<boolean>;
+      act(() => {
+        completion = result.current.descriptions[operation]("unit3d");
+      });
+      await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+      act(() => result.current.descriptions.edit("unit3d", "newer draft"));
+      await act(async () => {
+        pending.resolve(workflowCurrentWithDescriptions(workflowID, 8, "accepted source"));
+        await completion;
+      });
+
+      expect(result.current.descriptions.view.artifact?.descriptions[0]?.source).toBe(
+        "accepted source",
+      );
+      expect(result.current.descriptions.view.rawByGroup.unit3d).toBe("newer draft");
+    },
+  );
 
   it("renders and saves an unedited description group from its generated source", async () => {
     const workflowID = "workflow-descriptions";

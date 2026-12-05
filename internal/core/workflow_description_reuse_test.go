@@ -1072,6 +1072,7 @@ func TestWorkflowDescriptionReusePreservesEditsFromDedicatedDPGroup(t *testing.T
 	f := newWorkflowDescriptionReuseFixture(t)
 	const dpEdit = "Saved DP final [img=800]https://img.example/dp.png[/img]"
 	const notes = "Shared Unit3D notes"
+	const azNote = "Saved AZ note"
 	f.projections.Projections[0].TrackerID = "AITHER"
 	f.projections.Projections[0].DescriptionGroup = ""
 	f.projections.Projections[1].TrackerID = "DP"
@@ -1082,6 +1083,19 @@ func TestWorkflowDescriptionReusePreservesEditsFromDedicatedDPGroup(t *testing.T
 	f.snapshot.Descriptions[1].GroupKey = "dp|pixhost|global"
 	f.snapshot.Descriptions[1].TrackerIDs = []api.TrackerID{"DP"}
 	f.snapshot.TrackerResults[1].TrackerID = "DP"
+	f.projections.Projections = append(f.projections.Projections, api.TrackerReleaseProjection{
+		TrackerID:        "AZ",
+		DescriptionGroup: "azfamily",
+		Artifacts:        api.TrackerArtifactRequirements{Description: true},
+	})
+	f.snapshot.Descriptions = append(f.snapshot.Descriptions, api.RenderedDescription{
+		GroupKey:           "azfamily",
+		TrackerIDs:         []api.TrackerID{"AZ"},
+		Source:             azNote,
+		Rendered:           "<p>" + azNote + "</p>",
+		ContentFingerprint: workflowTestFingerprint(t, "az-description"),
+	})
+	f.snapshot.TrackerResults = append(f.snapshot.TrackerResults, api.DescriptionTrackerResult{TrackerID: "AZ", Status: api.StageStatusCompleted})
 	f.instructions.Overrides = []api.DescriptionOverrideInput{
 		{GroupKey: "unit3d", Source: notes},
 		{
@@ -1089,6 +1103,12 @@ func TestWorkflowDescriptionReusePreservesEditsFromDedicatedDPGroup(t *testing.T
 			Source:   dpEdit,
 			Final:    true,
 		},
+		{
+			GroupKey:   "azfamily",
+			TrackerIDs: []api.TrackerID{"AZ"},
+			Source:     "Other AZ-family note",
+		},
+		{GroupKey: "az", Source: azNote},
 	}
 	if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
 		t.Fatal(err)
@@ -1097,18 +1117,20 @@ func TestWorkflowDescriptionReusePreservesEditsFromDedicatedDPGroup(t *testing.T
 	f.projections.Projections[1].DescriptionGroup = ""
 	f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
 	f.resolver.useInputGroups = true
-	f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+	f.builder.registry = trackerimpl.MustNewRegistry()
+	f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, f.builder.registry)
 
 	current := f.instructions
 	current.Overrides = nil
 	got, restored, err := f.builder.RestoreCompatibleDescriptions(
 		t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
 	)
-	if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 2 {
+	if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 3 {
 		t.Fatalf("restore with saved DP and shared edits = %+v, err=%v", got, err)
 	}
-	if len(restored.Overrides) != 2 || !slices.Equal(restored.Overrides[0].TrackerIDs, []api.TrackerID{"AITHER"}) ||
-		!slices.Equal(restored.Overrides[1].TrackerIDs, []api.TrackerID{"DP"}) {
+	if len(restored.Overrides) != 3 || !slices.Equal(restored.Overrides[0].TrackerIDs, []api.TrackerID{"AITHER"}) ||
+		!slices.Equal(restored.Overrides[1].TrackerIDs, []api.TrackerID{"DP"}) ||
+		restored.Overrides[2].GroupKey != "az" || !slices.Equal(restored.Overrides[2].TrackerIDs, []api.TrackerID{"AZ"}) {
 		t.Fatalf("restored overrides mixed tracker memberships: %+v", restored.Overrides)
 	}
 	for _, output := range got.Descriptions {
@@ -1117,6 +1139,8 @@ func TestWorkflowDescriptionReusePreservesEditsFromDedicatedDPGroup(t *testing.T
 			t.Errorf("DP final edit changed: %q", output.Source)
 		case slices.Contains(output.TrackerIDs, "AITHER") && !strings.Contains(output.Source, notes):
 			t.Errorf("AITHER lost the shared notes: %q", output.Source)
+		case slices.Contains(output.TrackerIDs, "AZ") && !strings.Contains(output.Source, azNote):
+			t.Errorf("AZ lost its selected note: %q", output.Source)
 		}
 	}
 }

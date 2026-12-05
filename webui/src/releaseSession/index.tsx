@@ -3008,7 +3008,7 @@ export function ReleaseSessionProvider({
   const loadDescriptions = async (): Promise<boolean> => {
     if (!workflowView.current?.media) return false;
     if (workflowView.current.descriptions) return true;
-    const completed = await runBackendWorkflow((current, commandID, signal) =>
+    return runBackendWorkflow((current, commandID, signal) =>
       continueBackendGoal(
         current,
         "descriptions_ready",
@@ -3017,8 +3017,6 @@ export function ReleaseSessionProvider({
         signal,
       ),
     );
-    if (completed) dispatch({ type: "description_draft_cleared" });
-    return completed;
   };
 
   const descriptionSet = workflowView.current?.descriptions;
@@ -3082,13 +3080,14 @@ export function ReleaseSessionProvider({
     const key = groupKey.trim();
     const editor = descriptionEditors.get(key);
     if (!editor) return false;
+    const draft = state.descriptions.drafts[editor.draftKey] ?? null;
     const completed = await runBackendWorkflow((current, commandID, signal) =>
       reset
         ? activePorts.workflow.resetDescriptionOverride(current, key, commandID, signal)
         : activePorts.workflow.saveDescriptionOverride(
             current,
             key,
-            rawByGroup[key] ?? editor.group.source,
+            draft?.raw ?? editor.group.source,
             commandID,
             signal,
           ),
@@ -3097,6 +3096,7 @@ export function ReleaseSessionProvider({
       dispatch({
         type: "description_draft_cleared",
         draftKey: editor.draftKey,
+        expectedDraft: draft,
         notice: reset ? "Description reset." : "Description saved.",
       });
     }

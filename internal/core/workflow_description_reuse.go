@@ -136,7 +136,7 @@ func (b workflowDescriptionBuilder) RestoreCompatibleDescriptions(
 	}) {
 		// Carry edits from the earlier DP group by tracker when its exact
 		// compatibility fingerprint matches the current inputs.
-		restoredInstructions.Overrides = resolveRestoredOverrideTrackers(reusable.Overrides, reusable.Descriptions)
+		restoredInstructions.Overrides = b.resolveRestoredOverrideTrackers(reusable.Overrides, projections.Projections)
 	}
 	if reusable.RendererVersion != renderer {
 		// Keep compatible explicit edits while rebuilding output for the active renderer.
@@ -695,20 +695,24 @@ func workflowDescriptionSnapshotFullyCompleted(
 	return true
 }
 
-func resolveRestoredOverrideTrackers(
+func (b workflowDescriptionBuilder) resolveRestoredOverrideTrackers(
 	overrides []api.DescriptionOverrideInput,
-	descriptions []api.RenderedDescription,
+	projections []api.TrackerReleaseProjection,
 ) []api.DescriptionOverrideInput {
 	if len(overrides) == 0 {
 		return nil
 	}
 	assigned := make([][]api.TrackerID, len(overrides))
-	for _, desc := range descriptions {
-		legacyBase, _, _ := trackers.ParseDescriptionGroupKey(desc.GroupKey)
-		for _, trackerID := range desc.TrackerIDs {
-			if idx, ok := selectLegacyOverrideForTracker(overrides, legacyBase, trackerID); ok {
-				assigned[idx] = append(assigned[idx], trackerID)
-			}
+	for _, projection := range workflowDescriptionTargets(projections) {
+		trackerID := projection.TrackerID
+		// Asset lookup can use a different key from the projected group, such as AZ.
+		canonicalGroup := trackers.DescriptionOverrideGroupForTrackerWithRegistry(string(trackerID), b.registry)
+		projectedGroup := strings.ToLower(strings.TrimSpace(projection.DescriptionGroup))
+		if trackerID == "DP" {
+			canonicalGroup, projectedGroup = "dp", "dp"
+		}
+		if idx, ok := selectLegacyOverrideForTracker(overrides, canonicalGroup, projectedGroup, trackerID); ok {
+			assigned[idx] = append(assigned[idx], trackerID)
 		}
 	}
 	resolved := make([]api.DescriptionOverrideInput, 0, len(overrides))
@@ -724,7 +728,8 @@ func resolveRestoredOverrideTrackers(
 
 func selectLegacyOverrideForTracker(
 	overrides []api.DescriptionOverrideInput,
-	legacyBase string,
+	canonicalGroup string,
+	projectedGroup string,
 	trackerID api.TrackerID,
 ) (int, bool) {
 	normalizedTracker := strings.ToUpper(strings.TrimSpace(string(trackerID)))
@@ -741,7 +746,8 @@ func selectLegacyOverrideForTracker(
 		explicit := slices.ContainsFunc(override.TrackerIDs, func(candidate api.TrackerID) bool {
 			return strings.EqualFold(strings.TrimSpace(string(candidate)), normalizedTracker)
 		})
-		if (explicit || (len(override.TrackerIDs) == 0 && base == "default")) && !ambiguous {
+		matchedProjection := len(override.TrackerIDs) == 0 && base != "" && (base == "default" || base == projectedGroup)
+		if (explicit || matchedProjection) && !ambiguous {
 			if fallbackIdx >= 0 && (!strings.EqualFold(strings.TrimSpace(overrides[fallbackIdx].Source), strings.TrimSpace(override.Source)) ||
 				overrides[fallbackIdx].Final != override.Final) {
 				fallbackIdx, ambiguous = -1, true
@@ -752,7 +758,7 @@ func selectLegacyOverrideForTracker(
 		if len(override.TrackerIDs) > 0 && !explicit {
 			continue
 		}
-		if legacyBase == "" || base != legacyBase {
+		if canonicalGroup == "" || base != canonicalGroup {
 			continue
 		}
 		score := 0
