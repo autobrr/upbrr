@@ -2832,7 +2832,7 @@ func newCompositeUploadTestModuleConfigured(
 			trackerIDs = []api.TrackerID{"ALPHA", "BETA"}
 		}
 		catalog := testCatalog(t)
-		if releaseNameReview {
+		if slices.Contains(trackerIDs, "GAMMA") {
 			catalog.Trackers = append(catalog.Trackers, api.TrackerCatalogDescriptor{
 				TrackerID:         "GAMMA",
 				DisplayName:       "Gamma",
@@ -2849,7 +2849,7 @@ func newCompositeUploadTestModuleConfigured(
 				fmt.Errorf("fingerprint composite test catalog: %w", err)
 		}
 		runtime := testRuntime(t)
-		if releaseNameReview {
+		if slices.Contains(trackerIDs, "GAMMA") {
 			runtime.Trackers = append(runtime.Trackers, api.TrackerRuntimeEntry{
 				TrackerID:         "GAMMA",
 				Configured:        true,

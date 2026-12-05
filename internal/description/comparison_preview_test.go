@@ -79,11 +79,13 @@ func TestRenderComparisonPreviewKeepsIncompleteAndUnrelatedContent(t *testing.T)
 
 func TestRenderComparisonPreviewPreservesNativeImageURLs(t *testing.T) {
 	const full = "https://images.example.invalid/by-id?x=1,2&v=3"
-	raw := "[comparison=Main, Encode, Other cut, Fourth source]" + full + "\n[img]https://images.example.invalid/encode.png?sig=abc[/img]" +
+	const encode = "https://images.example.invalid/café.png?sig=%20"
+	raw := "[comparison=Main, Encode, Other cut, Fourth source]" + full + "\n" +
+		`[img URL="` + encode + `"]https://images.example.invalid/unused.png[/img]` +
 		"\nhttps://images.example.invalid/third.webp, https://images.example.invalid/fourth.jpg[/comparison]"
 	rendered := description.Render(raw)
 	if strings.Count(rendered, `class="comparison__image"`) != 4 || !strings.Contains(rendered, `href="https://images.example.invalid/by-id?x=1,2&amp;v=3"`) ||
-		!strings.Contains(rendered, `src="https://images.example.invalid/encode.png?sig=abc"`) {
+		!strings.Contains(rendered, `src="`+encode+`"`) {
 		t.Fatalf("native image URLs lost query parameters or extensionless image: %s", rendered)
 	}
 }
@@ -130,6 +132,10 @@ func TestRenderNativeComparisonDoesNotSplitQueryURL(t *testing.T) {
 	if got := render(full + ", " + second); strings.Count(got, `class="comparison__image"`) != 2 ||
 		!strings.Contains(got, `href="`+full+`"`) || !strings.Contains(got, `href="`+second+`"`) {
 		t.Fatalf("comparison changed an intact query URL: %s", got)
+	}
+	if got := render(full + ",\r\n" + second); strings.Count(got, `class="comparison__image"`) != 2 ||
+		!strings.Contains(got, `href="`+full+`"`) || !strings.Contains(got, `src="`+full+`"`) {
+		t.Fatalf("comparison retained a delimiter comma after a query URL: %s", got)
 	}
 }
 

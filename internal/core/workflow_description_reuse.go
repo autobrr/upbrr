@@ -16,6 +16,7 @@ import (
 	"github.com/autobrr/upbrr/internal/comparisons"
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -129,6 +130,14 @@ func (b workflowDescriptionBuilder) RestoreCompatibleDescriptions(
 	}
 	restoredInstructions := instructions
 	restoredInstructions.Overrides = slices.Clone(reusable.Overrides)
+	if reusable.CompatibilityFingerprint != compatibilityFingerprint && slices.ContainsFunc(reusable.Descriptions, func(output api.RenderedDescription) bool {
+		base, _, _ := trackers.ParseDescriptionGroupKey(output.GroupKey)
+		return base == "dp" && slices.Contains(output.TrackerIDs, "DP")
+	}) {
+		// Carry edits from the earlier DP group by tracker when its exact
+		// compatibility fingerprint matches the current inputs.
+		restoredInstructions.Overrides = b.resolveRestoredOverrideTrackers(reusable.Overrides, projections.Projections)
+	}
 	if reusable.RendererVersion != renderer {
 		// Keep compatible explicit edits while rebuilding output for the active renderer.
 		snapshot, buildErr := b.Build(ctx, release, projections, media, privateMedia, restoredInstructions, time.Time{})
@@ -394,6 +403,17 @@ func workflowReusableDescriptionFingerprint(
 	fingerprint, err := api.CanonicalWorkflowFingerprint(payload)
 	if err != nil {
 		return "", nil, false, fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+	}
+	if index := slices.IndexFunc(payload.Projections, func(projection api.TrackerReleaseProjection) bool {
+		return projection.TrackerID == "DP" && projection.DescriptionGroup == ""
+	}); index >= 0 {
+		// Earlier DP builds persisted a separate description group in v6.
+		payload.Projections[index].DescriptionGroup = "dp"
+		legacyDP, err := api.CanonicalWorkflowFingerprint(payload)
+		if err != nil {
+			return "", nil, false, fmt.Errorf("workflow reusable descriptions: canonical fingerprint: %w", err)
+		}
+		legacyFingerprints = append(legacyFingerprints, legacyDP)
 	}
 	return fingerprint, legacyFingerprints, true, nil
 }
@@ -673,6 +693,92 @@ func workflowDescriptionSnapshotFullyCompleted(
 		}
 	}
 	return true
+}
+
+func (b workflowDescriptionBuilder) resolveRestoredOverrideTrackers(
+	overrides []api.DescriptionOverrideInput,
+	projections []api.TrackerReleaseProjection,
+) []api.DescriptionOverrideInput {
+	if len(overrides) == 0 {
+		return nil
+	}
+	assigned := make([][]api.TrackerID, len(overrides))
+	for _, projection := range workflowDescriptionTargets(projections) {
+		trackerID := projection.TrackerID
+		// Asset lookup can use a different key from the projected group, such as AZ.
+		canonicalGroup := trackers.DescriptionOverrideGroupForTrackerWithRegistry(string(trackerID), b.registry)
+		projectedGroup := strings.ToLower(strings.TrimSpace(projection.DescriptionGroup))
+		if trackerID == "DP" {
+			canonicalGroup, projectedGroup = "dp", "dp"
+		}
+		if idx, ok := selectLegacyOverrideForTracker(overrides, canonicalGroup, projectedGroup, trackerID); ok {
+			assigned[idx] = append(assigned[idx], trackerID)
+		}
+	}
+	resolved := make([]api.DescriptionOverrideInput, 0, len(overrides))
+	for idx, override := range overrides {
+		if len(assigned[idx]) == 0 {
+			continue
+		}
+		override.TrackerIDs = assigned[idx]
+		resolved = append(resolved, override)
+	}
+	return resolved
+}
+
+func selectLegacyOverrideForTracker(
+	overrides []api.DescriptionOverrideInput,
+	canonicalGroup string,
+	projectedGroup string,
+	trackerID api.TrackerID,
+) (int, bool) {
+	normalizedTracker := strings.ToUpper(strings.TrimSpace(string(trackerID)))
+	if normalizedTracker == "" {
+		return 0, false
+	}
+	trackerScope := "tracker:" + normalizedTracker
+	trackerHost := strings.ToLower(normalizedTracker)
+
+	bestIdx, bestScore := -1, -1
+	fallbackIdx, ambiguous := -1, false
+	for idx, override := range overrides {
+		base, host, scope := trackers.ParseDescriptionGroupKey(override.GroupKey)
+		explicit := slices.ContainsFunc(override.TrackerIDs, func(candidate api.TrackerID) bool {
+			return strings.EqualFold(strings.TrimSpace(string(candidate)), normalizedTracker)
+		})
+		matchedProjection := len(override.TrackerIDs) == 0 && base != "" && (base == "default" || base == projectedGroup)
+		if (explicit || matchedProjection) && !ambiguous {
+			if fallbackIdx >= 0 && (!strings.EqualFold(strings.TrimSpace(overrides[fallbackIdx].Source), strings.TrimSpace(override.Source)) ||
+				overrides[fallbackIdx].Final != override.Final) {
+				fallbackIdx, ambiguous = -1, true
+			} else {
+				fallbackIdx = idx
+			}
+		}
+		if len(override.TrackerIDs) > 0 && !explicit {
+			continue
+		}
+		if canonicalGroup == "" || base != canonicalGroup {
+			continue
+		}
+		score := 0
+		switch scope {
+		case trackerScope:
+			score += 4
+		case "global":
+			score += 2
+		}
+		if host == trackerHost {
+			score++
+		}
+		if score > bestScore {
+			bestIdx, bestScore = idx, score
+		}
+	}
+	if bestIdx >= 0 {
+		return bestIdx, true
+	}
+	return fallbackIdx, fallbackIdx >= 0
 }
 
 func cloneWorkflowRenderedDescriptions(values []api.RenderedDescription) []api.RenderedDescription {

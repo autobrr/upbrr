@@ -328,6 +328,7 @@ func TestDPSingleFileFolderDiagnosticPreparation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	const saved = "Synthetic description [url=https://img.example/view][img=800]https://img.example/saved.png[/img][/url]"
 	for _, mode := range []api.WorkflowExecutionMode{api.WorkflowExecutionModeNormal, api.WorkflowExecutionModeDebug} {
 		input := trackers.PreparationInput{
 			Intent:              trackers.PreparationIntentDryRun,
@@ -337,7 +338,7 @@ func TestDPSingleFileFolderDiagnosticPreparation(t *testing.T) {
 			RequestedUploadName: &meta.ReleaseName,
 			TrackerConfig:       config.TrackerConfig{APIKey: "synthetic-key"},
 			Logger:              api.NopLogger{},
-			Assets:              &trackers.DescriptionAssets{Description: "Synthetic description", Final: true},
+			Assets:              &trackers.DescriptionAssets{Description: saved, Final: true},
 		}
 		projection, failure := registry.ProjectRelease(t.Context(), input, "input", "catalog", "config")
 		if failure != nil || (mode == api.WorkflowExecutionModeDebug && !projection.DiagnosticReady) ||
@@ -355,8 +356,11 @@ func TestDPSingleFileFolderDiagnosticPreparation(t *testing.T) {
 			}
 			continue
 		}
-		if failure != nil || plan.DryRun().Payload["description"] != "Synthetic description" {
+		if failure != nil {
 			t.Fatalf("debug folder payload was not prepared: %v", failure)
+		}
+		if got := plan.DryRun().Payload["description"]; got != saved {
+			t.Errorf("saved description = %q, want %q", got, saved)
 		}
 		if _, err := plan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {
 			t.Fatalf("debug folder preview allowed submission: %v", err)

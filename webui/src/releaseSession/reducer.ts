@@ -24,6 +24,7 @@ import type {
   ScreenshotProcessing,
 } from "../api/generated/release-workflow";
 import type {
+  DescriptionDraft,
   FacetStatus,
   HostedImageView,
   MenuImagePreview,
@@ -70,9 +71,8 @@ type UploadedImageState = WorkflowState<{
 type DescriptionState = WorkflowState<never> &
   Readonly<{
     inputRevision: number;
-    rawByGroup: Readonly<Record<string, string>>;
+    drafts: Readonly<Record<string, DescriptionDraft>>;
     renderedByGroup: Readonly<Record<string, string>>;
-    dirtyGroups: readonly string[];
     notice: string;
   }>;
 type PlaylistState = Readonly<{
@@ -361,14 +361,19 @@ export type SessionAction =
     }>
   | Readonly<{ type: "upload_image_selected"; artifactID: string; selected: boolean }>
   | Readonly<{ type: "upload_images_selected_all"; selected: boolean }>
-  | Readonly<{ type: "description_edited"; groupKey: string; raw: string }>
-  | Readonly<{ type: "description_dirty_cleared"; groupKey?: string; notice?: string }>
+  | Readonly<{ type: "description_edited"; draftKey: string; draft: DescriptionDraft }>
+  | Readonly<{
+      type: "description_draft_cleared";
+      draftKey: string;
+      expectedDraft?: DescriptionDraft | null;
+      notice?: string;
+    }>
   | Readonly<{
       type: "description_rendered";
       sessionRevision: number;
       revision: number;
       inputRevision: number;
-      groupKey: string;
+      draftKey: string;
       html: string;
     }>;
 
@@ -485,9 +490,8 @@ export const initialSessionState = (): SessionState => ({
   descriptions: {
     ...emptyWorkflow<never>(),
     inputRevision: 0,
-    rawByGroup: {},
+    drafts: {},
     renderedByGroup: {},
-    dirtyGroups: [],
     notice: "",
   },
 });
@@ -576,9 +580,8 @@ const invalidateAssetConsumers = (state: SessionState) => ({
   descriptions: {
     ...invalidate(state.descriptions, "Image assets changed.", false),
     inputRevision: state.descriptions.inputRevision + 1,
-    rawByGroup: state.descriptions.rawByGroup,
+    drafts: state.descriptions.drafts,
     renderedByGroup: state.descriptions.renderedByGroup,
-    dirtyGroups: state.descriptions.dirtyGroups,
     notice: "",
   },
 });
@@ -586,9 +589,8 @@ const invalidateAssetConsumers = (state: SessionState) => ({
 const invalidateDescriptions = (previous: DescriptionState, reason: string): DescriptionState => ({
   ...invalidate(previous, reason, true),
   inputRevision: previous.inputRevision + 1,
-  rawByGroup: {},
+  drafts: {},
   renderedByGroup: {},
-  dirtyGroups: [],
   notice: "",
 });
 
@@ -2086,36 +2088,30 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
             : [],
         },
       };
-    case "description_edited": {
-      const groupKey = action.groupKey.trim();
-      if (!groupKey) return state;
+    case "description_edited":
       return {
         ...state,
         descriptions: {
           ...state.descriptions,
           inputRevision: state.descriptions.inputRevision + 1,
-          rawByGroup: { ...state.descriptions.rawByGroup, [groupKey]: action.raw },
-          dirtyGroups: Array.from(new Set([...state.descriptions.dirtyGroups, groupKey])),
+          drafts: { ...state.descriptions.drafts, [action.draftKey]: action.draft },
           notice: "",
         },
       };
-    }
-    case "description_dirty_cleared": {
-      const groupKey = action.groupKey?.trim() || "";
-      const keepEntry = ([key]: [string, string]) => !groupKey || key !== groupKey;
+    case "description_draft_cleared": {
+      const { drafts, renderedByGroup } = state.descriptions;
+      const clearDraft =
+        action.expectedDraft === undefined ||
+        action.expectedDraft === (drafts[action.draftKey] ?? null);
+      const keepEntry = ([key]: [string, unknown]) => key !== action.draftKey;
       return {
         ...state,
         descriptions: {
           ...state.descriptions,
-          rawByGroup: Object.fromEntries(
-            Object.entries(state.descriptions.rawByGroup).filter(keepEntry),
-          ),
-          renderedByGroup: Object.fromEntries(
-            Object.entries(state.descriptions.renderedByGroup).filter(keepEntry),
-          ),
-          dirtyGroups: groupKey
-            ? state.descriptions.dirtyGroups.filter((key) => key !== groupKey)
-            : [],
+          drafts: clearDraft
+            ? Object.fromEntries(Object.entries(drafts).filter(keepEntry))
+            : drafts,
+          renderedByGroup: Object.fromEntries(Object.entries(renderedByGroup).filter(keepEntry)),
           notice: action.notice || "",
         },
       };
@@ -2133,7 +2129,7 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
           ...readyWorkflow(state.descriptions),
           renderedByGroup: {
             ...state.descriptions.renderedByGroup,
-            [action.groupKey]: action.html,
+            [action.draftKey]: action.html,
           },
         },
       };

@@ -533,6 +533,7 @@ func newCoreWithHooks(
 		releaseworkflow.WithDescriptionBuilder(workflowDescriptionBuilder{
 			config:         cfg,
 			legacyDefaults: legacyDescriptionDefaults,
+			registry:       registry,
 			resolver:       preparedFacts,
 			trackers:       services.Trackers,
 			reuse:          descriptionReuse,

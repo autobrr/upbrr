@@ -1464,8 +1464,8 @@
     "sha256": "c0de5aa1e939fe09967165e368607ce3adb9fbadced810292e52af551f3678d7"
   },
   "internal/trackers/impl/unit3d/sites/dp/profile.go:Profile": {
-    "reason": "Enables the shared explicit single-special predicate using finalized season, episode and source-membership facts. Existing provider selectors, manual naming and metadata precedence, site callbacks, and independent eligibility checks remain unchanged.",
-    "sha256": "af864e358546cb8697c93010987cacedcec928b1f171d269aea06baa9291e042"
+    "reason": "Enables the shared explicit single-special predicate using finalized season, episode and source-membership facts. Sets the generated description thumbnail size and hides its corresponding control. The shared builder applies the size as a presentation setting, and provider metadata retains its existing provenance and precedence.",
+    "sha256": "929f6c8fb6054b9a37b6eb8ed745af5998761f6635ee64ae612a8642304c3f6c"
   },
   "internal/trackers/impl/unit3d/sites/dvl/rules.go:ValidationPolicy": {
     "reason": "Binds checkContent, which preserves manual genres through ValidationRuleSubject and RuleGenres; TMDB keywords remain current-source policy evidence.",

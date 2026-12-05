@@ -38,6 +38,9 @@ func buildUnit3DDescription(
 	if profile.BuildDescription != nil {
 		return profile.BuildDescription(ctx, meta, appConfig, trackerConfig, logger, keptDescription, menuImages, screenshots)
 	}
+	if profile.DescriptionThumbnailSize > 0 {
+		appConfig.Description.ThumbnailSize = profile.DescriptionThumbnailSize
+	}
 	description, err := descriptionunit3d.BuildDescription(
 		ctx,
 		api.NewDescriptionSubject(meta),

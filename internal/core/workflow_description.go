@@ -16,11 +16,12 @@ import (
 	"github.com/autobrr/upbrr/internal/description"
 	imagehost "github.com/autobrr/upbrr/internal/imagehosting/host"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
 // workflowDescriptionRendererVersion invalidates generated output when composition or preview rendering changes.
-const workflowDescriptionRendererVersion = "description-renderer-v19-paragraph-spacing"
+const workflowDescriptionRendererVersion = "description-renderer-v21-dp-thumbnails"
 
 type workflowDescriptionSubjectResolver interface {
 	ResolveUploadSubject(context.Context, api.UploadSubjectInput) (api.UploadSubject, error)
@@ -33,6 +34,7 @@ type workflowDescriptionTrackerService interface {
 type workflowDescriptionBuilder struct {
 	config         config.Config
 	legacyDefaults *config.DescriptionSettingsConfig
+	registry       *trackers.Registry
 	resolver       workflowDescriptionSubjectResolver
 	trackers       workflowDescriptionTrackerService
 	reuse          api.DescriptionReuseRepository

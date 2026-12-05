@@ -857,7 +857,7 @@ func matchingPreparationDescriptionGroupKeys(groups []api.DescriptionBuilderGrou
 		if !descriptionGroupMatchesTracker(group, canonicalGroup, normalizedTracker) {
 			continue
 		}
-		_, host, usageScope := parsePreparationDescriptionGroupKey(key)
+		_, host, usageScope := ParseDescriptionGroupKey(key)
 		score := 0
 		if usageScope == trackerImageUsageScope(normalizedTracker) {
 			score += 4
@@ -889,7 +889,7 @@ func matchingPreparationDescriptionGroupKeys(groups []api.DescriptionBuilderGrou
 }
 
 func descriptionGroupMatchesTracker(group api.DescriptionBuilderGroup, canonicalGroup string, tracker string) bool {
-	baseGroup, _, _ := parsePreparationDescriptionGroupKey(group.GroupKey)
+	baseGroup, _, _ := ParseDescriptionGroupKey(group.GroupKey)
 	if !strings.EqualFold(strings.TrimSpace(baseGroup), canonicalGroup) {
 		return false
 	}
@@ -905,7 +905,9 @@ func descriptionGroupMatchesTracker(group api.DescriptionBuilderGroup, canonical
 	return false
 }
 
-func parsePreparationDescriptionGroupKey(groupKey string) (string, string, string) {
+// ParseDescriptionGroupKey splits a composite description group key into its
+// normalized base group, image host, and usage scope.
+func ParseDescriptionGroupKey(groupKey string) (string, string, string) {
 	trimmed := strings.TrimSpace(groupKey)
 	if trimmed == "" {
 		return "", "", globalImageUsageScope

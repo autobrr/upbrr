@@ -5,6 +5,7 @@ package description
 
 import (
 	"html"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -216,9 +217,7 @@ func compileImg(node *bbcode.BBCodeNode) (*bbcode.HTMLTag, bool) {
 	url := ""
 	width := ""
 	if opening := node.GetOpeningTag(); opening != nil {
-		if arg, ok := opening.Args["url"]; ok {
-			url = strings.TrimSpace(arg)
-		}
+		url = bbcodeImageURL(opening.Raw)
 		if arg, ok := opening.Args["width"]; ok {
 			width = strings.TrimSpace(arg)
 		}
@@ -490,6 +489,30 @@ func renderCodeSimplePairTag(value string, bbcodeTag string, htmlTag string) str
 
 var imgTagPattern = regexp.MustCompile(`(?is)\[img([^\]]*)\]([\s\S]*?)\[/img\]`)
 var imgWidthPattern = regexp.MustCompile(`(?i)\bwidth\s*=\s*(\d+)`)
+var imgAttributeEscapePattern = regexp.MustCompile(`[%\x{0080}-\x{10FFFF}]+`)
+
+// bbcodeImageURL returns the explicit URL attribute of an image opening tag.
+func bbcodeImageURL(tag string) string {
+	if !strings.ContainsAny(tag, " \t\n") {
+		return ""
+	}
+	// The lexer reads quoted values byte by byte as runes. Protect UTF-8 and
+	// existing percent escapes while leaving the BBCode syntax intact.
+	quoted := strings.ContainsAny(tag, `"'`)
+	if quoted {
+		tag = imgAttributeEscapePattern.ReplaceAllStringFunc(tag, url.PathEscape)
+	}
+	var src string
+	for token := range bbcode.Lex(tag) {
+		if opening, ok := token.Value.(bbcode.BBOpeningTag); ok && opening.Name == "img" {
+			src = opening.Args["url"]
+		}
+	}
+	if quoted {
+		src, _ = url.PathUnescape(src)
+	}
+	return strings.TrimSpace(src)
+}
 
 func normalizeImgTags(value string) string {
 	return imgTagPattern.ReplaceAllStringFunc(value, func(match string) string {
@@ -498,7 +521,7 @@ func normalizeImgTags(value string) string {
 			return match
 		}
 		url := strings.TrimSpace(parts[2])
-		if url == "" {
+		if url == "" || bbcodeImageURL("[img"+parts[1]+"]") != "" {
 			return match
 		}
 		size := parseImageWidth(parts[1])
