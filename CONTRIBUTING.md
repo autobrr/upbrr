@@ -50,9 +50,8 @@ Install the following on your machine:
 - [Go](https://golang.org/dl/) — see [go.mod](./go.mod) for the required version
 - [Node.js](https://nodejs.org) (`>=24` for the frontend and public documentation; Node 26 is within this range, while CI stays on Node 24 for a consistent baseline)
 - [pnpm](https://pnpm.io/installation) — use the version pinned in `webui/package.json` and `documentation/package.json` via `packageManager`
-- [GNU Make](https://www.gnu.org/software/make/) — top-level shortcuts for builds, checks, formatting, and hooks
-- [golangci-lint](https://golangci-lint.run/) — use the version pinned in the [CI workflow](./.github/workflows/golangci-lint.yml) for hooks and local checks
-- [Lefthook](https://github.com/evilmartians/lefthook) — git hooks runner (see [Git hooks](#git-hooks-lefthook))
+- [GNU Make](https://www.gnu.org/software/make/) — top-level shortcuts for builds, checks, and formatting
+- [golangci-lint](https://golangci-lint.run/) — use the version pinned in the [CI workflow](./.github/workflows/golangci-lint.yml) for local checks
 
 ### Supported platforms
 
@@ -74,15 +73,55 @@ the remaining packages. Core tests are partitioned by their top-level names; all
 other packages enter exactly one shard. New packages default to the remaining
 packages shard unless they match an existing owner. List the packages for a shard with
 `pwsh -NoProfile -File scripts/ci/go-test-packages.ps1 -Shard <name>`. Linux shards use the race detector; Windows and macOS shards run native tests. `make test-go` still runs the full race suite locally.
-Go ownership checks and golangci-lint share one runner. On pull requests, the checks workflow selects Go, frontend, documentation and vulnerability-monitor jobs from the complete diff. Shared or unclassified inputs run all potentially affected suites. Main pushes still warm Go caches and manual runs select every suite.
+Pull-request jobs start with the complete merge-base diff, including deletions and
+both sides of renames. The [checks workflow](.github/workflows/checks.yml)
+selects Go, frontend, documentation and vulnerability-monitor jobs. Frontend
+checks share one dependency install. Formatting config, ESLint config and
+the loopback test script select the checks that consume them. TS/TSX, unit
+tests, dependencies and generated inputs keep the full frontend set.
+
+Each PR workflow can reuse a check that passed on an earlier merge tree for
+the same PR, base and source repository. The selector verifies the merge
+commit and the successful jobs and steps through GitHub Actions, then checks
+whether the tree diff affects that check. A skipped job or step adds no
+coverage. The selector can look back past an intervening failed, canceled or
+skipped run and still checks the whole delta from the proven tree. Historical
+proof is limited to first attempts, unchanged CI definitions, unchanged
+dependency configuration and up to 12 recent successful runs per workflow.
+A change of base commit or branch invalidates earlier proof. When the selector
+finds no usable proof in the current head's ancestry, it uses the complete PR
+diff. Changed-file Go formatting always uses the complete PR diff when
+selected. The selector logs the run, attempt and merge commit used as evidence.
+
+Go PRs can narrow the matrix when their only Go inputs are edits to existing
+test files in the package directories listed in [the checks selector](scripts/ci/checks-scope.mjs).
+They run the owning shards and the remaining-packages shard, which includes
+repository-wide tests, on all three platforms. Core test edits select all
+three core shards because the test binaries share source and setup. Production
+source, fixtures, shared inputs, and additions, deletions or renames of Go
+tests use the full matrix. Main pushes still warm every Go shard's caches.
+
+Go lint and repository policies share one runner. Go test-only edits select
+Go lint, changed-file formatting, architecture, path and literal checks.
+Go tests under `internal/` and `cmd/upbrr/` also select logging policy.
+Frontend TS/TSX selects architecture. Frontend `.test.ts` and `.test.tsx`
+files also select logging policy. Generated transport types and correction
+choices select their generation checks. Logging reporter edits run the
+publisher tests without setting up Go. The trusted logging count report still
+follows each completed PR logging-policy workflow.
+
+Shared or unclassified paths use conservative defaults. Unreadable diffs or
+failed selectors run the applicable checks in full, and manual runs cover all
+suites. Selected frontend checks and Go policies can still report results
+after another check fails.
 
 ## How to contribute
 
 - **Fork and clone:** [Fork the upbrr repository](https://github.com/autobrr/upbrr/fork) and clone it to start working on your changes.
 - **Branching:** Create a descriptively named branch.
   - Example: `git checkout -b fix/bt-dupe-check` or `git checkout -b feat/playlist-selection`
-- **Coding:** Keep changes narrow and match the surrounding style. For Go, follow [the backend guidance](internal/AGENTS.md) and run the applicable checks. For frontend work, see the [Web UI development guide](./webui/README.md) and [`webui/AGENTS.md`](./webui/AGENTS.md), and let the Lefthook Prettier + ESLint hooks do the work.
-- **Commit messages:** We enforce [Conventional Commits](https://www.conventionalcommits.org/) via a repo-local validator. See [Commit message format](#commit-message-format) below.
+- **Coding:** Keep changes narrow and match the surrounding style. For Go, follow [the backend guidance](internal/AGENTS.md) and run the applicable checks. For frontend work, see the [Web UI development guide](./webui/README.md) and [`webui/AGENTS.md`](./webui/AGENTS.md), and run the applicable Prettier and ESLint checks.
+- **Commit messages:** Follow [Conventional Commits](https://www.conventionalcommits.org/); a repo-local validator is available. See [Commit message format](#commit-message-format) below.
   - No need to force-push or rebase — we squash on merge.
 - **Pull requests:** Use the [pull request template](.github/pull_request_template.md) unless a maintainer explicitly specifies another format. Mark it _Draft_ if still in progress. Reference related issues. Update public documentation for user-visible changes.
 - **Code review:** Be open to feedback during review.
@@ -187,40 +226,9 @@ Run the monitor's offline regression tests with Python 3.12 and PyYAML 6.0.3:
 python -m unittest discover -s scripts/vulnerability -v
 ```
 
-## Git hooks (Lefthook)
+## Local checks
 
-All contributors should install the git hooks once. They run Prettier, ESLint, golangci-lint formatting, the log-policy checker, the path-portability checker, and the repo's commit-message validator locally so issues surface before CI sees them.
-
-```sh
-# Go-only contributors (no Node required):
-go install github.com/evilmartians/lefthook/v2@v2.1.0
-lefthook install
-
-# Frontend / full-stack contributors:
-# `pnpm install` in webui/ brings in the Prettier + ESLint deps the hooks call.
-pnpm --dir webui install
-lefthook install
-```
-
-What runs when Git invokes hooks:
-
-- `pre-commit` — runs `prettier --write` (webui), `eslint` (webui/src), and `golangci-lint fmt` (Go) on staged files. Formatters auto-re-stage their fixes. Staged Go changes also trigger repository-wide composite-literal and path-policy checks; staged `internal/**` Go changes trigger the repository-wide log-policy check. These policy checks inspect the working tree, including unstaged changes.
-- `pre-push` — TypeScript changes trigger the full-project typecheck; Go changes trigger `make lint`, which runs the architecture ownership, path-portability, composite-literal layout, workflow-contract drift, and Input correction-choice drift checkers before golangci-lint. CI mirrors these Go policy checks and frontend checks for pull requests.
-- `commit-msg` — `go run ./cmd/commitmsgcheck` enforces [Conventional Commits](https://www.conventionalcommits.org/) without requiring Node.js or `pnpm install`.
-
-Makefile shortcuts:
-
-```sh
-make precommit  # staged hook + stronger local validation
-make prepush    # Lefthook pre-push
-```
-
-`make precommit` is intentionally stronger than the Git `pre-commit` hook. It runs `lefthook run pre-commit`, then `git diff --check`, `make gofix-check-changed`, `make lint`, `make logpolicy`, and `make test-frontend`. Use it before committing code changes when you want unstaged and full-repo lint/type/dead-code/unit/format issues caught locally.
-
-Bypass (use sparingly, e.g. for emergency fixes or WIP commits):
-
-- Skip one commit: `git commit --no-verify` (shortcut `-n`).
-- Skip all hooks in a shell session: `LEFTHOOK=0 git commit ...`.
+Choose checks based on the affected behavior and its callers; see [Other checks](#other-checks) and the scoped `AGENTS.md` files. Run `git diff --check` before committing. CI runs its own checks and does not replace local validation. If you previously installed Lefthook in an existing clone, run `lefthook uninstall` using your installed version to remove its Git hooks; the repository no longer installs or runs them.
 
 ## Commit message format
 
@@ -246,7 +254,7 @@ fix(bt): correct duplicate search payload
 chore(ci): switch to pnpm action v6
 ```
 
-VS Code users: `.vscode/settings.json` wires the Source Control input-box length warning and Copilot's _Generate commit message_ prompt to the same 115-character budget, so IDE output passes the hooks on first try.
+To validate a message file locally, run `go run ./cmd/commitmsgcheck <message-file>`; to validate a commit range, use `go run ./cmd/commitmsgcheck --from <base> --to <head>`.
 
 ## Development environment
 
@@ -329,7 +337,7 @@ make frontend-bundle  # Vite bundle only
 
 ### End-to-end checks
 
-Each of the four Ubuntu Playwright shards is eligible as soon as the PR workflow starts. Each checks the full merge-base diff before installing tools or building the embedded app. Go unit tests, Vitest specs and their known test-only helpers can skip Playwright while their owning unit checks run. Runtime, build and normal E2E changes select all four shards, including deleted files and either side of a rename. Manual runs and unreadable diffs run the full suite. See [the E2E selector](scripts/ci/e2e-scope.mjs) for path selection. A trusted main job seeds the shared compilation, FFmpeg and Chromium caches used by the PR shards.
+One job selects the Ubuntu Playwright shards from the PR diff and any verified earlier E2E results. Go unit tests, Vitest specs and their known test-only helpers can skip Playwright while their owning unit checks run. Edits to existing, known E2E specs select shard 1 for the four projects it owns, all three web-full-upload shards for that project's spec, or both groups when both are affected. Runtime, build, shared harness and unclassified E2E inputs use all four shards, as do spec additions, deletions and renames. Manual runs, unreadable PR diffs and selector failures run the full suite. See [the E2E selector](scripts/ci/e2e-scope.mjs) for path selection. A trusted main job seeds the shared compilation, FFmpeg and Chromium caches used by the PR shards.
 
 Before local E2E validation, fetch the PR target branch and inspect the branch diff from its merge base, staged changes, unstaged changes, and untracked files. For a target of `origin/main` (use `upstream/main` for a fork when appropriate):
 
@@ -355,14 +363,14 @@ Run checks for the areas you touched:
 
 ```sh
 # Backend/Go packages:
-go test -race -v -timeout 20m <package>
+go test -timeout 20m <package>
 
 # CLI changes:
-go test -race -v -timeout 20m ./cmd/upbrr ./internal/core ./pkg/api
+go test -timeout 20m ./cmd/upbrr ./internal/core ./pkg/api
 make backend
 
 # WebUI/API contracts:
-go test -race -v -timeout 20m ./internal/webserver/... ./pkg/api
+go test -timeout 20m ./internal/webserver/... ./pkg/api
 
 # Frontend TS/TSX:
 pnpm --dir webui run lint
@@ -386,9 +394,9 @@ make logpolicy
 make pathpolicy
 ```
 
-Use `make test-go-fast` for rapid full-suite iteration. It omits the race
-detector; run focused race tests while developing and `make test-go` before
-handoff when broad Go regressions are plausible.
+Start tests with affected packages and callers. Add `-race` when concurrency or synchronization is affected; expand to `make test-go-fast` or `make test-go` when reach, risk, or an explicit request warrants it. Run `make lint` for Go changes, even small ones. CI runs broader platform checks for Go changes.
+
+`make lint` runs its five independent policy checks concurrently before Go lint. Set `LINT_JOBS=1` for a serial run on a constrained machine; the default is five. Go and golangci-lint caches make subsequent runs faster.
 
 `make test-go` bounds package concurrency (`-p=4`) and each race-enabled test
 binary (`-cpu=4 -parallel=4`) so concurrently running packages do not
@@ -403,8 +411,7 @@ make test-go GO_TEST_SCHEDULER_FLAGS=
 
 For Go modernization, check changed-package drift with `make gofix-check-changed`; apply reviewed fixes with `make gofix-changed`. Both keep `omitzero` disabled until JSON semantics are reviewed.
 
-Alternatively, `make precommit` and `make prepush` run the configured Lefthook checks.
-`make precommit` also runs stronger local validation: whitespace/conflict-marker checks, changed-package Go fix drift, full Go lint plus architecture/path/literal policies, log policy, and frontend lint/dead-code/type/unit/format checks. Hook wrappers do not replace focused Go tests, CSS Stylelint, embedded parity checks, or E2E checks when those areas changed.
+Format every changed Go file, including `_test.go`, with `gofmt -w <files>`; verify with `gofmt -l <files>` (no output means success). The configured `golangci-lint fmt` excludes tests, so `make fmt-go` and `make lint` alone do not check their formatting. PR CI checks `gofmt` on changed Go files, including tests.
 
 ### Native comparison authoring checks
 
@@ -527,7 +534,7 @@ upbrr targets Windows, Linux, and macOS. Do not assume POSIX path behavior in Go
 - Do not build local filesystem paths with string concatenation, `fmt.Sprintf`, or `strings.Join(..., "/")`. Use `filepath.Join`.
 - Use `path.Base`, `path.Ext`, and related `path` APIs for URL/API paths. Use `filepath.Base`, `filepath.Ext`, and related `filepath` APIs for local paths. Legit stdlib `path` imports need import-local `//nolint:depguard // <slash-data reason>`.
 
-`make pathpolicy` runs the repo-local AST checker for hardcoded OS-rooted literals in `filepath` calls, string-built local paths, wrong `path`/`filepath` package use, slash-data filesystem calls, slash assertions without `filepath.ToSlash`, and ad-hoc local path guard helpers outside `internal/pathing`. Rare intentional checker exceptions need `//pathpolicy:allow <reason>` on the same or previous line. `make lint`, pre-commit, and pre-push run it automatically.
+`make pathpolicy` runs the repo-local AST checker for hardcoded OS-rooted literals in `filepath` calls, string-built local paths, wrong `path`/`filepath` package use, slash-data filesystem calls, slash assertions without `filepath.ToSlash`, and ad-hoc local path guard helpers outside `internal/pathing`. Rare intentional checker exceptions need `//pathpolicy:allow <reason>` on the same or previous line. `make lint` runs it as part of the full sweep.
 
 ## AI agent instructions
 

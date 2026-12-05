@@ -31,43 +31,35 @@ jobs:
         with:
           seed: "true"
 
+  select-e2e:
+    name: Select checks
+    if: github.event_name != 'push'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/select-pr-checks.yml
+    with:
+      workflow: e2e
+
   e2e:
     name: Playwright E2E (${{ matrix.shard }}/4)
-    if: github.event_name != 'push'
+    needs: select-e2e
+    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.select-e2e.result != 'success' || needs.select-e2e.outputs.shards != '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.select-e2e.result == 'success' && needs.select-e2e.outputs.shards || '[1,2,3,4]') }}
 
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Test E2E change selection
-        id: scope-tests
-        if: matrix.shard == 1
-        continue-on-error: true
-        run: node --test scripts/ci/e2e-scope.test.mjs
-
-      - name: Select E2E inputs
-        id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [[ "$(node scripts/ci/e2e-scope.mjs "$BASE_SHA" "$HEAD_SHA")" == false ]]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: ./.github/actions/prepare-e2e
-        if: steps.scope.outputs.skip != 'true'
 
       - name: Prepare Linux test network isolation
-        if: steps.scope.outputs.skip != 'true'
         run: |
           if ! command -v nft >/dev/null; then
             sudo apt-get update
@@ -75,11 +67,10 @@ jobs:
           fi
 
       - name: Verify test network isolation
-        if: matrix.shard == 1 && steps.scope.outputs.skip != 'true'
+        if: matrix.shard == 1
         run: bash scripts/ci/test-loopback.test.sh
 
       - name: Run E2E
-        if: steps.scope.outputs.skip != 'true'
         env:
           SHARD: ${{ matrix.shard }}
           PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/results.json
@@ -92,7 +83,7 @@ jobs:
           bash scripts/ci/test-loopback.sh pnpm --dir webui exec playwright test "${selection[@]}" --reporter=list,html,json
 
       - name: Upload Playwright timings
-        if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: playwright-timings-${{ matrix.shard }}
@@ -100,7 +91,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload Playwright report
-        if: failure() && steps.scope.outputs.skip != 'true'
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report-${{ matrix.shard }}
@@ -108,13 +99,9 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload Playwright traces
-        if: failure() && steps.scope.outputs.skip != 'true'
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-test-results-${{ matrix.shard }}
           path: webui/test-results
           if-no-files-found: ignore
-
-      - name: Report selector test failure
-        if: ${{ !cancelled() && steps.scope-tests.outcome == 'failure' }}
-        run: exit 1

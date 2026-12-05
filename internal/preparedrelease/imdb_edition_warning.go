@@ -14,7 +14,7 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-const imdbRuntimeMatchSeconds = 30
+const imdbRuntimeMatchSeconds = 60
 
 type imdbRuntimeCandidate struct {
 	label   string

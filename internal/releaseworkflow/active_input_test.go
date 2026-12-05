@@ -342,7 +342,8 @@ func TestMetadataCorrectionsReuseOnlyMatchingActiveSourceInventory(t *testing.T)
 func TestRetainActiveInputRequiresUnchangedCurrentAuthority(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
-		"unchanged", "changed source", "changed facts", "changed corrections", "correction patch", "unchanged correction patch", "correction confirmation", "force", "provider refresh",
+		"unchanged", "infohash case", "different infohash", "URL path case",
+		"changed source", "changed facts", "changed corrections", "correction patch", "unchanged correction patch", "correction confirmation", "force", "provider refresh",
 		"provider load", "client recheck", "HDR capture", "BDMV rescan", "expired duplicates", "missing evidence", "stale generation", "successful upload",
 		"pending anime lookup", "kept MAL with pending anime lookup", "stored MAL selection", "stored MAL clear", "pending logo lookup",
 	} {
@@ -357,6 +358,13 @@ func TestRetainActiveInputRequiresUnchangedCurrentAuthority(t *testing.T) {
 			}
 			module, repository := newTestModule(t, preparer)
 			input := api.PrepareInput{SourcePath: filepath.Join(t.TempDir(), "source.mkv")}
+			const infoHash = "0123456789abcdef0123456789abcdef01234567"
+			switch name {
+			case "infohash case", "different infohash":
+				input.Instructions.SourceLookup = infoHash
+			case "URL path case":
+				input.Instructions.SourceLookup = "https://example.invalid/Release"
+			}
 			created := executeCommand(t, module, CreateWorkflowCommand{SourcePath: input.SourcePath})
 			prepared := executeCommand(t, module, PrepareReleaseCommand{
 
@@ -386,6 +394,12 @@ func TestRetainActiveInputRequiresUnchangedCurrentAuthority(t *testing.T) {
 			record := api.InputRecord{SourceVersion: "verified"}
 			request := OpenInputRequest{Input: input}
 			switch name {
+			case "infohash case":
+				request.Input.Instructions.SourceLookup = "  " + strings.ToUpper(infoHash) + "  "
+			case "different infohash":
+				request.Input.Instructions.SourceLookup = "1" + infoHash[1:]
+			case "URL path case":
+				request.Input.Instructions.SourceLookup = "https://example.invalid/release"
 			case "changed source":
 				record.SourceVersion = "changed"
 			case "changed facts":
@@ -446,7 +460,7 @@ func TestRetainActiveInputRequiresUnchangedCurrentAuthority(t *testing.T) {
 				state.Workflow.SubmissionExclusions = []api.SubmissionExclusion{{TrackerID: "ALPHA", Reason: "already_uploaded"}}
 			}
 			retained, err := module.canRetainActiveInput(t.Context(), testOwnerID, state, prior, record, request)
-			want := name == "unchanged" || name == "successful upload" || name == "unchanged correction patch" ||
+			want := name == "unchanged" || name == "infohash case" || name == "successful upload" || name == "unchanged correction patch" ||
 				name == "kept MAL with pending anime lookup" || name == "stored MAL selection" || name == "stored MAL clear"
 			if err != nil || retained != want {
 				t.Fatalf("retained=%t want=%t err=%v", retained, want, err)

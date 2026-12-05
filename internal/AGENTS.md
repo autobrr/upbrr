@@ -4,10 +4,10 @@ Applies to Go work across the repository, including `cmd/` and `pkg/`. Follow th
 
 ## Checks
 
-- Touched packages: `go test -race -v -timeout 20m <packages>`; shared core, config, DB or API risk: add `make test-go` (full race suite).
-- Run `make lint` (architecture, path, literal, workflow-contract and correction-choice checks plus golangci-lint); `make logpolicy` for internal/logging changes; `make pathpolicy` for filesystem changes.
-- Before committing Go changes, run `make gofix-check-changed`. `make fmt-go` applies 160-column formatting and expands keyed composite literals with at least three elements.
-- CLI, API, tracker and browser-specific check sets live in their scoped guidance; shared changes require the affected callers' checks too. See `CONTRIBUTING.md` for hooks and setup.
+- Test affected packages and callers with `go test -timeout 20m <packages>`; use `-race` for concurrency-sensitive behavior. Expand to the full `make test-go` suite when the change's reach or risk warrants it, or when explicitly requested.
+- Format every changed Go file, including tests, with `gofmt -w <files>` and verify `gofmt -l <files>` prints nothing. `make fmt-go` applies the configured production formatters and composite-literal policy but excludes test files from golangci-lint formatting.
+- Run `make lint` for Go changes, including small changes; it checks Go lint and the repository policies. Run `make gofix-check-changed` for Go changes and `make logpolicy` for logging changes.
+- Include affected CLI, API, tracker and browser callers as described in their scoped guidance. See `CONTRIBUTING.md` for check selection and setup.
 
 ## Runtime Flow
 
@@ -80,7 +80,7 @@ For screenshot comparisons, [`releaseworkflow`](releaseworkflow/comparisons.go) 
 
 - No scratch `.go` files under repo paths such as `tmp/`.
 - Expected generated/scratch `.go` files under ignored dirs require tool exclusion, e.g. `.golangci.yml` `linters.exclusions.paths`.
-- After generated dirs or broad Go tooling, run `make lint` pre-commit.
+- After generated dirs or broad Go tooling, check that scratch files do not affect the relevant Go checks.
 - Exclude generated artifacts from commits unless explicitly updating them.
 
 ## Domain Guardrails

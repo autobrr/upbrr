@@ -10,5 +10,5 @@ Scope: `internal/webserver` and callers changing runtime activation, browser tra
 
 ## Checks
 
-- Run `go test -race -v -timeout 20m ./internal/webserver/... ./pkg/api` plus the backend checks.
+- Test affected webserver packages and `./pkg/api` when shared contracts change, following backend check selection. Add `-race` for concurrency-sensitive changes.
 - Browser request/response or client changes also need frontend `typecheck` and unit tests. Verify runtime-sensitive UI changes against the embedded build using [E2E guidance](../../webui/e2e/AGENTS.md).

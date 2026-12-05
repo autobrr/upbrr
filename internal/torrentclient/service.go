@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -52,10 +53,22 @@ const (
 	qbitLoginResponseMaxBytes   = 4 << 10
 )
 
+// errQbitLoginRejected marks a qBittorrent login that the client refused.
+var errQbitLoginRejected = errors.New("qbit login rejected")
+
+// qbitLoginTracker records successful logins and the status of a rejected
+// login seen by qbitLoginValidatingTransport.
+type qbitLoginTracker struct {
+	succeeded      atomic.Int32
+	rejectedStatus atomic.Int32
+}
+
 // qbitLoginValidatingTransport verifies direct qBittorrent login responses
-// before net/http can persist response cookies in the client's jar.
+// before net/http can persist response cookies in the client's jar, and
+// records login outcomes in logins.
 type qbitLoginValidatingTransport struct {
-	base http.RoundTripper
+	base   http.RoundTripper
+	logins *qbitLoginTracker
 }
 
 // RoundTrip requires the exact qBittorrent success body for HTTP 200 login
@@ -65,7 +78,19 @@ func (t qbitLoginValidatingTransport) RoundTrip(req *http.Request) (*http.Respon
 	if err != nil {
 		return nil, fmt.Errorf("qbit HTTP request: %w", err)
 	}
-	if !strings.HasSuffix(req.URL.Path, "/api/v2/auth/login") || resp.StatusCode != http.StatusOK {
+	if !strings.HasSuffix(req.URL.Path, "/api/v2/auth/login") {
+		return resp, nil
+	}
+	// qBittorrent 5.2+ accepts with 204 and refuses credentials with 401; any
+	// version answers a banned address with 403. Older versions answer 200
+	// "Ok." or "Fails.".
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		t.logins.succeeded.Add(1)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		t.logins.rejectedStatus.Store(int32(resp.StatusCode))
+	}
+	if resp.StatusCode != http.StatusOK {
 		return resp, nil
 	}
 
@@ -81,8 +106,10 @@ func (t qbitLoginValidatingTransport) RoundTrip(req *http.Request) (*http.Respon
 		return nil, errors.New("qbit login response exceeds limit")
 	}
 	if string(body) != "Ok." {
+		t.logins.rejectedStatus.Store(http.StatusOK)
 		return nil, errors.New("qbit login response was not successful")
 	}
+	t.logins.succeeded.Add(1)
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp, nil
 }
@@ -481,7 +508,8 @@ func (s *Service) injectQbit(
 	}
 	// The transport sees the response before http.Client stores Set-Cookie
 	// values, so a transient body cannot create an authenticated session.
-	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport}
+	var qbitLogins qbitLoginTracker
+	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &qbitLogins}
 
 	var staging linkStagingResult
 	if verification == nil {
@@ -521,14 +549,10 @@ func (s *Service) injectQbit(
 		if err != nil {
 			return err
 		}
-		// Local staging must not consume the add/readback HTTP deadline or session.
+		// Local staging must not consume the add/readback HTTP deadline. Keep
+		// the session: go-qbittorrent logs in again if a request gets HTTP 403.
 		qbitCtx, cancel = context.WithTimeout(ctx, qbitInjectHTTPTimeout)
 		defer cancel()
-		if !client.UsesQuiProxy() {
-			if err := qbit.LoginCtx(qbitCtx); err != nil {
-				return fmt.Errorf("clients: %s qbit login: %w", name, err)
-			}
-		}
 	}
 
 	options := qbittorrent.TorrentAddOptions{}
@@ -570,10 +594,18 @@ func (s *Service) injectQbit(
 	addOptions := options.Prepare()
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
 	if options.SkipHashCheck {
-		probeCtx, stopProbe := context.WithTimeout(qbitCtx, qbitVersionProbeTimeout)
-		version, versionErr := qbit.GetWebAPIVersionCtx(probeCtx)
-		stopProbe()
-		if versionErr == nil && semver.Compare("v"+strings.TrimSpace(version), "v2.16.0") >= 0 {
+		// Only a verified add reuses a session that may have expired during staging.
+		sessionMayBeStale := verification != nil && !client.UsesQuiProxy()
+		version, loginErr := qbitWebAPIVersion(qbitCtx, qbitVersionProbeTimeout, qbit, &qbitLogins, sessionMayBeStale)
+		if loginErr != nil {
+			// No add was sent. Stop here rather than send it on a dead session
+			// or spend more failed logins toward the client's ban threshold.
+			if verification == nil {
+				s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
+			}
+			return fmt.Errorf("clients: %s qbit login: %w", name, loginErr)
+		}
+		if semver.Compare("v"+version, "v2.16.0") >= 0 {
 			delete(addOptions, "skip_checking")
 			addOptions["seedMode"] = "true"
 		}
@@ -587,6 +619,15 @@ func (s *Service) injectQbit(
 		options.SkipHashCheck,
 		time.Since(optionsStart).Round(time.Millisecond),
 	)
+
+	// Nothing has reached the client yet, so a cancellation or expired deadline
+	// here is a plain failure rather than an unknown add outcome.
+	if err := qbitCtx.Err(); err != nil {
+		if verification == nil {
+			s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
+		}
+		return fmt.Errorf("clients: %s qbit add not sent: %w", name, err)
+	}
 
 	if torrentPath := strings.TrimSpace(torrent.Path); torrentPath != "" {
 		logger.Debugf("clients: adding torrent file to qbit client %s for %s", name, meta.SourcePath)
@@ -643,6 +684,56 @@ func (s *Service) injectQbit(
 	}
 
 	return internalerrors.ErrInvalidInput
+}
+
+// qbitWebAPIVersion returns the WebAPI version, or "" when it is unknown, with
+// each request bounded by probeTimeout. go-qbittorrent logs in again when a
+// request gets HTTP 403 but, with one HTTP attempt, never resends it. When
+// sessionMayBeStale and the first probe is inconclusive without a completed
+// re-login, log in under ctx before sending the add. After a re-login, probe
+// once more under a separate deadline to leave time for the add. A non-nil
+// error means a rejected login (errQbitLoginRejected) or a failed explicit login.
+func qbitWebAPIVersion(
+	ctx context.Context,
+	probeTimeout time.Duration,
+	qbit *qbittorrent.Client,
+	logins *qbitLoginTracker,
+	sessionMayBeStale bool,
+) (string, error) {
+	probe := func() string {
+		probeCtx, stop := context.WithTimeout(ctx, probeTimeout)
+		defer stop()
+		version, err := qbit.GetWebAPIVersionCtx(probeCtx)
+		version = strings.TrimSpace(version)
+		if err != nil || !semver.IsValid("v"+version) {
+			return ""
+		}
+		return version
+	}
+	succeeded := logins.succeeded.Load()
+	// Ignore login responses from the earlier installed-state check.
+	logins.rejectedStatus.Store(0)
+	version := probe()
+	if version == "" && sessionMayBeStale && logins.rejectedStatus.Load() == 0 && ctx.Err() == nil {
+		if logins.succeeded.Load() == succeeded {
+			// A live qBittorrent 5.2+ session answers 204 without a cookie,
+			// which go-qbittorrent reports as an error; the transport saw it succeed.
+			if loginErr := qbit.LoginCtx(ctx); loginErr != nil && logins.succeeded.Load() == succeeded && logins.rejectedStatus.Load() == 0 {
+				return "", fmt.Errorf("refresh session: %w", loginErr)
+			}
+		}
+		if logins.rejectedStatus.Load() == 0 {
+			version = probe()
+		}
+	}
+	switch logins.rejectedStatus.Load() {
+	case 0:
+		return version, nil
+	case http.StatusForbidden:
+		return "", fmt.Errorf("%w: %w", errQbitLoginRejected, qbittorrent.ErrIPBanned)
+	default:
+		return "", errQbitLoginRejected
+	}
 }
 
 func logQbitAddResponse(logger api.Logger, name, tracker string, response *qbittorrent.TorrentAddResponse, err error) {

@@ -28,9 +28,6 @@ tmp/
 webui/playwright-report/
 webui/test-results/
 
-# Lefthook
-.lefthook-local.yml
-.lefthook/
 
 # Lint / formatter caches
 lint-report.json

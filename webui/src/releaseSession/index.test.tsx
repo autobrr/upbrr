@@ -7,6 +7,7 @@ import {
   act,
   cleanup,
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
@@ -38,6 +39,7 @@ import DupeCheckPage from "../pages/dupe_check";
 import TrackerUploadPage from "../pages/tracker_upload";
 import HDRAnalysisPage from "../pages/hdr_analysis";
 import BlurayCandidatesPage from "../pages/bluray_candidates";
+import InputPage from "../pages/input";
 import type { ReleaseSessionPorts } from "./ports";
 import { setAppRequestHandlerForTests } from "../api/client";
 import { productionReleaseSessionPorts } from "./production";
@@ -3860,7 +3862,7 @@ describe("useReleaseSession", () => {
 
     act(() => result.current.input.changeMetadata({ Title: "Edited title" }));
     expect(result.current.input.view.valueFields).toEqual([{ field: "metadata.title" }]);
-    act(() => result.current.input.changeSourceLookupURL("https://example.invalid/source"));
+    act(() => result.current.input.changeSourceLookupURL("  https://example.invalid/source  "));
     act(() => result.current.input.changeTrackerSourceID("PTP", "123"));
     act(() =>
       result.current.input.changePreparationPolicy({
@@ -6155,6 +6157,84 @@ describe("useReleaseSession", () => {
 
     unmount();
     window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
+  });
+
+  it("submits the override entered for the newly typed source path", async () => {
+    const firstPath = "C:\\media\\First.mkv";
+    const nextPath = "C:\\media\\Next.mkv";
+    const firstHash = "0123456789abcdef0123456789abcdef01234567";
+    const nextHash = "fedcba9876543210fedcba9876543210fedcba98";
+    const base = workflowCurrent("workflow-first", 2);
+    const facts = base.factInstructions!;
+    const current = workflowCurrentFromPreview(
+      {
+        ...base,
+        factInstructions: {
+          ...facts,
+          instructions: { ...facts.instructions, SourceLookup: firstHash },
+        },
+      },
+      preview(firstPath, 1),
+    );
+    const ports = portsFor({
+      activeInput: {
+        get: async () => ({
+          state: "active",
+          revision: 1,
+          inputId: "input-first",
+          sourceVersion: "source-first",
+          current,
+        }),
+      },
+    });
+    const open = vi.spyOn(ports.activeInput, "open");
+
+    function Input() {
+      return (
+        <InputPage
+          facet={useReleaseSession().input}
+          sourcePathHistory={[]}
+          handleBrowseFile={vi.fn()}
+          handleBrowseFolder={vi.fn()}
+          trackerUploadItems={[]}
+          showExternalIDInputUI={false}
+          setLightboxImage={vi.fn()}
+          setLightboxAlt={vi.fn()}
+          trackerIconSrcByName={{}}
+        />
+      );
+    }
+
+    render(<Input />, { wrapper: wrapperFor(ports) });
+    const lookup = screen.getByLabelText(/Site URL override/);
+    const path = screen.getByLabelText("Source path");
+    await waitFor(() => expect(lookup).toHaveValue(firstHash));
+
+    fireEvent.change(path, { target: { value: nextPath } });
+    expect(lookup).toHaveValue("");
+    fireEvent.change(lookup, { target: { value: nextHash } });
+    fireEvent.change(path, { target: { value: firstPath } });
+    expect(lookup).toHaveValue(firstHash);
+    fireEvent.change(path, { target: { value: nextPath } });
+    expect(lookup).toHaveValue("");
+    fireEvent.change(lookup, { target: { value: nextHash } });
+    fireEvent.click(screen.getByRole("button", { name: "Fetch metadata" }));
+
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: expect.objectContaining({
+            intent: expect.objectContaining({
+              preparation: expect.objectContaining({
+                SourcePath: nextPath,
+                Instructions: expect.objectContaining({ SourceLookup: nextHash }),
+              }),
+            }),
+          }),
+        }),
+        expect.any(AbortSignal),
+      ),
+    );
   });
 
   it("keeps manual path typing as an unselected draft", () => {

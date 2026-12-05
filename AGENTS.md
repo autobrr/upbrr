@@ -4,7 +4,7 @@ Keep this file cross-cutting; put area-specific instructions in the nearest `AGE
 
 ## Find the applicable guidance
 
-- Setup, supported tool versions, hooks and check selection: [CONTRIBUTING.md](CONTRIBUTING.md). Command/config sources are `Makefile`, `lefthook.yml`, `.golangci.yml`, package manifests and active `.github/workflows/*.yml`; `.yml22` files are disabled templates. Reconcile stale prose with these sources rather than weakening checks.
+- Setup, supported tool versions and check selection: [CONTRIBUTING.md](CONTRIBUTING.md). Command/config sources are `Makefile`, `.golangci.yml`, package manifests and active `.github/workflows/*.yml`; `.yml22` files are disabled templates. Reconcile stale prose with these sources rather than weakening checks.
 - All Go work, including `cmd/` and `pkg/`: [internal/AGENTS.md](internal/AGENTS.md).
 - CLI flags, prompts and unattended behavior: [cmd/upbrr/AGENTS.md](cmd/upbrr/AGENTS.md).
 - Shared request, preparation and runtime contracts: [pkg/api/AGENTS.md](pkg/api/AGENTS.md).
@@ -47,4 +47,4 @@ Read the relevant scoped instructions before editing that area; do not load ever
 
 ## Validation
 
-Start with affected checks from the scoped guidance and `CONTRIBUTING.md`; expand for shared behavior or safety-sensitive changes. Hook wrappers do not replace area checks. Honor explicit full-suite requests; unrelated/docs-only changes do not require browser tests. Run `git diff --check` before committing. Report passed, failed, blocked and unrun checks separately.
+Start with affected checks from the scoped guidance and `CONTRIBUTING.md`; expand for shared behavior or safety-sensitive changes. Honor explicit full-suite requests; unrelated/docs-only changes do not require browser tests. Run `git diff --check` before committing. Report passed, failed, blocked and unrun checks separately.

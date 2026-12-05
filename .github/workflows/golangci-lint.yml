@@ -12,42 +12,77 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-lint:
+    name: Select checks
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/select-pr-checks.yml
+    with:
+      workflow: golangci-lint
+
   golangci:
     name: golangci-lint
+    needs: select-lint
+    if: ${{ !cancelled() && (needs.select-lint.result != 'success' || needs.select-lint.outputs.lint != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      RUN_GO_LINT: ${{ needs.select-lint.result != 'success' || needs.select-lint.outputs.go_lint != 'false' }}
+      RUN_GO_FORMAT: ${{ github.event_name == 'pull_request' && (needs.select-lint.result != 'success' || needs.select-lint.outputs.go_format != 'false') }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ env.RUN_GO_FORMAT == 'true' && '0' || '1' }}
 
       - name: Setup Go
+        id: go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
+      - name: Setup Node
+        id: node
+        if: env.RUN_GO_FORMAT == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Check changed Go formatting
+        if: steps.node.outcome == 'success'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test scripts/ci/check-gofmt.test.mjs
+          node scripts/ci/check-gofmt.mjs "$BASE_SHA" "$HEAD_SHA"
+
       - name: Run golangci-lint
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && env.RUN_GO_LINT == 'true' }}
         uses: golangci/golangci-lint-action@v8
         with:
           version: v2.14.0
           args: --timeout=5m
 
       - name: Run architecture ownership policy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && (needs.select-lint.result != 'success' || needs.select-lint.outputs.architecture != 'false') }}
         run: go run ./cmd/architecturepolicy
 
       - name: Run path portability policy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && (needs.select-lint.result != 'success' || needs.select-lint.outputs.go_policies != 'false') }}
         run: go run ./cmd/pathpolicy
 
       - name: Run composite literal layout policy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && (needs.select-lint.result != 'success' || needs.select-lint.outputs.go_policies != 'false') }}
         run: go run ./cmd/literalpolicy
 
       - name: Validate release workflow contracts
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && (needs.select-lint.result != 'success' || needs.select-lint.outputs.workflow_contract != 'false') }}
         run: go run ./cmd/workflowcontractgen -check
 
       - name: Validate Input correction choices
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && (needs.select-lint.result != 'success' || needs.select-lint.outputs.correction_choices != 'false') }}
         run: go run ./cmd/correctionchoicesgen -check

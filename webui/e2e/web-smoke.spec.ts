@@ -753,6 +753,10 @@ for (const rootCount of [1, 2]) {
         await writeFile(path.join(root, "nested", fileName), "synthetic media fixture");
         await writeFile(path.join(root, "nested", "Beacon.Voyage.txt"), "not a video");
       }
+      // Enough live matches to exercise Tab navigation with a scrollable popup.
+      for (let index = 1; index <= 5; index++) {
+        await mkdir(path.join(allowedRoots[0], "nested", `${folderName}-${index}`));
+      }
       app = await startApp(workspace, { devNoAuth: false });
       await app.stop();
       app = undefined;
@@ -766,7 +770,46 @@ for (const rootCount of [1, 2]) {
       await page.getByLabel("Username").fill("e2e-user");
       await page.getByLabel("Password").fill("synthetic-e2e-password");
       await page.getByRole("button", { name: "Sign In" }).click();
-      await page.getByRole("button", { name: "Browse file" }).click();
+
+      const sourceInput = page.getByRole("combobox", { name: "Source path" });
+      const browseFile = page.getByRole("button", { name: "Browse file" });
+      const selectedRoot = allowedRoots[rootCount - 1];
+      const selectedFile = path.join(selectedRoot, "nested", fileName);
+      await sourceInput.fill("voyage beacon");
+      const sourceMatches = page.getByRole("listbox", { name: "Matching source paths" });
+      for (const root of allowedRoots) {
+        await expect(
+          sourceMatches.getByText(path.join(root, "nested", fileName), { exact: true }),
+        ).toBeVisible();
+        await expect(
+          sourceMatches.getByText(path.join(root, "nested", folderName), { exact: true }),
+        ).toBeVisible();
+      }
+      await expect(sourceMatches.getByText("Beacon.Voyage.txt", { exact: true })).toHaveCount(0);
+      await expect(
+        sourceMatches.getByText(path.join(forbiddenRoot, "nested", fileName), { exact: true }),
+      ).toHaveCount(0);
+      await expect(sourceMatches.getByRole("option")).toHaveCount(rootCount * 2 + 5);
+
+      await sourceInput.press("ArrowDown");
+      const activeOption = sourceMatches.getByRole("option", { selected: true });
+      await expect(activeOption).toHaveCount(1);
+      await expect(activeOption).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await sourceInput.press("Escape");
+      await expect(sourceMatches).toHaveCount(0);
+      await expect(sourceInput).toBeFocused();
+      await sourceInput.click();
+      await sourceInput.press("Tab");
+      await expect(browseFile).toBeFocused();
+      await expect(sourceMatches).toHaveCount(0);
+
+      await sourceInput.click();
+      await sourceMatches.getByText(selectedFile, { exact: true }).click();
+      await expect(sourceInput).toHaveValue(selectedFile);
+      await expect(sourceMatches).toHaveCount(0);
+
+      await sourceInput.fill("voyage beacon");
+      await browseFile.click();
       const dialog = page.getByRole("dialog", { name: "Host browser" });
       const rootSearch = dialog.getByLabel("Search all browse roots");
       await expect(dialog.getByRole("button", { name: /^Open / })).toHaveCount(rootCount);
@@ -786,13 +829,12 @@ for (const rootCount of [1, 2]) {
       await expect(rootSearch).toHaveValue("");
       await expect(dialog.getByRole("button", { name: /^Open / })).toHaveCount(rootCount);
       await rootSearch.fill("BEACON Voyage");
-      const selectedRoot = allowedRoots[rootCount - 1];
-      const selectedFile = path.join(selectedRoot, "nested", fileName);
       await dialog.getByRole("button", { name: `Select ${selectedFile}`, exact: true }).click();
-      await expect(page.getByLabel("Source path")).toHaveValue(selectedFile);
+      await expect(sourceInput).toHaveValue(selectedFile);
       await expect(dialog).toHaveCount(0);
 
       await page.getByRole("button", { name: "Browse folder" }).click();
+      await expect(dialog.getByLabel("Filter this directory")).toBeEnabled();
       await dialog.getByRole("button", { name: "Roots", exact: true }).click();
       await rootSearch.fill("becnvyge");
       const selectedFolder = path.join(selectedRoot, "nested", folderName);
@@ -808,7 +850,7 @@ for (const rootCount of [1, 2]) {
         dialog.getByRole("button", { name: `Open ${folderName}`, exact: true }),
       ).toBeVisible();
       await dialog.getByRole("button", { name: `Select ${folderName}`, exact: true }).click();
-      await expect(page.getByLabel("Source path")).toHaveValue(selectedFolder);
+      await expect(sourceInput).toHaveValue(selectedFolder);
     } finally {
       await app?.stop();
       await workspace.cleanup();
