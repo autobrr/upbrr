@@ -38,6 +38,9 @@ func buildUnit3DDescription(
 	if profile.BuildDescription != nil {
 		return profile.BuildDescription(ctx, meta, appConfig, trackerConfig, logger, keptDescription, menuImages, screenshots)
 	}
+	if profile.DescriptionThumbnailSize > 0 {
+		appConfig.Description.ThumbnailSize = profile.DescriptionThumbnailSize
+	}
 	description, err := descriptionunit3d.BuildDescription(
 		ctx,
 		api.NewDescriptionSubject(meta),
@@ -52,10 +55,7 @@ func buildUnit3DDescription(
 		return "", fmt.Errorf("trackers: %w", err)
 	}
 	if profile.FinalizeDescription != nil {
-		description = profile.FinalizeDescription(description, meta)
-	}
-	if profile.NormalizeDescriptionImages != nil {
-		description = profile.NormalizeDescriptionImages(description)
+		return profile.FinalizeDescription(description, meta), nil
 	}
 	return description, nil
 }

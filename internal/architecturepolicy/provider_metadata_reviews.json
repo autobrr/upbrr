@@ -1464,8 +1464,8 @@
     "sha256": "c0de5aa1e939fe09967165e368607ce3adb9fbadced810292e52af551f3678d7"
   },
   "internal/trackers/impl/unit3d/sites/dp/profile.go:Profile": {
-    "reason": "Enables the shared explicit single-special predicate using finalized season, episode and source-membership facts. Existing provider selectors, manual naming and metadata precedence, site callbacks, and independent eligibility checks remain unchanged. DP now selects a dedicated description group, width-only formatter, and fixed-width control exclusions without altering provider evidence.",
-    "sha256": "25de3181ba2bc07d109a776bf64cde5cef7804afba7815bfcb6b6c12fac7e254"
+    "reason": "Enables the shared explicit single-special predicate using finalized season, episode and source-membership facts. Sets the generated description thumbnail size and hides its corresponding control. The shared builder applies the size as a presentation setting, and provider metadata retains its existing provenance and precedence.",
+    "sha256": "929f6c8fb6054b9a37b6eb8ed745af5998761f6635ee64ae612a8642304c3f6c"
   },
   "internal/trackers/impl/unit3d/sites/dvl/rules.go:ValidationPolicy": {
     "reason": "Binds checkContent, which preserves manual genres through ValidationRuleSubject and RuleGenres; TMDB keywords remain current-source policy evidence.",
@@ -1704,8 +1704,8 @@
     "sha256": "d16217030214b6c4aa2e910e149e01616fa657eef98619b605115378ecaccfec"
   },
   "internal/trackers/impl/unit3d/upload.go:buildUploadDryRunUnit3D": {
-    "reason": "Preserves finalized canonical and effective provider facts and current scoped review answers through questionnaire, validation and submission finalization. The optional site image-width formatting runs only on already selected final description markup, without sourcing or changing provider evidence.",
-    "sha256": "9f4a27420188959fce5d9077ae87e240f2ba26d02a6b39615b39f96aa89159af"
+    "reason": "Preserves finalized canonical and effective provider facts and current scoped review answers through questionnaire, validation and submission finalization.",
+    "sha256": "48eba339f5f07aa20ed7f4d7df2525085dd643397e6bbae8609206ecab09efd9"
   },
   "internal/trackers/impl/unit3d/validation.go:unit3DUploadSubject": {
     "reason": "Annotation-display review: copies canonical ReleaseFeatures and the ordered display-only projection into detached slices. Existing provider snapshot, identity, manual provenance and validation mappings remain unchanged; display text is not semantic evidence.",

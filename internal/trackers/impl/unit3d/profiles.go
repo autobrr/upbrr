@@ -41,6 +41,8 @@ type SiteProfile struct {
 	BuildNameVersion string
 	// BuildDescription optionally renders site-specific tracker markup.
 	BuildDescription func(ctx context.Context, meta api.UploadSubject, appConfig config.Config, trackerConfig config.TrackerConfig, logger api.Logger, keptDescription string, menuImages []api.ScreenshotImage, screenshots []api.ScreenshotImage) (string, error)
+	// DescriptionThumbnailSize overrides the shared builder's thumbnail size when positive.
+	DescriptionThumbnailSize int
 	// UnavailableDescriptionControls excludes section IDs or field names overridden by site rules.
 	UnavailableDescriptionControls []string
 	// KeepDescriptionHDR reports whether the release requires the HDR analysis section.
@@ -77,9 +79,6 @@ type SiteProfile struct {
 	SubmissionRequirements func(trackers.PreparationInput) (SubmissionRequirements, error)
 	// ValidateFinalDescription checks final rendered content and parser fields after defaults and overrides.
 	ValidateFinalDescription func(api.UploadSubject, string, string, string) error
-	// NormalizeDescriptionImages applies an idempotent site width policy to
-	// generated and explicitly saved markup.
-	NormalizeDescriptionImages func(string) string
 	// FinalizeDescription applies final site-owned description transformations.
 	FinalizeDescription func(description string, meta api.UploadSubject) string
 }

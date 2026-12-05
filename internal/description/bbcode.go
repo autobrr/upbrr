@@ -217,7 +217,7 @@ func compileImg(node *bbcode.BBCodeNode) (*bbcode.HTMLTag, bool) {
 	url := ""
 	width := ""
 	if opening := node.GetOpeningTag(); opening != nil {
-		url = BBCodeImageURL(opening.Raw)
+		url = bbcodeImageURL(opening.Raw)
 		if arg, ok := opening.Args["width"]; ok {
 			width = strings.TrimSpace(arg)
 		}
@@ -491,8 +491,8 @@ var imgTagPattern = regexp.MustCompile(`(?is)\[img([^\]]*)\]([\s\S]*?)\[/img\]`)
 var imgWidthPattern = regexp.MustCompile(`(?i)\bwidth\s*=\s*(\d+)`)
 var imgAttributeEscapePattern = regexp.MustCompile(`[%\x{0080}-\x{10FFFF}]+`)
 
-// BBCodeImageURL returns the explicit URL attribute of an image opening tag.
-func BBCodeImageURL(tag string) string {
+// bbcodeImageURL returns the explicit URL attribute of an image opening tag.
+func bbcodeImageURL(tag string) string {
 	if !strings.ContainsAny(tag, " \t\n") {
 		return ""
 	}
@@ -521,7 +521,7 @@ func normalizeImgTags(value string) string {
 			return match
 		}
 		url := strings.TrimSpace(parts[2])
-		if url == "" || BBCodeImageURL("[img"+parts[1]+"]") != "" {
+		if url == "" || bbcodeImageURL("[img"+parts[1]+"]") != "" {
 			return match
 		}
 		size := parseImageWidth(parts[1])
