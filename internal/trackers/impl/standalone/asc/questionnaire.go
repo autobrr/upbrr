@@ -12,10 +12,10 @@ import (
 )
 
 func projectionQuestionnaire(input trackers.PreparationInput) *api.TrackerQuestionnaire {
-	return buildQuestionnaire(input.Meta)
+	return buildQuestionnaire(input.Meta, strings.TrimSpace(input.TrackerConfig.APIKey) != "")
 }
 
-func buildQuestionnaire(meta api.UploadSubject) *api.TrackerQuestionnaire {
+func buildQuestionnaire(meta api.UploadSubject, apiUpload bool) *api.TrackerQuestionnaire {
 	answers := standalone.QuestionnaireAnswers(meta, "ASC")
 	overview := strings.TrimSpace(resolveOverview(meta, answers))
 	genres := strings.TrimSpace(resolveGenres(meta, answers))
@@ -29,7 +29,9 @@ func buildQuestionnaire(meta api.UploadSubject) *api.TrackerQuestionnaire {
 			Required: true,
 		})
 	}
-	if _, answered := answers["genre"]; len(resolveGenreIDs(genres)) == 0 || answered {
+	genreIDs, apiGenres := resolveGenreOptions(genres)
+	needsAPIGenre := apiUpload && !meta.Anime && len(apiGenres) == 0
+	if _, answered := answers["genre"]; len(genreIDs) == 0 || needsAPIGenre || answered {
 		fields = append(fields, api.TrackerQuestionnaireField{
 			Key:         "genre",
 			Label:       "Gêneros",
@@ -37,6 +39,7 @@ func buildQuestionnaire(meta api.UploadSubject) *api.TrackerQuestionnaire {
 			Value:       genres,
 			Placeholder: "Drama, Action",
 			Required:    true,
+			NeedsReview: needsAPIGenre,
 		})
 	}
 	if len(fields) == 0 {

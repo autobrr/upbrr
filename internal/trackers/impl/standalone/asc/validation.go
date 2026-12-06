@@ -57,7 +57,7 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 // validatePayloadFields checks prepared payload constructibility and returns
 // a blocking reason, or "" when the site's required fields are satisfied.
 // Movies, series and anime share the site's video profile requirements.
-func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, screenshotCount int, coverURL string) string {
+func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, apiFields map[string][]string, screenshotCount int, coverURL string) string {
 	fields := payload.fields
 	switch {
 	case fields["category_id"] == "":
@@ -86,6 +86,10 @@ func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, screen
 		return "missing poster URL"
 	case screenshotCount < minScreenshots:
 		return fmt.Sprintf("needs at least %d local screenshots, found %d", minScreenshots, screenshotCount)
+	case apiFields != nil && len(apiFields["imdb_id"]) == 0 && len(apiFields["tmdb_code"]) == 0:
+		return "ASC API upload requires an IMDb or TMDB ID"
+	case apiFields != nil && len(apiFields[apiGenreField]) == 0:
+		return "select at least one genre supported by the ASC API"
 	}
 	return ""
 }

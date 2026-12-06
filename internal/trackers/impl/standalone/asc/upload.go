@@ -55,18 +55,15 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 	if err := ctx.Err(); err != nil {
 		return trackers.PreparedOperation{}, fmt.Errorf("trackers: ASC preparation canceled: %w", err)
 	}
-	reason := validatePayloadFields(req.Meta, payload, len(paths), coverURL)
+	reason := validatePayloadFields(req.Meta, payload, apiFields, len(paths), coverURL)
 	if cookieErr != nil || len(cookies) == 0 {
 		reason = "import a current ASC session cookie"
-	}
-	if reason == "" && apiFields != nil && len(apiFields["imdb_id"]) == 0 && len(apiFields["tmdb_code"]) == 0 {
-		reason = "ASC API upload requires an IMDb or TMDB ID"
 	}
 	if reason == "" && !validCoverURL(coverURL) {
 		reason = "ASC cover must use an HTTPS metadata image host"
 	}
 
-	preview := buildUploadPreview(req.Meta, payload, releaseName, description, torrentFile, coverURL, paths, reason)
+	preview := buildUploadPreview(projectionQuestionnaire(req), payload, releaseName, description, torrentFile, coverURL, paths, reason)
 	if apiFields != nil {
 		applyAPIUploadPreview(&preview, apiFields)
 	}
@@ -124,7 +121,7 @@ func blockedUploadPreview(req trackers.PreparationInput, preview api.TrackerDryR
 }
 
 func buildUploadPreview(
-	meta api.UploadSubject,
+	questionnaire *api.TrackerQuestionnaire,
 	payload uploadPayload,
 	name, description, torrentFile, coverURL string,
 	paths []string,
@@ -158,7 +155,7 @@ func buildUploadPreview(
 		Description:      description,
 		Endpoint:         siteURL + ascUploadPath,
 		Payload:          payload.previewFields(),
-		Questionnaire:    buildQuestionnaire(meta),
+		Questionnaire:    questionnaire,
 		Files:            files,
 	})
 }

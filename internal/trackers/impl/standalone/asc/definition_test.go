@@ -196,6 +196,16 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 	if _, err := apiPlan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {
 		t.Fatalf("API dry-run plan was submittable: %v", err)
 	}
+	req.Meta.ProviderMetadata.TMDB.Genres = "Esportes" //nolint:misspell // Portuguese genre name.
+	blockedGenre, err := prepareDryRun(t.Context(), req)
+	if err != nil || blockedGenre.Status != "blocked" || !strings.Contains(blockedGenre.Message, "genre supported by the ASC API") {
+		t.Fatalf("API-only genre check status=%s message=%s err=%v", blockedGenre.Status, blockedGenre.Message, err)
+	}
+	if blockedGenre.Questionnaire == nil || len(blockedGenre.Questionnaire.Fields) != 1 ||
+		blockedGenre.Questionnaire.Fields[0].Key != "genre" || !blockedGenre.Questionnaire.Fields[0].NeedsReview {
+		t.Fatalf("API dry run should offer a genre correction: %+v", blockedGenre.Questionnaire)
+	}
+	req.Meta.ProviderMetadata.TMDB.Genres = "Drama"
 	req.TrackerConfig.APIKey = ""
 	req.Assets = &trackers.DescriptionAssets{Screenshots: images[:1]}
 	blocked, err := prepareDryRun(t.Context(), req)
@@ -351,7 +361,7 @@ func TestDefinitionBuildUploadDryRunRejectsMissingQuestionnaireMetadata(t *testi
 func TestBuildQuestionnaireForMissingMetadata(t *testing.T) {
 	t.Parallel()
 
-	questionnaire := buildQuestionnaire(api.UploadSubject{})
+	questionnaire := buildQuestionnaire(api.UploadSubject{}, false)
 	if questionnaire == nil {
 		t.Fatal("expected questionnaire")
 	}

@@ -360,8 +360,8 @@
     "sha256": "0bd0ab3c3f672106d4d68036ee741078b87beb80b817fee29f357f971d59642d"
   },
   "internal/trackers/impl/standalone/asc/questionnaire.go:buildQuestionnaire": {
-    "reason": "Retains answered controls and displays the same resolved values as upload. Nonempty questionnaire overview/genre answers precede localized and base provider defaults; manual genres still bypass localized genres, and blank answers preserve existing fallbacks.",
-    "sha256": "2834c289dba0268dc7dc6749d35c77edfb6f83abe26ffd7b1c391c69fd41ab6e"
+    "reason": "Retains answered controls and displays the same resolved values as upload. API uploads request genre correction when the resolved genres have no API representation. Nonempty questionnaire answers and manual genres preserve their existing precedence.",
+    "sha256": "d2556f85e77609474be46f421a240754fb4ce92163eadd3880e891b9c2e60172"
   },
   "internal/trackers/impl/standalone/asc/taxonomy.go:resolveAudio": {
     "reason": "Language-identity review: finalized language comparisons preserve manual values and explicit clears; existing provider priority, source guards, work-origin country taxonomy and naming overrides remain unchanged. Existing precedence and source-bound language tests cover these boundaries.",
@@ -372,12 +372,12 @@
     "sha256": "90cd0b8f664d84b0c0f009a4d80f3e9781ed7a23a591be84a946d4b2fe6d8d8a"
   },
   "internal/trackers/impl/standalone/asc/upload.go:prepareUpload": {
-    "reason": "The screenshot presence update is based on local reads and preserves the existing description, poster and questionnaire precedence.",
-    "sha256": "0e1cb7e24031b6397a71cba447ce70ee1d3a03e2fb349ce335187e41d84011c9"
+    "reason": "Shares the tracker questionnaire with dry-run preview and passes the prepared API fields to validation. Upload mode preserves the existing description, poster, and questionnaire precedence.",
+    "sha256": "2b17ec55a70bc19a4d98a265707350aa1141391f6e838f1a410336951960fd6e"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validatePayloadFields": {
-    "reason": "The ASC quality check keeps the same guard and shares its diagnostic with pre-dupe validation. Provider and manual overview precedence remain unchanged.",
-    "sha256": "6e278a761b42fe65b4e1d43b0554e9d0f4c57164ff213bf6b907f78628953811"
+    "reason": "Validates prepared API identity and genre fields after existing browser payload rules. Validation consumes resolved values and preserves provider and manual overview precedence.",
+    "sha256": "a5c9ac538f3639176fad9bafd2ee45fc908f232e0201023c1f9f256af608fdce"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validationPolicy": {
     "reason": "Quality uses finalized technical facts independently of metadata. Genre and overview retain explicit-answer precedence, and missing IMDb and poster remain independent strict failures.",
