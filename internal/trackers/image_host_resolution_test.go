@@ -19,7 +19,7 @@ import (
 
 	"github.com/autobrr/upbrr/internal/config"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
- "github.com/autobrr/upbrr/internal/mediafacts"
+	"github.com/autobrr/upbrr/internal/mediafacts"
 	dbsvc "github.com/autobrr/upbrr/internal/services/db"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -38,6 +38,60 @@ func TestDescriptionSlotImageNameUsesURLIdentity(t *testing.T) {
 	}
 	if buildDescriptionSlotImageName(firstURL, 0) != first {
 		t.Fatalf("same image URL did not reuse cache identity %q", first)
+	}
+}
+
+func TestLocalScreenshotTrackerUsesSelectedCapturesWithoutHosting(t *testing.T) {
+	t.Parallel()
+	registry := imageHostPolicyTestRegistry(t)
+	if err := registry.RegisterDescriptor(Descriptor{
+		Name:          "LOCAL",
+		Definition:    stubDefinition{name: "LOCAL"},
+		WorkflowMedia: &WorkflowMediaRequirements{LocalScreenshotCount: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		ImageHosting: config.ImageHostingConfig{Host1: "imgbb"},
+		Trackers: config.TrackersConfig{Trackers: map[string]config.TrackerConfig{
+			"LOCAL": {ImageHost: "imgbb"},
+		}},
+	}
+	trackerNames := []string{"LOCAL", "AITHER"}
+	for _, requestedHost := range []string{"", "imgbb"} {
+		targets, err := NeededImageUploadTargetsWithRegistry(registry, cfg, trackerNames, requestedHost)
+		if err != nil || len(targets) != 1 || !reflect.DeepEqual(targets[0].Trackers, []string{"AITHER"}) {
+			t.Fatalf("host %q targets = %#v, error = %v", requestedHost, targets, err)
+		}
+	}
+	targets, err := ExplicitImageUploadTargetsForMetadataExcludingWithRegistry(
+		registry, cfg, []string{"LOCAL"}, "imgbb", nil, api.UploadSubject{},
+	)
+	if err != nil || len(targets) != 0 {
+		t.Fatalf("explicit local-only targets = %#v, error = %v", targets, err)
+	}
+	targets, err = NeededImageUploadTargetsWithRegistry(registry, cfg, []string{"LOCAL", " "}, "imgbb")
+	if err != nil || len(targets) != 0 {
+		t.Fatalf("local-only targets with blank tracker = %#v, error = %v", targets, err)
+	}
+	targets, err = NeededImageUploadTargetsWithRegistry(registry, cfg, []string{" "}, "imgbb")
+	if err != nil || len(targets) != 1 || targets[0].Host != "imgbb" {
+		t.Fatalf("explicit host with empty tracker selection = %#v, error = %v", targets, err)
+	}
+
+	pathValue := filepath.Join(t.TempDir(), "capture.png")
+	subject := api.UploadSubject{ExactMedia: &api.ExactMediaAssets{Screenshots: []api.ScreenshotImage{{
+		Path:    pathValue,
+		Purpose: api.ScreenshotPurposeFinal,
+		RawURL:  "https://i.ibb.co/capture.png",
+	}}}}
+	resolution, err := ensureDescriptionImageHostWithRegistry(t.Context(), "LOCAL", subject, cfg, config.TrackerConfig{}, nil, nil, registry)
+	if err != nil || resolution.blocking || len(resolution.screenshots) != 1 ||
+		resolution.screenshots[0].Path != pathValue || resolution.screenshots[0].RawURL != "" {
+		t.Fatalf("local screenshot resolution = %#v, error = %v", resolution, err)
+	}
+	if subject.ExactMedia.Screenshots[0].RawURL == "" {
+		t.Fatal("local projection modified shared screenshot evidence")
 	}
 }
 
@@ -1241,64 +1295,82 @@ func TestMaterializeDescriptionSlotImagesPreservesExistingLocalImagePath(t *test
 }
 
 func TestExactMediaPrefersCompleteScopedGalleryOverConfiguredPartialHost(t *testing.T) {
- for _, name := range []string{"pack", "discs"} {
-  t.Run(name, func(t *testing.T) {
-   root := t.TempDir()
-   registry := NewRegistry()
-   err := registry.RegisterDescriptor(Descriptor{
-    Name: "EXAMPLE",
- Definition: stubDefinition{name: "EXAMPLE"},
-    UploadContentMode: UploadContentModeScreenshots,
-    ImageHost: &ImageHostPolicy{AllowedHosts: []string{"imgbb", "onlyimage"}},
-    WorkflowMedia: &WorkflowMediaRequirements{PackScreenshotsPerMember: 2, AdditionalDiscScreenshots: 2},
-   })
-   if err != nil { t.Fatal(err) }
-   exact := &api.ExactMediaAssets{}
-   meta := api.UploadSubject{ExactMedia: exact}
-   keys := []string{"first", "first", "first", "second", "second"}
-   if name == "pack" {
-    meta.FileList = []string{filepath.Join(root, "Example.cd1.mkv"), filepath.Join(root, "Example.cd2.mkv")}
-    members := mediafacts.PackScreenshotMembers(meta.FileList)
-    for i, key := range keys {
-     if key == "first" { keys[i] = members[0].ID } else { keys[i] = members[1].ID }
-    }
-   } else {
-    meta.DiscType = "BDMV"
-    meta.Discs = []api.DiscEvidenceResource{{ID: "first"}, {ID: "second"}}
-    meta.Options.Screens = 2
-   }
-   for i, key := range keys {
-    shot := api.ScreenshotImage{Path: filepath.Join(root, fmt.Sprintf("shot-%d.png",i)), Purpose: api.ScreenshotPurposeFinal}
-    if name == "pack" { shot.PackMemberID = key } else { shot.DiscID = key }
-    exact.Screenshots = append(exact.Screenshots, shot)
-    for _, host := range []string{"imgbb","onlyimage"} {
-     if host == "imgbb" && i == 2 || host == "onlyimage" && i == 4 { continue }
-     exact.ScreenshotUploads = append(exact.ScreenshotUploads, api.UploadedImageLink{
-      ImagePath: shot.Path,
- Host: host,
- UsageScope: "global",
- RawURL: fmt.Sprintf("https://images.example.invalid/%s/%d.png",host,i),
-     })
-    }
-   }
-   cfg := config.TrackerConfig{ImageHost: "onlyimage"}
-   assertHost := func(want string) {
-    t.Helper()
-    got, err := exactMediaForTrackerHost("EXAMPLE", meta, config.Config{}, cfg, registry)
-    if err != nil { t.Fatal(err) }
-    if len(got.ScreenshotUploads) == 0 { t.Fatal("empty gallery") }
-    for _, link := range got.ScreenshotUploads {
-     if link.Host != want { t.Fatalf("selected %s instead of %s", link.Host, want) }
-    }
-   }
-   assertHost("imgbb")
-   exact.ScreenshotUploads = append(exact.ScreenshotUploads, api.UploadedImageLink{
-    ImagePath: exact.Screenshots[4].Path,
- Host: "onlyimage",
- UsageScope: "global",
- RawURL: "https://images.example.invalid/onlyimage/4.png",
-   })
-   assertHost("onlyimage")
-  })
- }
+	for _, name := range []string{"pack", "discs"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			registry := NewRegistry()
+			err := registry.RegisterDescriptor(Descriptor{
+				Name:              "EXAMPLE",
+				Definition:        stubDefinition{name: "EXAMPLE"},
+				UploadContentMode: UploadContentModeScreenshots,
+				ImageHost:         &ImageHostPolicy{AllowedHosts: []string{"imgbb", "onlyimage"}},
+				WorkflowMedia:     &WorkflowMediaRequirements{PackScreenshotsPerMember: 2, AdditionalDiscScreenshots: 2},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			exact := &api.ExactMediaAssets{}
+			meta := api.UploadSubject{ExactMedia: exact}
+			keys := []string{"first", "first", "first", "second", "second"}
+			if name == "pack" {
+				meta.FileList = []string{filepath.Join(root, "Example.cd1.mkv"), filepath.Join(root, "Example.cd2.mkv")}
+				members := mediafacts.PackScreenshotMembers(meta.FileList)
+				for i, key := range keys {
+					if key == "first" {
+						keys[i] = members[0].ID
+					} else {
+						keys[i] = members[1].ID
+					}
+				}
+			} else {
+				meta.DiscType = "BDMV"
+				meta.Discs = []api.DiscEvidenceResource{{ID: "first"}, {ID: "second"}}
+				meta.Options.Screens = 2
+			}
+			for i, key := range keys {
+				shot := api.ScreenshotImage{Path: filepath.Join(root, fmt.Sprintf("shot-%d.png", i)), Purpose: api.ScreenshotPurposeFinal}
+				if name == "pack" {
+					shot.PackMemberID = key
+				} else {
+					shot.DiscID = key
+				}
+				exact.Screenshots = append(exact.Screenshots, shot)
+				for _, host := range []string{"imgbb", "onlyimage"} {
+					if host == "imgbb" && i == 2 || host == "onlyimage" && i == 4 {
+						continue
+					}
+					exact.ScreenshotUploads = append(exact.ScreenshotUploads, api.UploadedImageLink{
+						ImagePath:  shot.Path,
+						Host:       host,
+						UsageScope: "global",
+						RawURL:     fmt.Sprintf("https://images.example.invalid/%s/%d.png", host, i),
+					})
+				}
+			}
+			cfg := config.TrackerConfig{ImageHost: "onlyimage"}
+			assertHost := func(want string) {
+				t.Helper()
+				got, err := exactMediaForTrackerHost("EXAMPLE", meta, config.Config{}, cfg, registry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got.ScreenshotUploads) == 0 {
+					t.Fatal("empty gallery")
+				}
+				for _, link := range got.ScreenshotUploads {
+					if link.Host != want {
+						t.Fatalf("selected %s instead of %s", link.Host, want)
+					}
+				}
+			}
+			assertHost("imgbb")
+			exact.ScreenshotUploads = append(exact.ScreenshotUploads, api.UploadedImageLink{
+				ImagePath:  exact.Screenshots[4].Path,
+				Host:       "onlyimage",
+				UsageScope: "global",
+				RawURL:     "https://images.example.invalid/onlyimage/4.png",
+			})
+			assertHost("onlyimage")
+		})
+	}
 }

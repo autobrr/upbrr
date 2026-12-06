@@ -159,7 +159,6 @@ const fieldGroups: Record<string, Array<{ title: string; keys: string[] }>> = {
         "ImgRehost",
         "ImageCount",
         "FullMediainfo",
-        "CustomLayout",
         "TagForCustomRelease",
         "UseSpanishTitle",
         "UseItalianTitle",
