@@ -4,6 +4,7 @@
 package btn
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -337,8 +338,11 @@ func TestBTNCountryAutofillRespectsCorrectedOriginalLanguage(t *testing.T) {
 
 func TestBTNCountryAutofillUsesSelectedPackResource(t *testing.T) {
 	meta := btnCountryAutofillSubject()
-	meta.VideoPath = "btn-country-evidence/Example.S01E01.mkv"
-	meta.FileList = []string{meta.VideoPath, "btn-country-evidence/Example.S01E02.mkv"}
+	meta.SourcePath = t.TempDir()
+	meta.Identity.SourcePath = meta.SourcePath
+	meta.ProviderMetadata.SourcePath = meta.SourcePath
+	meta.VideoPath = filepath.Join(meta.SourcePath, "Example.S01E01.mkv")
+	meta.FileList = []string{meta.VideoPath, filepath.Join(meta.SourcePath, "Example.S01E02.mkv")}
 	meta.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
 	meta.LanguageFacts.TrackCoverageComplete = false
 	for index := range meta.LanguageFacts.Tracks {
