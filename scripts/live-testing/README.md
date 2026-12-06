@@ -295,8 +295,8 @@ baseline comparisons use the separate opt-in helpers shown above.
 
 The Input check validates retained release, readiness and fact-instruction
 authority without calling downstream workflow methods. On the first eligible
-workflow it sets explicit false, rereads the persisted correction, resets it to
-Auto, and retains false again for the owned restart check. The frontend Vitest
+workflow it observes Auto, verifies an opposite override and its reset to Auto,
+then retains explicit false for the owned restart check. The frontend Vitest
 suite exercises the complete correction control inventory and UI request mapping.
 
 Reports distinguish `pass`, `fail`, `blocked`, `needs_input`, `inconclusive`, and

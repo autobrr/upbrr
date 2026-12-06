@@ -26,6 +26,7 @@ tmp/
 
 # Vitest integration artifacts
 webui/test-results/
+webui/playwright-report/
 
 
 # Lint / formatter caches

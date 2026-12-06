@@ -38,6 +38,12 @@ $script:Results = @($script:Results | Where-Object stage -NE 'image_host')
 Assert-ImageCheck ((Get-LiveRestartLane).laneId -ceq 'local') 'restart_skipped_local_evidence'
 $script:Results = @()
 Assert-ImageCheck ((Get-LiveRestartLane).laneId -ceq 'blocked') 'restart_without_media_lost_identity_check'
+$script:Run = @{ suite = 'Input' }
+$script:Results = @('blocked', 'local' | ForEach-Object { @{ laneId = $_; stage = 'input_ready'; status = 'pass' } })
+Write-PrivateJson (Join-Path $script:RunDir 'input-check-retained.private.json') @{ laneId = 'local' }
+Assert-ImageCheck ((Get-LiveRestartLane).laneId -ceq 'local') 'input_restart_skipped_corrected_lane'
+Remove-Item -LiteralPath (Join-Path $script:RunDir 'input-check-retained.private.json')
+$script:Run = @{ budgets = @{ maxImages = 5 } }
 
 # Exercise the runner's actual variant ordering and capture guard. A forced SAT
 # preparation must precede the ordinary lane that owns local and hosted media.

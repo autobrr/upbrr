@@ -195,17 +195,21 @@ export async function verifyMedia(runDir, phase, check) {
         .map((artifact) => artifact.id);
       const originalOrder = [...local].sort(compareMediaOrder).map((artifact) => artifact.id);
       const id = local[0].id;
+      const wasSelected = originalSelected.includes(id);
       // Retained authority is refreshed after every selection mutation.
       current = await mutation("SetReleaseWorkflowMediaSelection", {
         artifactIds: [id],
-        selected: false,
+        selected: !wasSelected,
       });
-      expect(current.media.artifacts.find((artifact) => artifact.id === id).selected).toBe(false);
-      current = await mutation("SetReleaseWorkflowMediaSelection", {
-        artifactIds: [id],
-        selected: originalSelected.includes(id),
-      });
-      if (originalOrder.length > 1) {
+      expect(current.media.artifacts.find((artifact) => artifact.id === id).selected).toBe(
+        !wasSelected,
+      );
+      if (originalOrder.length === 1) {
+        current = await mutation("SetReleaseWorkflowMediaSelection", {
+          artifactIds: [id],
+          selected: wasSelected,
+        });
+      } else {
         current = await mutation("ReorderReleaseWorkflowMedia", {
           artifactIds: [...originalOrder].reverse(),
         });
@@ -216,6 +220,15 @@ export async function verifyMedia(runDir, phase, check) {
             .map((artifact) => artifact.id),
         ).toEqual([...originalOrder].reverse());
         current = await mutation("ReorderReleaseWorkflowMedia", { artifactIds: originalOrder });
+        // Reorder selects every listed ID, which also restores the probe; deselect afterwards.
+        const unselected = originalOrder.filter(
+          (artifactId) => !originalSelected.includes(artifactId),
+        );
+        if (unselected.length)
+          current = await mutation("SetReleaseWorkflowMediaSelection", {
+            artifactIds: unselected,
+            selected: false,
+          });
       }
       current = await api("GetReleaseWorkflow", { workflowId: lane.workflowId });
       expect(
@@ -309,11 +322,10 @@ export async function verifyMedia(runDir, phase, check) {
                     operationId: current.operation.id,
                   });
                 await wait();
-                return pending(current)
-                  ? "needs_input"
-                  : current.operation?.status === "canceled"
-                    ? "canceled"
-                    : "completed_before_cancel";
+                if (pending(current)) return "needs_input";
+                return ["canceled", "failed"].includes(current.operation?.status)
+                  ? current.operation.status
+                  : "completed_before_cancel";
               }
               await wait();
               if (pending(current)) return "needs_input";
@@ -382,22 +394,17 @@ export async function verifyMedia(runDir, phase, check) {
                 reason: "deleted_slot_recaptured_at_new_timestamp_and_decoded",
               });
               const cancellation = await capture([...plan.selections, plan.cancelSelection], true);
+              const [status, reason] = {
+                canceled: ["pass", "single_capture_canceled"],
+                failed: ["fail", "capture_failed"],
+                needs_input: ["needs_input", "capture_requires_typed_action"],
+              }[cancellation] ?? ["inconclusive", "capture_completed_before_cancel"];
               results.push({
                 caseId: lane.caseId,
                 laneId: lane.laneId,
                 stage: "screenshot_cancellation",
-                status:
-                  cancellation === "canceled"
-                    ? "pass"
-                    : cancellation === "needs_input"
-                      ? "needs_input"
-                      : "inconclusive",
-                reason:
-                  cancellation === "canceled"
-                    ? "single_capture_canceled"
-                    : cancellation === "needs_input"
-                      ? "capture_requires_typed_action"
-                      : "capture_completed_before_cancel",
+                status,
+                reason,
               });
               if (cancellation === "needs_input") {
                 results.push({
@@ -423,17 +430,14 @@ export async function verifyMedia(runDir, phase, check) {
                 .map((artifact) => artifact.id);
               if (extra.length)
                 current = await mutation("DeleteReleaseWorkflowMedia", { artifactIds: extra });
-              for (const selected of [false, true]) {
-                const artifactIds = intended
-                  .filter((artifact, index) => Boolean(plan.local[index].selected) === selected)
-                  .map((artifact) => artifact.id);
-                if (artifactIds.length)
-                  current = await mutation("SetReleaseWorkflowMediaSelection", {
-                    artifactIds,
-                    selected,
-                  });
-              }
+              // Reorder selects every listed ID, so restore deselections afterwards.
               current = await mutation("ReorderReleaseWorkflowMedia", { artifactIds: intendedIDs });
+              const unselected = intendedIDs.filter((_, index) => !plan.local[index].selected);
+              if (unselected.length)
+                current = await mutation("SetReleaseWorkflowMediaSelection", {
+                  artifactIds: unselected,
+                  selected: false,
+                });
               current = await api("GetReleaseWorkflow", { workflowId: lane.workflowId });
               expect(
                 current.media.artifacts

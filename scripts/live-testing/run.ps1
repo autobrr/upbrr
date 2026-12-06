@@ -424,8 +424,11 @@ try {
         $checkHandoff.cookies = @($script:Session.Cookies.GetCookies([uri]$script:BaseURL) | ForEach-Object { @{ name = $_.Name; value = $_.Value; domain = $_.Domain; path = $_.Path; httpOnly = $_.HttpOnly; secure = $_.Secure; sameSite = 'Lax' } })
         $checkHandoff.remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount)
         Write-PrivateJson (Join-Path $script:RunDir 'checks.private.json') $checkHandoff
-        try { $null = Invoke-LiveCheck 'input-restart' }
-        catch { Add-Result $lane.caseId $lane.laneId 'restart_input_correction' 'fail' 'restart_integration_check_failed' }
+        if (-not (Test-Path -LiteralPath (Join-Path $script:RunDir 'input-check-retained.private.json'))) { Add-Result $lane.caseId $lane.laneId 'restart_input_correction' 'inconclusive' 'no_retained_input_correction' @{ browserPhase = 'input-restart' } }
+        else {
+          try { $null = Invoke-LiveCheck 'input-restart' }
+          catch { Add-Result $lane.caseId $lane.laneId 'restart_input_correction' 'fail' 'restart_integration_check_failed' @{ browserPhase = 'input-restart' } }
+        }
       } else {
         $beforeMedia = @($beforeRestart.media.artifacts | Sort-Object id | ForEach-Object { [ordered]@{ id = $_.id; kind = $_.kind; selected = $_.selected; order = $_.order; index = $_.index; timestamp = $_.timestampSeconds; width = $_.width; height = $_.height; url = $_.url } })
         $afterMedia = @($afterRestart.media.artifacts | Sort-Object id | ForEach-Object { [ordered]@{ id = $_.id; kind = $_.kind; selected = $_.selected; order = $_.order; index = $_.index; timestamp = $_.timestampSeconds; width = $_.width; height = $_.height; url = $_.url } })

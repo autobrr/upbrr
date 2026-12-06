@@ -719,6 +719,12 @@ function Stop-RecordedServer([string]$Directory) {
 
 function Get-LiveRestartLane {
   if ($script:Run.suite -eq 'Input') {
+    # Restart the lane whose correction was retained; the correction check skips some ready lanes.
+    $retainedPath = Join-Path $script:RunDir 'input-check-retained.private.json'
+    if (Test-Path -LiteralPath $retainedPath) {
+      $corrected = (Read-PrivateJson $retainedPath).laneId
+      return $script:Lanes | Where-Object { $_.workflowId -and $_.laneId -ceq $corrected } | Select-Object -First 1
+    }
     $passed = @($script:Results | Where-Object { $_.stage -eq 'input_ready' -and $_.status -eq 'pass' } | Select-Object -ExpandProperty laneId -Unique)
     return $script:Lanes | Where-Object { $_.workflowId -and $_.laneId -cin $passed } | Select-Object -First 1
   }
