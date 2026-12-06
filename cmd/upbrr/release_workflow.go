@@ -513,10 +513,11 @@ func newCLIWorkflowSession(
 	}); err != nil {
 		return nil, err
 	}
-	if err := session.resolvePlaylistAction(ctx, input, session.intent.interaction, reader, cfg); err != nil {
+	playlistInput, err := session.resolvePlaylistAction(ctx, input, session.intent.interaction, reader, cfg)
+	if err != nil {
 		return nil, err
 	}
-	if err := session.resolveTorrentSourceAction(ctx, input, reader); err != nil {
+	if err := session.resolveTorrentSourceAction(ctx, playlistInput, reader); err != nil {
 		return nil, err
 	}
 	if session.current.Release == nil {
@@ -547,34 +548,33 @@ func (s *cliWorkflowSession) resolvePlaylistAction(
 	interaction api.InteractionMode,
 	reader *bufio.Reader,
 	cfg config.Config,
-) error {
+) (api.PrepareInput, error) {
 	action := pendingCLIWorkflowAction(s.current.Workflow.RequiredActions, api.RequiredActionSelectPlaylist)
 	if action == nil {
-		return nil
+		return input, nil
 	}
 	if interaction == api.InteractionModeUnattended && !cfg.Metadata.UseLargestPlaylist {
-		return errors.New("upbrr: unattended Blu-ray preparation requires playlist selection; use --unattended_confirm/--uac to allow the prompt")
+		return input, errors.New("upbrr: unattended Blu-ray preparation requires playlist selection; use --unattended_confirm/--uac to allow the prompt")
 	}
 	s.bindAction(ctx, *action, action.Prompt)
 	selected, err := selectCLIWorkflowPlaylists(reader, s.streams.out, *action, cfg.Metadata.UseLargestPlaylist)
 	if err != nil {
-		return err
+		return input, err
 	}
-	instructions := input.Instructions
-	instructions.Playlist = api.PlaylistInstruction{Set: true, Selected: selected}
-	input.Instructions = instructions
+	input.Instructions.Playlist = api.PlaylistInstruction{Set: true, Selected: selected}
 	// The selection is a user instruction accepted while preparing the current
 	// workflow. Retain that raw instruction for the following composite request;
 	// reconstructing it from provider-resolved facts could change other fields.
-	s.uploadRequest.PlaylistInstruction = cloneCLIPlaylistInstruction(instructions.Playlist)
-	return s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
+	s.uploadRequest.PlaylistInstruction = cloneCLIPlaylistInstruction(input.Instructions.Playlist)
+	err = s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
 		IdempotencyKey: s.nextIdempotencyKey("prepare-playlist"),
 		Goal:           api.WorkflowGoalPrepared,
 		Intent: api.WorkflowIntent{
-			FactInstructions: &instructions,
+			FactInstructions: &input.Instructions,
 			Preparation:      &input,
 		},
 	})
+	return input, err
 }
 
 // resolveTorrentSourceAction asks which client torrent preparation pins. The

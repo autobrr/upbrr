@@ -1396,6 +1396,55 @@ func TestPrintMetadataPreviewShowsRichReleaseDetails(t *testing.T) {
 	}
 }
 
+func TestPrintMetadataPreviewListsClientTorrentsForSizeIssues(t *testing.T) {
+	const torrentName = "Example.Client.mkv"
+	for _, tc := range []struct {
+		name       string
+		status     api.TorrentSourceSizeStatus
+		incomplete bool
+		wantList   bool
+	}{
+		{
+			name:   "ordinary match",
+			status: api.TorrentSourceSizeMatched,
+		},
+		{
+			name:       "incomplete search with a match",
+			status:     api.TorrentSourceSizeMatched,
+			incomplete: true,
+		},
+		{
+			name:     "different sizes",
+			status:   api.TorrentSourceSizeMismatched,
+			wantList: true,
+		},
+		{
+			name:       "unavailable sizes",
+			status:     api.TorrentSourceSizeUnavailable,
+			incomplete: true,
+			wantList:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sources := api.GroupClientTorrents([]api.TorrentSourceSizeEvidence{{
+				Client:   "example-client",
+				Name:     torrentName,
+				InfoHash: cliTorrentMatchingHash,
+				Status:   tc.status,
+			}}, nil, "", "", tc.incomplete)
+			var output strings.Builder
+			printMetadataPreview(&output, api.MetadataPreview{Display: api.PreparedReleaseDisplay{ClientTorrents: &sources}}, api.PreparedRelease{}, false)
+			transcript := output.String()
+			if strings.Contains(transcript, "Client torrents") != tc.wantList || strings.Contains(transcript, torrentName) != tc.wantList {
+				t.Errorf("torrent list visibility = %t, want %t:\n%s", strings.Contains(transcript, torrentName), tc.wantList, transcript)
+			}
+			if strings.Contains(transcript, "Some clients or torrents could not be checked.") != tc.incomplete {
+				t.Errorf("unexpected incomplete-search warning output:\n%s", transcript)
+			}
+		})
+	}
+}
+
 func TestFormatPathLabelKeepsDBRelativePath(t *testing.T) {
 	for _, tt := range []struct {
 		name  string

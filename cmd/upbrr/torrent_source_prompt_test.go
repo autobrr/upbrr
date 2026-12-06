@@ -183,6 +183,7 @@ func TestCLIUnattendedPreparationPrintsTorrentComparisonWithoutPrompting(t *test
 	err := session.resolveTorrentSourceAction(t.Context(), api.PrepareInput{}, nil)
 	transcript := output.String()
 	if !errors.Is(err, errUnattendedTorrentSource) || !strings.Contains(transcript, "Example.Remote.mkv on remote") ||
+		!strings.Contains(transcript, "local 90 B; torrent 100 B (difference +10 B)") ||
 		!strings.Contains(transcript, "Some clients or torrents could not be checked.") ||
 		strings.Contains(transcript, "Torrent source number") || strings.Contains(transcript, "synthetic-torrent-secret") {
 		t.Fatalf("unattended preparation = %v, output:\n%s", err, transcript)

@@ -896,7 +896,7 @@ func topSubfolderSearchBase(source string) string {
 		}
 		relative = parts[2]
 	case windowsClientPath(cleaned):
-		relative = cleaned[3:]
+		relative = strings.TrimPrefix(cleaned[2:], "/")
 	case strings.HasPrefix(cleaned, "/"):
 		relative = strings.TrimPrefix(cleaned, "/")
 	default:
@@ -1051,7 +1051,7 @@ func windowsClientPath(value string) bool {
 	if strings.HasPrefix(value, "//") {
 		return true
 	}
-	return len(value) >= 3 && value[1] == ':' && value[2] == '/' &&
+	return len(value) >= 2 && value[1] == ':' && (len(value) == 2 || value[2] == '/') &&
 		((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z'))
 }
 

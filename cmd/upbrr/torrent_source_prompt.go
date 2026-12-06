@@ -15,6 +15,8 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+const cliTorrentSearchIncompleteWarning = "Some clients or torrents could not be checked."
+
 var errUnattendedTorrentSource = errors.New(
 	"upbrr: unattended preparation found client torrents whose file sizes differ from the selected files; " +
 		"pass --infohash to choose the torrent, or use --unattended_confirm/--uac to choose interactively",
@@ -136,7 +138,7 @@ func printCLIClientTorrents(output io.Writer, heading string, sources *api.Clien
 		}
 	}
 	if sources.SearchIncomplete {
-		fmt.Fprintln(output, "  Some clients or torrents could not be checked.")
+		fmt.Fprintln(output, "  "+cliTorrentSearchIncompleteWarning)
 	}
 }
 
