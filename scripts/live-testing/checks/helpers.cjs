@@ -1,4 +1,4 @@
-// Share one queue between page traffic and direct API requests (server limit: 300/minute).
+// Share one queue across authenticated HTTP and media requests (server limit: 300/minute).
 function createRequestPacer() {
   let turn = Promise.resolve();
   return () => {

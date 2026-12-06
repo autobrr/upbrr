@@ -303,11 +303,11 @@ make build
 
 On Windows, run `./dist/upbrr.exe serve --dev-no-auth` instead.
 
-The manually launched embedded server defaults to `http://localhost:7480`. Use that server for embedded parity checks. Managed Playwright runs start their own embedded servers on dynamically allocated loopback ports.
+The manually launched embedded server defaults to `http://localhost:7480`. Use that server for embedded parity checks. Vitest integration tests start their own embedded servers on dynamically allocated loopback ports.
 
 Stop the embedded server after inspection so later runs do not reuse an old process.
 
-For theme, page layout, and rendered-description changes, check the embedded UI at desktop and mobile widths in the supported light and dark modes. `make e2e` covers representative theme, MediaInfo, and description states; the separate visual suites sweep more routes and palette combinations. The [Web UI development guide](./webui/README.md) describes the styling and rendering owners, and [Playwright guidance](./webui/e2e/AGENTS.md) lists the visual commands.
+For theme, page layout, and rendered-description changes, check the embedded UI at desktop and mobile widths in the supported light and dark modes. Include actual touch, focus, startup paint and media rendering when the change affects those behaviors. See the [Web UI development guide](./webui/README.md) for the styling and rendering owners.
 
 Input correction suggestions are generated from the backend's metadata dictionaries. After changing supported service, region, resolution, or distributor values, run `make correction-choices` and include the updated `webui/src/pages/input/correctionChoices.json`. `make correction-choices-check` (also part of `make lint`) checks for drift. Category, Type, Source, and Resolution controls accept only the generated choices; Service, Region, and Distributor retain custom entry.
 
@@ -349,7 +349,7 @@ make frontend-bundle  # Vite bundle only
 
 ### End-to-end checks
 
-One job selects the Ubuntu Playwright shards from the PR diff and any verified earlier E2E results. Go unit tests, Vitest specs and their known test-only helpers can skip Playwright while their owning unit checks run. Edits to existing, known E2E specs select shard 1 for the four projects it owns, all three web-full-upload shards for that project's spec, or both groups when both are affected. Runtime, build, shared harness and unclassified E2E inputs use all four shards, as do spec additions, deletions and renames. Manual runs, unreadable PR diffs and selector failures run the full suite. See [the E2E selector](scripts/ci/e2e-scope.mjs) for path selection. A trusted main job seeds the shared compilation, FFmpeg and Chromium caches used by the PR shards.
+One job selects the Ubuntu Vitest integration check from the PR diff and any verified earlier integration result. Relevant runtime, build and harness changes select the complete process suite. Go and frontend unit-only files can skip this check while their owning checks run. Manual runs, unreadable PR diffs and selector failures run the full suite. A trusted main job seeds the shared compilation and FFmpeg caches. See the [integration selector](scripts/ci/e2e-scope.mjs).
 
 Before local E2E validation, fetch the PR target branch and inspect the branch diff from its merge base, staged changes, unstaged changes, and untracked files. For a target of `origin/main` (use `upstream/main` for a fork when appropriate):
 
@@ -361,11 +361,11 @@ git diff --name-only --no-renames
 git ls-files --others --exclude-standard
 ```
 
-Skip local E2E for documentation-only or unrelated changes. Run the affected project or `--grep` for a narrow browser/test change; shared runtime, workflow/API, build, and dependency changes need all five projects. A unit-test-only edit needs its unit checks and E2E only when its behavior also warrants an integration check. Selector-only changes need `node --test scripts/ci/e2e-scope.test.mjs` and workflow validation. These are selection guidelines: an explicit `make e2e`, full validation request, or benchmark command still runs the complete requested suite, even with no diff.
+Skip local process integration checks for documentation-only or unrelated changes. After `make e2e-build`, run `pnpm --dir webui run test:integration embedded-http` for the embedded HTTP spec, or use `-t` with a specific test name. Run the complete suite for shared runtime, workflow/API, build and dependency changes. Selector-only edits need `node --test scripts/ci/e2e-scope.test.mjs` and workflow validation.
 
-`make e2e` builds the embedded application and runs all five projects against isolated local fake services. Install FFmpeg on `PATH` for media scenarios. No real service credentials are needed. Normal local runs default to eight fully parallel workers. CI splits the web-full-upload project across three Ubuntu jobs and runs the other projects together on a fourth. Each job has two workers and its own embedded build. Developers on smaller or busy systems may need fewer workers: after `make e2e-build`, use `pnpm --dir webui exec playwright test --workers=2` or `--workers=1`. Rebuild when runtime, embedded assets, or build inputs change; test-only runs may reuse a matching build. The [E2E workflow](.github/workflows/e2e.yml) uploads JSON test timings from each completed shard, plus uniquely named reports and test results on failure. The separate visual suites retain their own configuration.
+`make e2e` builds the embedded application and runs the native CLI, API and embedded HTTP Vitest specs against isolated local fixtures. Install FFmpeg on `PATH` for media scenarios. No real service credentials are needed. Rebuild when runtime, embedded assets or build inputs change. The [integration workflow](.github/workflows/e2e.yml) uploads a Vitest JSON report.
 
-Linux CI runs the Go, Vitest, and Playwright suites with loopback-only networking after dependency setup. The guard counts blocked outbound packets and fails the run even if the test ignores a connection error. To use the same guard on Linux, install `nftables`, warm the dependencies, and prefix the test command with `bash scripts/ci/test-loopback.sh`. The guard uses noninteractive sudo to set up private Linux network and mount namespaces, then runs the tests as the calling user. Native Windows and macOS tests use the same service fakes. The opt-in live runner and CLI parity check remain separate.
+Linux CI runs the Go and Vitest suites with loopback-only networking after dependency setup. The guard counts blocked outbound packets and fails the run even if the test ignores a connection error. To use the same guard on Linux, install `nftables`, warm the dependencies, and prefix the test command with `bash scripts/ci/test-loopback.sh`. The guard uses noninteractive sudo to set up private Linux network and mount namespaces, then runs the tests as the calling user. Native Windows and macOS tests use the same service fakes. The opt-in live runner and CLI parity check remain separate.
 
 ### Other checks
 
@@ -456,7 +456,7 @@ opt-in authored-disc integration test.
 - Metadata producers resolve parser/provider/media/user precedence before publishing a generation. Trackers consume [finalized facts](ADDING_TRACKERS.md#finalized-metadata-source-of-truth), preserving provider overrides and presentation-independent facts. Changes need producer-to-projection coverage, conflicting/empty parser cases and a prepared-contract version bump when cached semantics change.
 - Generic release policy, paths, clients and metainfo live under `internal/releasepolicy`, `internal/pathing`, `internal/torrentclient` and `internal/torrent/metainfo`. Follow the root [torrent structure and content-name rules](AGENTS.md#torrent-structure-and-content-names) when changing torrent creation, reuse, or validation. Generic BBCode, descriptions and image hosting live under `internal/{bbcode,description,imagehosting}`; tracker policy stays tracker-owned.
 - Managed release files share the `internal/pathing/layout.ReleaseTempDirFor` owner under application `tmp`; feature outputs may nest inside it. Source fingerprints and verified-content identity govern reuse independently of names. Artifact layout changes require coordinated producers, persistence/hydration, consumers, History cleanup and upgrade docs; never add automatic legacy cache discovery or migration.
-- `make architecturepolicy` enforces release artifact roots, tracker semantic ownership and reviewed-name boundaries; `make pathpolicy` checks filesystem portability and containment conventions. Generated frontend bundles, populated embedded assets, Playwright output and local binaries remain uncommitted local artifacts.
+- `make architecturepolicy` enforces release artifact roots, tracker semantic ownership and reviewed-name boundaries; `make pathpolicy` checks filesystem portability and containment conventions. Generated frontend bundles, populated embedded assets, integration test output and local binaries remain uncommitted local artifacts.
 
 ### Shareable fixtures and examples
 
@@ -557,7 +557,7 @@ upbrr targets Windows, Linux, and macOS. Do not assume POSIX path behavior in Go
 - CLI: [`cmd/upbrr/AGENTS.md`](cmd/upbrr/AGENTS.md); shared contracts: [`pkg/api/AGENTS.md`](pkg/api/AGENTS.md).
 - Tracker contracts: [`internal/trackers/AGENTS.md`](internal/trackers/AGENTS.md); duplicate evaluation: [`internal/trackers/dupe/AGENTS.md`](internal/trackers/dupe/AGENTS.md).
 - Browser transport/runtime: [`internal/webserver/AGENTS.md`](internal/webserver/AGENTS.md).
-- Frontend checks: [`webui/AGENTS.md`](webui/AGENTS.md); React, styling and workflow ownership: [`webui/src/AGENTS.md`](webui/src/AGENTS.md); browser tests: [`webui/e2e/AGENTS.md`](webui/e2e/AGENTS.md).
+- Frontend checks: [`webui/AGENTS.md`](webui/AGENTS.md); React, styling and workflow ownership: [`webui/src/AGENTS.md`](webui/src/AGENTS.md); process integration tests: [`webui/e2e/AGENTS.md`](webui/e2e/AGENTS.md).
 - Signal fidelity: [`internal/services/audioanalysis/AGENTS.md`](internal/services/audioanalysis/AGENTS.md).
 - Public site: [`documentation/AGENTS.md`](documentation/AGENTS.md); opt-in live harness: [`scripts/live-testing/AGENTS.md`](scripts/live-testing/AGENTS.md).
 

@@ -42,15 +42,11 @@ jobs:
       workflow: e2e
 
   e2e:
-    name: Playwright E2E (${{ matrix.shard }}/4)
+    name: Vitest integration
     needs: select-e2e
-    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.select-e2e.result != 'success' || needs.select-e2e.outputs.shards != '[]') }}
+    if: ${{ !cancelled() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.select-e2e.result != 'success' || needs.select-e2e.outputs.integration != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.select-e2e.result == 'success' && needs.select-e2e.outputs.shards || '[1,2,3,4]') }}
+    timeout-minutes: 25
 
     steps:
       - uses: actions/checkout@v6
@@ -67,41 +63,15 @@ jobs:
           fi
 
       - name: Verify test network isolation
-        if: matrix.shard == 1
         run: bash scripts/ci/test-loopback.test.sh
 
-      - name: Run E2E
-        env:
-          SHARD: ${{ matrix.shard }}
-          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/results.json
-        run: |
-          if [[ "$SHARD" == 1 ]]; then
-            selection=(--grep-invert '^web-full-upload ')
-          else
-            selection=(--project=web-full-upload "--shard=$((SHARD - 1))/3")
-          fi
-          bash scripts/ci/test-loopback.sh pnpm --dir webui exec playwright test "${selection[@]}" --reporter=list,html,json
+      - name: Run integration tests
+        run: bash scripts/ci/test-loopback.sh pnpm --dir webui run test:integration --reporter=default --reporter=json --outputFile=test-results/integration.json
 
-      - name: Upload Playwright timings
+      - name: Upload integration results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: playwright-timings-${{ matrix.shard }}
-          path: webui/test-results/results.json
-          if-no-files-found: ignore
-
-      - name: Upload Playwright report
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-report-${{ matrix.shard }}
-          path: webui/playwright-report
-          if-no-files-found: ignore
-
-      - name: Upload Playwright traces
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-test-results-${{ matrix.shard }}
-          path: webui/test-results
+          name: vitest-integration-results
+          path: webui/test-results/integration.json
           if-no-files-found: ignore

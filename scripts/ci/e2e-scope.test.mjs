@@ -14,11 +14,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { selectE2EShards } from "./e2e-scope.mjs";
+import { selectsIntegration } from "./e2e-scope.mjs";
 
-const allShards = [1, 2, 3, 4];
 const selectModified = (...paths) =>
-  selectE2EShards(paths.map((path) => ({ status: "M", path })));
+  selectsIntegration(paths.map((path) => ({ status: "M", path })));
 
 test("selects runtime, E2E, assets, manifests, and build inputs", () => {
   for (const path of [
@@ -29,6 +28,7 @@ test("selects runtime, E2E, assets, manifests, and build inputs", () => {
     "webui/src/App.tsx",
     "webui/src/test/newHelper.ts",
     "scripts/ci/changed-paths.mjs",
+    "scripts/ci/e2e-scope.mjs",
     ".github/actions/prepare-e2e/action.yml",
     "webui/public/help.md",
     "webui/scripts/build-appearance-bootstrap.mjs",
@@ -53,7 +53,7 @@ test("selects runtime, E2E, assets, manifests, and build inputs", () => {
     "webui/tsconfig.json",
     "webui/vite.config.ts",
     "webui/vitest.config.ts",
-    "webui/playwright.config.ts",
+    "webui/vitest.integration.config.ts",
     "webui/knip.ts",
     "scripts/build.sh",
     "scripts/build.ps1",
@@ -63,12 +63,12 @@ test("selects runtime, E2E, assets, manifests, and build inputs", () => {
     "scripts/sync-webui-assets.ps1",
     ".github/workflows/e2e.yml",
   ]) {
-    assert.deepEqual(selectModified(path), allShards, path);
+    assert.equal(selectModified(path), true, path);
   }
 });
 
-test("skips docs, separate visual suites, and unrelated tooling", () => {
-  assert.deepEqual(
+test("skips docs and unrelated tooling", () => {
+  assert.equal(
     selectModified(
       "internal/core/core_test.go",
       "webui/src/App.test.tsx",
@@ -84,10 +84,6 @@ test("skips docs, separate visual suites, and unrelated tooling", () => {
       "webui/e2e/CLAUDE.md",
       "docs/design.md",
       "documentation/package.json",
-      "webui/visual-quality.config.ts",
-      "webui/visual-quality-touch.config.ts",
-      "webui/e2e/visual-quality-capture.spec.ts",
-      "webui/e2e/visual-quality-touch.spec.ts",
       "Dockerfile",
       ".github/workflows/docker.yml",
       "cmd/pathpolicy/main.go",
@@ -96,24 +92,11 @@ test("skips docs, separate visual suites, and unrelated tooling", () => {
       "internal/logpolicy/check.go",
       "internal/pathing/policy/check.go",
       "scripts/ci/docker_test.go",
-      "scripts/ci/e2e-scope.mjs",
       "scripts/ci/e2e-scope.test.mjs",
     ),
-    [],
+    false,
   );
-  assert.deepEqual(selectE2EShards([]), []);
-});
-
-test("selects complete shard groups for existing Playwright spec edits", () => {
-  const smoke = "webui/e2e/web-smoke.spec.ts";
-  const full = "webui/e2e/web-full-upload.spec.ts";
-  assert.deepEqual(selectModified(smoke, "docs/guide.md"), [1]);
-  assert.deepEqual(selectModified(full), [2, 3, 4]);
-  assert.deepEqual(selectModified(full, smoke), allShards);
-  assert.deepEqual(
-    selectModified(full, "webui/e2e/helpers/e2eHarness.ts"),
-    allShards,
-  );
+  assert.equal(selectsIntegration([]), false);
 });
 
 test("selects Makefile build changes but skips local lint-only changes", (t) => {
@@ -160,7 +143,7 @@ test("selects Makefile build changes but skips local lint-only changes", (t) => 
     ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo faster\ne2e-build:\n\techo build\n",
   );
   const lintHead = commit();
-  assert.deepEqual(select(base, lintHead), []);
+  assert.equal(select(base, lintHead), false);
   writeFileSync(
     file,
     ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo faster\ne2e-build: lint\n\techo build\n",
@@ -170,20 +153,20 @@ test("selects Makefile build changes but skips local lint-only changes", (t) => 
     file,
     ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo changed again\ne2e-build: lint\n\techo build\n",
   );
-  assert.deepEqual(select(dependent, commit()), allShards);
+  assert.equal(select(dependent, commit()), true);
   writeFileSync(
     file,
     ".PHONY: lint e2e-build\nLINT_JOBS ?= 5\nlint:\n\techo faster\ne2e-build:\n\techo changed\n",
   );
-  assert.deepEqual(select(base, commit()), allShards);
+  assert.equal(select(base, commit()), true);
 });
 
 test("does not truncate large changesets or split filenames on newlines", () => {
   const docs = Array.from({ length: 4_000 }, (_, index) => `docs/${index}.md`);
-  assert.deepEqual(selectModified(...docs), []);
-  assert.deepEqual(
+  assert.equal(selectModified(...docs), false);
+  assert.equal(
     selectModified(...docs, "webui/src/name\nwith-newline.ts"),
-    allShards,
+    true,
   );
 });
 
@@ -235,8 +218,8 @@ test("uses the merge base, includes deleted/renamed paths, and runs on unreadabl
   mkdirSync(join(cwd, "webui", "e2e"), { recursive: true });
   const hooks = join(cwd, "empty-hooks");
   mkdirSync(hooks);
-  const spec = join(cwd, "webui", "e2e", "web-full-upload.spec.ts");
-  writeFileSync(spec, "synthetic Playwright spec\n");
+  const spec = join(cwd, "webui", "e2e", "embedded-http.spec.ts");
+  writeFileSync(spec, "synthetic integration spec\n");
   writeFileSync(
     join(cwd, "internal", "runtime.go"),
     "synthetic runtime fixture\n",
@@ -244,29 +227,29 @@ test("uses the merge base, includes deleted/renamed paths, and runs on unreadabl
   const base = commit("fixture base");
   writeFileSync(join(cwd, "docs", "guide.md"), "synthetic documentation\n");
   const docsHead = commit("docs change");
-  assert.deepEqual(select(base, docsHead), []);
-  writeFileSync(spec, "modified Playwright spec\n");
+  assert.equal(select(base, docsHead), false);
+  writeFileSync(spec, "modified integration spec\n");
   const specHead = commit("modify known spec");
-  assert.deepEqual(select(docsHead, specHead), [2, 3, 4]);
+  assert.equal(select(docsHead, specHead), true);
   renameSync(spec, join(cwd, "docs", "removed-spec.txt"));
-  assert.deepEqual(
+  assert.equal(
     select(specHead, commit("rename spec outside E2E")),
-    allShards,
+    true,
   );
   renameSync(
     join(cwd, "internal", "runtime.go"),
     join(cwd, "internal", "runtime_test.go"),
   );
-  assert.deepEqual(
+  assert.equal(
     select(docsHead, commit("rename runtime to test")),
-    allShards,
+    true,
   );
   git("checkout", "--detach", base);
   rmSync(join(cwd, "internal", "runtime.go"));
   const newerBase = commit("delete runtime on base branch");
-  assert.deepEqual(select(base, newerBase), allShards);
-  assert.deepEqual(select(newerBase, docsHead), []);
-  assert.deepEqual(select("missing-base", docsHead), allShards);
-  assert.deepEqual(select(), allShards);
-  assert.deepEqual(select("", ""), allShards);
+  assert.equal(select(base, newerBase), true);
+  assert.equal(select(newerBase, docsHead), false);
+  assert.equal(select("missing-base", docsHead), true);
+  assert.equal(select(), true);
+  assert.equal(select("", ""), true);
 });

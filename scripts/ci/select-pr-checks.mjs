@@ -12,7 +12,7 @@ import {
   selectChecks,
   selectGoTestShards,
 } from "./checks-scope.mjs";
-import { selectE2EShards } from "./e2e-scope.mjs";
+import { selectsIntegration } from "./e2e-scope.mjs";
 import { goTestGraphs } from "./go-test-impact.mjs";
 import {
   lintPolicies,
@@ -37,6 +37,9 @@ const coverageInputs = [
   ":(glob)webui/tsconfig*.json",
 ];
 const jobSteps = {
+  e2e: {
+    integration: ["Vitest integration", "Verify test network isolation", "Run integration tests"],
+  },
   checks: {
     frontend_lint: ["Frontend checks", "Run frontend lint"],
     frontend_knip: ["Frontend checks", "Run frontend dead-code lint"],
@@ -64,7 +67,8 @@ const jobSteps = {
 };
 
 function select(kind, files, range) {
-  if (kind === "e2e") return new Set(selectE2EShards(files, range));
+  if (kind === "e2e")
+    return new Set(selectsIntegration(files, range) ? ["integration"] : []);
   const paths = files?.map(({ path }) => path) ?? null;
   if (kind === "checks") {
     const suites = selectChecks(paths);
@@ -83,8 +87,7 @@ function outputs(kind, selected) {
   const has = (key) => selected.has(key);
   const flags = (keys) =>
     Object.fromEntries(keys.map((key) => [key, has(key)]));
-  if (kind === "e2e")
-    return { shards: JSON.stringify([1, 2, 3, 4].filter(has)) };
+  if (kind === "e2e") return { integration: has("integration") };
   if (kind === "checks") {
     const shards = allGoShards.filter(has);
     return {
@@ -175,17 +178,6 @@ function priorCoverage(kind, run, result, baseRef) {
     return new Set();
 
   const covered = new Set();
-  if (kind === "e2e") {
-    for (const shard of [1, 2, 3, 4]) {
-      const steps =
-        shard === 1
-          ? ["Verify test network isolation", "Run E2E"]
-          : ["Run E2E"];
-      if (succeeded(`Playwright E2E (${shard}/4)`, ...steps))
-        covered.add(shard);
-    }
-    return covered;
-  }
   if (kind === "checks") {
     for (const shard of allGoShards) {
       if (
@@ -223,7 +215,7 @@ export async function selectPRChecks(
   env,
   request = githubRequest,
 ) {
-  if (kind !== "e2e" && !Object.hasOwn(jobSteps, kind)) {
+  if (!Object.hasOwn(jobSteps, kind)) {
     throw new Error("Unknown CI workflow");
   }
   const pr = event.pull_request;

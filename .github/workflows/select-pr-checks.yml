@@ -27,8 +27,8 @@ on:
         value: ${{ jobs.select.outputs.docs }}
       monitor:
         value: ${{ jobs.select.outputs.monitor }}
-      shards:
-        value: ${{ jobs.select.outputs.shards }}
+      integration:
+        value: ${{ jobs.select.outputs.integration }}
       lint:
         value: ${{ jobs.select.outputs.lint }}
       go_lint:
@@ -64,7 +64,7 @@ jobs:
       frontend_format: ${{ steps.scope.outputs.frontend_format }}
       docs: ${{ steps.scope.outputs.docs }}
       monitor: ${{ steps.scope.outputs.monitor }}
-      shards: ${{ steps.scope.outputs.shards }}
+      integration: ${{ steps.scope.outputs.integration }}
       lint: ${{ steps.scope.outputs.lint }}
       go_lint: ${{ steps.scope.outputs.go_lint }}
       go_format: ${{ steps.scope.outputs.go_format }}

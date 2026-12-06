@@ -1695,5 +1695,5 @@ pnpm --dir webui run test:unit
 pnpm --dir webui run format:check
 ```
 
-Do not commit generated frontend assets, local binaries, Playwright output, or populated
+Do not commit generated frontend assets, local binaries, integration test output, or populated
 `internal/webserver/assets`.

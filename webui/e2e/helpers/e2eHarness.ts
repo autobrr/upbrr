@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { access, mkdtemp, mkdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, type Page } from "@playwright/test";
-import type { ActiveInputSnapshot } from "../../src/api/generated/release-workflow";
+import { expect } from "vitest";
 import { waitForHTTP } from "./appReadiness";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -19,10 +18,9 @@ export const e2eBinary = path.join(
   process.platform === "win32" ? "upbrr-e2e.exe" : "upbrr-e2e",
 );
 
-/** Shared semantic fixture used to compare CLI, embedded WebUI, and HTTP-only behavior. */
+/** Shared expectations for native CLI and workflow API submissions. */
 export const releaseWorkflowParityFixture = {
   trackerID: "BTN",
-  releaseDisplayName: "E2E.Movie.2026.1080p.WEB-DL",
   expectedTrackerUploads: 1,
   expectedClientSearches: 1,
 } as const;
@@ -47,11 +45,8 @@ type FakeServer = {
   url: string;
   counters: FakeCounters;
   trackerUploadBodies: Buffer[];
-  /** Holds one synthetic backend stage; release may return an HTTP failure. */
-  holdWorkflowStage: (stage: string) => {
-    entered: Promise<void>;
-    release: (status?: number) => void;
-  };
+  /** Holds one synthetic backend stage until the returned function releases it. */
+  holdWorkflowStage: (stage: string) => () => void;
   workflowStageVisits: string[];
   delayTrackerUploads: (delayMs: number) => void;
   delayClientInjections: (delayMs: number) => void;
@@ -61,10 +56,8 @@ type FakeServer = {
 export type E2EWorkspace = {
   root: string;
   configPath: string;
-  dbPath: string;
   authCounterPath: string;
   sourcePath: string;
-  screenshotPath: string;
   fake: FakeServer;
   env: NodeJS.ProcessEnv;
   /** Current embedded server URL after startApp succeeds. */
@@ -74,7 +67,6 @@ export type E2EWorkspace = {
 
 export type AppServer = {
   url: string;
-  output: () => string;
   stop: () => Promise<void>;
   /** Kills the child without graceful shutdown to exercise restart recovery. */
   crash: () => Promise<void>;
@@ -92,14 +84,10 @@ type StartAppOptions = {
 };
 
 type E2EWorkspaceOptions = {
-  screenshotCount?: number;
   useLargestPlaylist?: boolean;
-  preparedMediaInfo?: boolean;
   /** Provides a small valid PCM source and exposes authoritative audio-track facts. */
   audioAnalysis?: boolean;
-  hdrAnalysis?: boolean | "decoded" | "metadata_audio";
-  /** Overrides the synthetic audio duration; long fixtures are written sparsely. */
-  audioAnalysisDurationSeconds?: number;
+  hdrAnalysis?: boolean;
   /** Selects the fake metadata and source-name shape; defaults to a movie. */
   mediaKind?: "movie" | "tv";
 };
@@ -116,59 +104,21 @@ export async function createE2EWorkspace(options: E2EWorkspaceOptions = {}): Pro
       : "E2E.Movie.2026.1080p.WEB-DL.DD5.1.H264-UPBRR.mkv";
   const sourcePath = path.join(mediaDir, sourceName);
   const screenshotPath = path.join(mediaDir, "shot-01.png");
-  const mediaInfoPath = path.join(mediaDir, "MEDIAINFO.txt");
   const dbPath = path.join(root, "upbrr-e2e.db");
   const authCounterPath = path.join(root, "auth-counters.json");
   const configPath = path.join(root, "config.yaml");
   if (options.hdrAnalysis) {
     const fixture = path.join(
       repoRoot,
-      "internal/services/hdranalysis/testdata",
-      options.hdrAnalysis === "decoded" || options.hdrAnalysis === "metadata_audio"
-        ? "decoded-pq-cuts-25.mkv"
-        : "reordered-hybrid.mkv",
+      "internal/services/hdranalysis/testdata/reordered-hybrid.mkv",
     );
-    if (options.hdrAnalysis === "decoded" || options.hdrAnalysis === "metadata_audio") {
-      await new Promise<void>((resolve, reject) => {
-        execFile(
-          "ffmpeg",
-          [
-            "-hide_banner",
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-i",
-            fixture,
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=1000:sample_rate=48000:duration=4.8",
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "pcm_s16le",
-            // Both inputs are finite; -shortest can truncate reordered video packets.
-            sourcePath,
-          ],
-          (error) => (error ? reject(error) : resolve()),
-        );
-      });
-    } else {
-      await writeFile(sourcePath, await readFile(fixture));
-    }
+    await writeFile(sourcePath, await readFile(fixture));
   } else if (options.audioAnalysis) {
-    await writeStereoPCMFixture(sourcePath, options.audioAnalysisDurationSeconds ?? 2, 48_000);
+    await writeFile(sourcePath, stereoPCMFixture(2, 48_000));
   } else {
     await writeFile(sourcePath, "e2e media fixture\n");
   }
   await writeFile(screenshotPath, png1x1);
-  if (options.preparedMediaInfo) {
-    await writeFile(mediaInfoPath, "General\nUnique ID : e2e-unique-id\nVideo\nFormat : AVC\n");
-  }
   // Preflight reads a fresh banned-group cache before refreshing from AITHER.
   const bannedGroupCache = path.join(root, "cache", "banned");
   await mkdir(bannedGroupCache, { recursive: true });
@@ -178,10 +128,7 @@ export async function createE2EWorkspace(options: E2EWorkspaceOptions = {}): Pro
     { mode: 0o600 },
   );
   const fake = await startFakeServer();
-  await writeFile(
-    configPath,
-    buildConfig(dbPath, options.screenshotCount, options.useLargestPlaylist),
-  );
+  await writeFile(configPath, buildConfig(dbPath, options.useLargestPlaylist));
   const env = {
     ...process.env,
     UPBRR_E2E_FAKE_SERVICES: "1",
@@ -189,24 +136,17 @@ export async function createE2EWorkspace(options: E2EWorkspaceOptions = {}): Pro
     UPBRR_E2E_IMAGE_URL: fake.url,
     UPBRR_E2E_CLIENT_URL: fake.url,
     UPBRR_E2E_SCREENSHOT_PATH: screenshotPath,
-    UPBRR_E2E_MEDIAINFO_PATH: options.preparedMediaInfo ? mediaInfoPath : "",
+    UPBRR_E2E_MEDIAINFO_PATH: "",
     UPBRR_E2E_AUTH_COUNTER_PATH: authCounterPath,
     UPBRR_E2E_MEDIA_KIND: mediaKind,
     UPBRR_E2E_AUDIO_ANALYSIS: options.audioAnalysis ? "1" : "",
-    UPBRR_E2E_HDR_ANALYSIS:
-      options.hdrAnalysis === "decoded" || options.hdrAnalysis === "metadata_audio"
-        ? "decoded"
-        : options.hdrAnalysis
-          ? "1"
-          : "",
+    UPBRR_E2E_HDR_ANALYSIS: options.hdrAnalysis ? "1" : "",
   };
   return {
     root,
     configPath,
-    dbPath,
     authCounterPath,
     sourcePath,
-    screenshotPath,
     fake,
     env,
     cleanup: async () => {
@@ -214,23 +154,6 @@ export async function createE2EWorkspace(options: E2EWorkspaceOptions = {}): Pro
       await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
-}
-
-async function writeStereoPCMFixture(
-  outputPath: string,
-  durationSeconds: number,
-  sampleRate: number,
-): Promise<void> {
-  if (!Number.isInteger(durationSeconds) || durationSeconds <= 0) {
-    throw new Error("audio analysis fixture duration must be a positive whole number");
-  }
-  const dataSize = stereoPCMDataSize(durationSeconds, sampleRate);
-  if (durationSeconds > 10) {
-    await writeFile(outputPath, stereoPCMHeader(dataSize, sampleRate));
-    await truncate(outputPath, 44 + dataSize);
-    return;
-  }
-  await writeFile(outputPath, stereoPCMFixture(durationSeconds, sampleRate));
 }
 
 function stereoPCMDataSize(durationSeconds: number, sampleRate: number): number {
@@ -280,17 +203,6 @@ function stereoPCMFixture(durationSeconds: number, sampleRate: number): Buffer {
   return fixture;
 }
 
-/** Adds a second normal-file source for active-input switching scenarios. */
-export async function createAlternateSourceFixture(workspace: E2EWorkspace): Promise<string> {
-  const sourcePath = path.join(
-    workspace.root,
-    "media",
-    "E2E.Alternate.2026.1080p.WEB-DL.DD5.1.H264-GRP.mkv",
-  );
-  await writeFile(sourcePath, "alternate e2e media fixture\n");
-  return sourcePath;
-}
-
 export type E2EAuthCounters = Readonly<{
   capabilityCalls: number;
   validationCalls: number;
@@ -310,13 +222,6 @@ export async function readE2EAuthCounters(workspace: E2EWorkspace): Promise<E2EA
       validations: {},
     };
   }
-}
-
-/** Adds a minimal parseable BDMV source without invoking any external disc tool. */
-export async function createBluraySourceFixture(workspace: E2EWorkspace): Promise<string> {
-  const discRoot = path.join(workspace.root, "media", "Example Disc");
-  await writeBlurayDisc(discRoot, "single");
-  return discRoot;
 }
 
 /** Adds two BDMV roots with the same playlist basename under one collection. */
@@ -351,13 +256,6 @@ async function writeBlurayDisc(discRoot: string, contentLabel: string): Promise<
   playlist.writeUInt32BE(45_000 * 120, 60);
   await writeFile(path.join(playlistDir, "00001.mpls"), playlist);
   await writeFile(path.join(streamDir, "00001.m2ts"), `synthetic Blu-ray stream ${contentLabel}\n`);
-}
-
-/** Adds a minimal DVD folder layout without invoking external disc tooling. */
-export async function createDVDSourceFixture(workspace: E2EWorkspace): Promise<string> {
-  const discRoot = path.join(workspace.root, "media", "Example DVD");
-  await writeDVDDisc(discRoot, "single");
-  return discRoot;
 }
 
 /** Adds two VIDEO_TS roots under one collection. */
@@ -456,7 +354,6 @@ async function startAppOnce(
   workspace.appURL = `${origin}${basePath ? `${basePath}/` : "/"}`;
   return {
     url: workspace.appURL,
-    output: () => output.join(""),
     stop: async () => {
       await stopProcess(child);
     },
@@ -553,71 +450,6 @@ export async function createE2EAPIToken(
   return created.token;
 }
 
-// The workspace defaults button has the same visible name as the release step.
-export function releaseDescriptionsButton(page: Page) {
-  return page
-    .getByRole("navigation", { name: "Release workflow" })
-    .getByRole("button", { name: "Descriptions", exact: true });
-}
-
-export async function fetchMetadata(
-  page: Page,
-  appUrl: string,
-  sourcePath: string,
-  releaseDisplayName: string = releaseWorkflowParityFixture.releaseDisplayName,
-): Promise<ActiveInputSnapshot> {
-  await page.goto(appUrl);
-  await expect(page.getByRole("heading", { name: "Build Release Name" })).toBeVisible();
-  await page.getByLabel("Source path", { exact: true }).fill(sourcePath);
-  // Source history can cover the fetch button at narrow viewport widths.
-  await page.getByLabel("Source path", { exact: true }).press("Escape");
-  await expect(page.getByRole("listbox", { name: "Source path history" })).toBeHidden();
-  const opened = page.waitForResponse((response) =>
-    response.url().endsWith("/api/app/OpenActiveInput"),
-  );
-  await page.getByRole("button", { name: "Fetch metadata" }).click();
-  const response = await opened;
-  expect(response.ok()).toBe(true);
-  const snapshot = (await response.json()) as ActiveInputSnapshot;
-  expect(snapshot.current?.workflow.id).toBeTruthy();
-  await expect(page.getByText(releaseDisplayName)).toBeVisible();
-  const authoritative = await waitForMetadataReady(page, appUrl);
-  await page.getByText("Select Trackers").click();
-  await expect(page.getByText("BTN").first()).toBeVisible();
-  await page.keyboard.press("Escape");
-  return authoritative;
-}
-
-/** Waits for both backend input readiness and the frontend command loop to settle. */
-export async function waitForMetadataReady(
-  page: Page,
-  appUrl: string,
-): Promise<ActiveInputSnapshot> {
-  let authoritative: ActiveInputSnapshot | undefined;
-  await expect
-    .poll(
-      async () => {
-        const current = await page
-          .context()
-          .request.get(new URL("api/app/GetActiveInput", appUrl).toString());
-        if (!current.ok()) return { httpStatus: current.status() };
-        authoritative = (await current.json()) as ActiveInputSnapshot;
-        const workflow = authoritative.current;
-        return {
-          readiness: workflow?.inputReadiness?.status,
-          operation: workflow?.operation?.status,
-          phase: workflow?.operation?.phase,
-        };
-      },
-      { timeout: 10_000 },
-    )
-    .toMatchObject({ readiness: "completed", operation: "completed" });
-  await expect(page.getByRole("button", { name: "Fetch metadata", exact: true })).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Dupe Check", exact: true })).toBeEnabled();
-  if (!authoritative) throw new Error("active input did not become ready");
-  return authoritative;
-}
-
 /** Verifies one uploaded torrent names the collection and includes every expected path segment. */
 export function expectSingleCollectionTorrentUpload(
   workspace: E2EWorkspace,
@@ -634,7 +466,7 @@ export function expectSingleCollectionTorrentUpload(
   }
 }
 
-function buildConfig(dbPath: string, screenshotCount = 1, useLargestPlaylist = false): string {
+function buildConfig(dbPath: string, useLargestPlaylist = false): string {
   const yamlPath = dbPath.replaceAll("\\", "\\\\");
   return `main_settings:
   tmdb_api: "e2e"
@@ -649,7 +481,7 @@ metadata:
   keep_images: true
   use_largest_playlist: ${useLargestPlaylist}
 screenshot_handling:
-  screens: ${Math.max(1, Math.trunc(screenshotCount))}
+  screens: 1
   min_successful_image_uploads: 1
   cutoff_screens: 1
 post_upload:
@@ -697,20 +529,15 @@ async function startFakeServer(): Promise<FakeServer> {
   };
   const trackerUploadBodies: Buffer[] = [];
   const workflowStageVisits: string[] = [];
-  const gates = new Map<
-    string,
-    { entered: () => void; waiting: Promise<void>; release: () => void; status: number }
-  >();
+  const gates = new Map<string, { wait: Promise<void>; release: () => void }>();
   let trackerUploadDelayMs = 0;
   let clientInjectionDelayMs = 0;
   const server = createServer(async (req, res) => {
     if (req.method === "POST" && req.url?.startsWith("/workflow-stage/")) {
       const stage = req.url.slice("/workflow-stage/".length);
       workflowStageVisits.push(stage);
-      const gate = gates.get(stage);
-      gate?.entered();
-      await gate?.waiting;
-      writeJSON(res, gate?.status ?? 200, { ok: true });
+      await gates.get(stage)?.wait;
+      writeJSON(res, 200, { ok: true });
       return;
     }
     if (req.method === "POST" && req.url === "/client-search") {
@@ -754,23 +581,12 @@ async function startFakeServer(): Promise<FakeServer> {
     trackerUploadBodies,
     workflowStageVisits,
     holdWorkflowStage: (stage) => {
-      let entered!: () => void;
       let release!: () => void;
-      const started = new Promise<void>((resolve) => {
-        entered = resolve;
-      });
-      const waiting = new Promise<void>((resolve) => {
+      const wait = new Promise<void>((resolve) => {
         release = resolve;
       });
-      const gate = { entered, waiting, release, status: 200 };
-      gates.set(stage, gate);
-      return {
-        entered: started,
-        release: (status = 200) => {
-          gate.status = status;
-          release();
-        },
-      };
+      gates.set(stage, { wait, release });
+      return release;
     },
     delayTrackerUploads: (delayMs) => {
       trackerUploadDelayMs = Math.max(0, delayMs);

@@ -18,7 +18,7 @@ Provider-ID edits follow the root manual-provider authority rule through the sha
 - Browser client/API: frontend `test:unit` + `typecheck`; backend/API tests from `internal/AGENTS.md` and `pkg/api/AGENTS.md`.
 - Bundle/import/env: `pnpm --dir webui run build`.
 - Visual/embedded: rebuild/sync embedded assets; inspect `http://localhost:7480`; avoid Vite `5173` for parity.
-- E2E selection: inspect the PR-target merge-base diff and staged/unstaged/untracked work first (`CONTRIBUTING.md`). Docs-only changes need no browser run. Use the affected project or `--grep` for narrow browser changes; use all five projects for shared workflow/API/build changes. Explicit full-suite requests still run in full.
+- Integration selection: inspect the PR-target merge-base diff and staged/unstaged/untracked work first (`CONTRIBUTING.md`). Use the affected Vitest spec or `-t` for narrow changes and all process integration specs for shared workflow, API or build changes.
 
 `make test-frontend` runs lint, dead-code, typecheck, unit, format; not Stylelint. Run Stylelint explicitly for CSS.
 
@@ -28,4 +28,4 @@ React, styling, browser diagnostics and release-workflow ownership: [src/AGENTS.
 
 Use `make build` to build the frontend, sync embedded assets and build the native CLI. Serve the resulting `dist/upbrr` (`dist/upbrr.exe` on Windows) with `serve --dev-no-auth`, inspect `http://localhost:7480`, and stop the owned server afterward. See [CONTRIBUTING.md](../CONTRIBUTING.md#frontend) for setup; Vite `5173` does not establish embedded parity.
 
-Playwright tests require embedded UI, local fake services and isolated config/DB without real credentials: read [e2e/AGENTS.md](e2e/AGENTS.md).
+Process integration tests use the embedded build, local fake services and isolated config/DB: read [e2e/AGENTS.md](e2e/AGENTS.md).

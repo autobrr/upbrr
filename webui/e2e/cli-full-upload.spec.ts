@@ -4,7 +4,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "vitest";
 import type { HistoryOverview } from "../src/types";
 import {
   createE2EWorkspace,

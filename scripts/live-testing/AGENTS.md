@@ -1,8 +1,8 @@
 # Live testing runner
 
 This directory is an opt-in production-build harness. It must remain separate from
-`webui/e2e`, CI, and ordinary hooks. Use PowerShell 7 and the existing Playwright
-installation; do not add dependencies.
+`webui/e2e`, CI, and ordinary hooks. Use PowerShell 7, Vitest and the existing FFmpeg
+installation.
 
 - Store corpus paths, source identities, screenshots, session cookies, snapshots,
   logs, and feedback only under `%LOCALAPPDATA%/upbrr-live-testing`.
@@ -18,6 +18,6 @@ installation; do not add dependencies.
   the runner. Prefer supported, configured Lostimg in isolated profiles; other
   compatible hosts are allowed and confirmed non-deletable uploads are retained.
   Pending or unknown effects remain incomplete, even after local success.
-- Validate with the PowerShell parser, `validate.ps1` and separate browser `--list`
+- Validate with the PowerShell parser, `validate.ps1`, the Node helper tests and separate Vitest list
   discovery. These do not replace affected Go/frontend/E2E checks or independent
   review; actual live execution requires explicit authorization.
