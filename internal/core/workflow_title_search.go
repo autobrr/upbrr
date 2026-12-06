@@ -46,7 +46,7 @@ func (b workflowPreflightBuilder) assessTitleSearchRules(
 		trackerSubject := trackers.FilterImportedScreenshotEvidenceForTrackerWithRegistry(b.registry, b.config, string(projection.TrackerID), subject)
 		validation := api.NewTrackerValidationSubject(trackerSubject, string(projection.TrackerID))
 		trackerConfig, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, string(projection.TrackerID))
-		validation.APIUpload = trackerConfig.APIUpload
+		trackers.ApplyValidationConfig(&validation, trackerConfig)
 		validation.FinalizedUploadName = projection.UploadReleaseName
 		if policy.ID == "" || policy.Required == nil || !policy.Required(validation) {
 			continue

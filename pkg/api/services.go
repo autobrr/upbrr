@@ -881,6 +881,8 @@ type ProvenanceFacts struct {
 type TrackerValidationSubject struct {
 	// APIUpload selects API payload constructibility without carrying credentials.
 	APIUpload bool
+	// HasAPIKey reports configured key presence without carrying the key.
+	HasAPIKey bool
 	// CheckSourceFolder includes the retained folder in modified-release checks.
 	CheckSourceFolder bool
 	// ImportedScreenshotEvidence contains only exact-generation accepted references.

@@ -380,8 +380,8 @@
     "sha256": "a5c9ac538f3639176fad9bafd2ee45fc908f232e0201023c1f9f256af608fdce"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validationPolicy": {
-    "reason": "Quality uses finalized technical facts independently of metadata. Genre and overview retain explicit-answer precedence, and missing IMDb and poster remain independent strict failures.",
-    "sha256": "e2014676ef486e2270f9a14e12a89645439140c9a4308068ed8d1e9c67312784"
+    "reason": "Checks the finalized provider identity for API uploads using key presence only. Existing rules preserve explicit questionnaire and manual metadata precedence.",
+    "sha256": "02209cc747742437331a4b39d47052a14b299c4db2a81b57400eb54f4be5e9f0"
   },
   "internal/trackers/impl/standalone/bhd/name.go:applyBHDNameQualifiers": {
     "reason": "Provider alternate titles retain literal movie year qualifiers. TV comparisons use the finalized year, and manual year and alternate title precedence still run through the reviewed helpers.",

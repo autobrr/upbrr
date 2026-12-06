@@ -58,6 +58,13 @@ func resolveCategoryID(meta api.UploadSubject) string {
 	}
 }
 
+func resolveAPICategory(meta api.UploadSubject) (id string, mediaType string) {
+	if categoryOf(meta) == "MOVIE" {
+		return categoryMovie, "movie"
+	}
+	return categorySeries, "tv"
+}
+
 // resolveQualityID maps the resolved release type to the site `resolution`
 // attribute, which carries source/disc class rather than pixel height.
 func resolveQualityID(meta api.UploadSubject) string {
@@ -352,12 +359,6 @@ func resolveGenreIDs(genres string) []string {
 func resolveGenreOptions(genres string) (ids, names []string) {
 	seen := make(map[string]struct{})
 	add := func(name string) bool {
-		switch name {
-		case "cinema tv", "telefilme":
-			name = "filme de tv"
-		case "talk":
-			name = "talk show"
-		}
 		id, ok := genreIDs[name]
 		if !ok {
 			name = strings.ToLower(metautil.TranslateGenreToPortugueseStrict(name))
@@ -399,7 +400,7 @@ func apiGenreName(name string) string {
 		return "Curta-Metragem"
 	case "ficção científica":
 		return "Ficção Científica"
-	case "filme de tv":
+	case "filme de tv", "cinema tv", "telefilme":
 		return "Filme de TV"
 	case "game show":
 		return "Game Show"
@@ -407,7 +408,7 @@ func apiGenreName(name string) string {
 		return "Programa de TV"
 	case "reality show":
 		return "Reality Show"
-	case "talk show":
+	case "talk show", "talk":
 		return "Talk Show"
 	case "esportes", "humor", "infantis", "seriados": //nolint:misspell // Portuguese names supported only by the browser form.
 		return ""

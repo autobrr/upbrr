@@ -112,10 +112,7 @@ func apiUploadFields(meta api.UploadSubject, payload uploadPayload) map[string][
 	for _, name := range []string{"name", "year", "description", "anonymous", "mediainfo"} {
 		fields[name] = []string{payload.fields[name]}
 	}
-	category, mediaType := categorySeries, "tv"
-	if categoryOf(meta) == "MOVIE" {
-		category, mediaType = categoryMovie, "movie"
-	}
+	category, mediaType := resolveAPICategory(meta)
 	fields["category_id"] = []string{category}
 	if imdbID := payload.fields["imdb_id"]; imdbID != "" {
 		fields["imdb_id"] = []string{imdbID}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -178,6 +179,12 @@ func WaivableRuleFailureFingerprint(tracker string, failures []api.RuleFailure) 
 	return fingerprint, nil
 }
 
+// ApplyValidationConfig projects secret-free configuration used by tracker rules.
+func ApplyValidationConfig(subject *api.TrackerValidationSubject, cfg config.TrackerConfig) {
+	subject.APIUpload = cfg.APIUpload
+	subject.HasAPIKey = strings.TrimSpace(cfg.APIKey) != ""
+}
+
 // EvaluatePreparationRules reevaluates the complete registered rule set for a
 // service-created preparation. Legacy direct callers retain their supplied
 // site policy; no subset of a reviewed warning set grants authorization.
@@ -187,7 +194,7 @@ func EvaluatePreparationRules(
 	subject api.TrackerValidationSubject,
 	fallback ValidationPolicyBinding,
 ) ([]api.RuleFailure, error) {
-	subject.APIUpload = input.TrackerConfig.APIUpload
+	ApplyValidationConfig(&subject, input.TrackerConfig)
 	if input.Projection != nil {
 		subject.FinalizedUploadName = input.Projection.UploadReleaseName
 	}

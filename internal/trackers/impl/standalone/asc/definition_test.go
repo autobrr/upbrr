@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -206,6 +207,29 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 		t.Fatalf("API dry run should offer a genre correction: %+v", blockedGenre.Questionnaire)
 	}
 	req.Meta.ProviderMetadata.TMDB.Genres = "Drama"
+	animeReq := req
+	animeReq.Meta.Anime = true
+	animeReq.Meta.Identity.IMDBID = 0
+	animeSubject := api.NewTrackerValidationSubject(animeReq.Meta, "ASC")
+	failures, err := trackers.EvaluatePreparationRules(t.Context(), animeReq, animeSubject, validationPolicy())
+	if err != nil || len(failures) != 1 || failures[0].Rule != "required_provider_id" {
+		t.Fatalf("API anime without a provider ID should fail pre-dupe validation: %+v, err=%v", failures, err)
+	}
+	registry := trackers.NewRegistry()
+	if err := registry.Register(New()); err != nil {
+		t.Fatal(err)
+	}
+	projection, _ := registry.ProjectRelease(t.Context(), animeReq, "", "", "")
+	if projection.DupeReady || !slices.ContainsFunc(projection.PolicyDecisions, func(decision api.TrackerPolicyDecision) bool {
+		return decision.Code == "required_provider_id" && decision.Blocking
+	}) {
+		t.Fatalf("pre-dupe projection should block anime without an API provider ID: %+v", projection.PolicyDecisions)
+	}
+	animeReq.TrackerConfig.APIKey = ""
+	failures, err = trackers.EvaluatePreparationRules(t.Context(), animeReq, animeSubject, validationPolicy())
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("browser anime should still allow a missing provider ID: %+v, err=%v", failures, err)
+	}
 	req.TrackerConfig.APIKey = ""
 	req.Assets = &trackers.DescriptionAssets{Screenshots: images[:1]}
 	blocked, err := prepareDryRun(t.Context(), req)
@@ -230,7 +254,7 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 
 	subject := api.NewTrackerValidationSubject(req.Meta, "ASC")
 	subject.Type, subject.Source = "ENCODE", "HDDVD"
-	failures, err := validationPolicy().Check(t.Context(), subject, api.NopLogger{})
+	failures, err = validationPolicy().Check(t.Context(), subject, api.NopLogger{})
 	if err != nil || len(failures) != 1 || failures[0].Rule != "required_quality" || failures[0].Disposition != api.RuleDispositionStrict {
 		t.Fatalf("unsupported encode pre-dupe result: %+v, err=%v", failures, err)
 	}
