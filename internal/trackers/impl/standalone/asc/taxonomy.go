@@ -409,8 +409,8 @@ func apiGenreName(name string) string {
 		return "Reality Show"
 	case "talk show":
 		return "Talk Show"
-	case "esportes", "humor", "infantis", "seriados":
-		return "" // These options have browser form IDs only.
+	case "esportes", "humor", "infantis", "seriados": //nolint:misspell // Portuguese names supported only by the browser form.
+		return ""
 	default:
 		return metautil.CapitalizeGenre(name)
 	}
