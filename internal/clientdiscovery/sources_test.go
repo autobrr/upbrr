@@ -60,32 +60,25 @@ func comparedEvidence() Evidence {
 	}
 }
 
-func TestResolveSourcesRequiresChoiceOnlyWhenSizesDisagree(t *testing.T) {
+func TestResolveSourcesKeepsValidatedCandidatesAndSizeDifferences(t *testing.T) {
 	t.Parallel()
-	_, _, err := ResolveSources(comparedEvidence(), api.ClientSearchPolicy{}, "Example.mkv")
-	var required *api.TorrentSourceSelectionRequiredError
-	if !errors.As(err, &required) || len(required.Sources.Groups) != 2 || required.Sources.Groups[0].Status != api.TorrentSourceSizeMatched ||
-		len(required.Sources.Groups[0].Torrents) != 2 {
-		t.Fatalf("disagreement = %+v, %v", required, err)
-	}
-	agreeing := comparedEvidence()
-	agreeing.TorrentSourceSizes = agreeing.TorrentSourceSizes[:2]
-	resolved, _, err := ResolveSources(agreeing, api.ClientSearchPolicy{}, "Example.mkv")
-	if err != nil || len(resolved.TorrentCandidates) != 2 {
-		t.Fatalf("agreeing torrents were restricted: %+v, %v", resolved.TorrentCandidates, err)
+	resolved, _, err := ResolveSources(comparedEvidence(), api.ClientSearchPolicy{})
+	if err != nil || resolved.InfoHash != siblingHash || len(resolved.TorrentCandidates) != 2 ||
+		len(resolved.TorrentSourceSizes) != 3 || resolved.TorrentSourceSizes[2].Status != api.TorrentSourceSizeMismatched {
+		t.Fatalf("automatic selection lost candidates or mismatch evidence: %+v err=%v", resolved, err)
 	}
 }
 
 func TestResolveSourcesUsesPinnedTorrentStrictly(t *testing.T) {
 	t.Parallel()
-	resolved, differing, err := ResolveSources(comparedEvidence(), api.ClientSearchPolicy{InfoHash: pinnedHash}, "Example.mkv")
+	resolved, differing, err := ResolveSources(comparedEvidence(), api.ClientSearchPolicy{InfoHash: pinnedHash})
 	if err != nil || differing != 1 || len(resolved.TorrentCandidates) != 1 || resolved.TorrentCandidates[0].Path != "pinned.torrent" ||
 		resolved.InfoHash != pinnedHash || resolved.TorrentPath != "" || resolved.TorrentDataVerified {
 		t.Fatalf("pinned resolution kept a sibling's exact torrent: %+v differing=%d err=%v", resolved, differing, err)
 	}
 	exact := comparedEvidence()
 	exact.InfoHash, exact.TorrentPath = pinnedHash, "pinned.torrent"
-	if resolved, _, err = ResolveSources(exact, api.ClientSearchPolicy{InfoHash: pinnedHash}, "Example.mkv"); err != nil ||
+	if resolved, _, err = ResolveSources(exact, api.ClientSearchPolicy{InfoHash: pinnedHash}); err != nil ||
 		resolved.TorrentPath != "pinned.torrent" || !resolved.TorrentDataVerified {
 		t.Fatalf("pinned exact torrent lost: %+v err=%v", resolved, err)
 	}
@@ -95,7 +88,7 @@ func TestResolveSourcesUsesPinnedTorrentStrictly(t *testing.T) {
 		InfoHash: pinnedHash,
 		Status:   api.TorrentSourceSizeUnavailable,
 	}}, withUnavailable.TorrentSourceSizes...)
-	resolved, _, err = ResolveSources(withUnavailable, api.ClientSearchPolicy{InfoHash: pinnedHash}, "Example.mkv")
+	resolved, _, err = ResolveSources(withUnavailable, api.ClientSearchPolicy{InfoHash: pinnedHash})
 	if err != nil || len(resolved.TorrentCandidates) != 1 || resolved.TorrentCandidates[0].Client != "one" {
 		t.Fatalf("unavailable default masked the valid copy: %+v, %v", resolved.TorrentCandidates, err)
 	}
@@ -139,7 +132,7 @@ func TestResolveSourcesUsesPinnedTorrentStrictly(t *testing.T) {
 			if test.edit != nil {
 				test.edit(&evidence)
 			}
-			_, _, err := ResolveSources(evidence, test.policy, "Example.mkv")
+			_, _, err := ResolveSources(evidence, test.policy)
 			var pinErr *api.ClientTorrentPinError
 			if !errors.As(err, &pinErr) || pinErr.Reason != test.reason {
 				t.Fatalf("pin error = %v, want reason %q", err, test.reason)

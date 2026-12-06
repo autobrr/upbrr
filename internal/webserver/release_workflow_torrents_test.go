@@ -109,18 +109,8 @@ func TestReleaseWorkflowResponsesHideClientSavePathsOutsideBrowseRoots(t *testin
 	}}
 	sources.SavePathAuthorities = make(map[string]api.WorkflowFingerprint)
 	for _, torrent := range torrents[:4] {
-		sources.SavePathAuthorities[api.TorrentSourceOptionValue(torrent.Client, torrent.InfoHash)] = torrentclient.SavePathAuthority(clients[torrent.Client], torrent.SavePath)
+		sources.SavePathAuthorities[api.ClientTorrentKey(torrent.Client, torrent.InfoHash)] = torrentclient.SavePathAuthority(clients[torrent.Client], torrent.SavePath)
 	}
-	choices := []api.RequiredActionOption{
-		{Value: "bbbb:Seedbox", Label: "Use " + hidden.Name + " on Seedbox at " + hidden.SavePath + " (bbbb)"},
-		{Value: "cccc:Mapped", Label: "Use Example.Alternate on Mapped at " + mapped.SavePath + " (cccc)"},
-		{Value: "dddd:Remote", Label: "Use " + windows.Name + " on Remote at " + windows.SavePath + " (dddd)"},
-	}
-	actions := []api.RequiredAction{{
-		Kind:           api.RequiredActionSelectTorrentSource,
-		TorrentSources: sources,
-		Options:        slices.Clone(choices),
-	}}
 	release := api.ReleaseSnapshot{
 		ID:               "release",
 		WorkflowID:       "workflow",
@@ -142,11 +132,9 @@ func TestReleaseWorkflowResponsesHideClientSavePathsOutsideBrowseRoots(t *testin
 	core := clientTorrentWorkflowCore{result: api.ReleaseWorkflowCurrent{
 		Release: &release,
 		Workflow: api.ReleaseWorkflow{
-			ID:              "workflow",
-			Revision:        1,
-			RequiredActions: actions,
+			ID:       "workflow",
+			Revision: 1,
 		},
-		Continuation: api.WorkflowContinuation{RequiredActions: actions},
 	}}
 	retained, err := json.Marshal(core.result)
 	if err != nil {
@@ -207,7 +195,6 @@ func TestReleaseWorkflowResponsesHideClientSavePathsOutsideBrowseRoots(t *testin
 			t.Errorf("response has canonical fingerprint = %t, want %t", gotCanonical, unrestricted)
 		}
 		wantTorrents := slices.Clone(torrents)
-		wantChoices := slices.Clone(choices)
 		if !unrestricted {
 			wantTorrents[0].SavePath = wantInside
 			for i := 1; i < len(wantTorrents); i++ {
@@ -216,26 +203,16 @@ func TestReleaseWorkflowResponsesHideClientSavePathsOutsideBrowseRoots(t *testin
 			wantTorrents[1].Name = "Example.Release from [REDACTED]"
 			wantTorrents[3].Name = wantTorrents[1].Name
 			wantTorrents[4].Name = wantTorrents[1].Name
-			wantChoices[0].Label = "Use Example.Release from [REDACTED] on Seedbox (bbbb)"
-			wantChoices[1].Label = "Use Example.Alternate on Mapped (cccc)"
-			wantChoices[2].Label = "Use Example.Release from [REDACTED] on Remote (dddd)"
 		}
-		actions := []api.RequiredAction{result.Workflow.RequiredActions[0], result.Continuation.RequiredActions[0]}
-		for _, comparison := range []*api.ClientTorrentSources{result.Release.Display.ClientTorrents, actions[0].TorrentSources, actions[1].TorrentSources} {
-			if len(comparison.SavePathAuthorities) != 0 {
-				t.Error("response included private save path authority")
-			}
-			if got := comparison.Groups[0].Torrents; !slices.Equal(got, wantTorrents) {
-				t.Errorf("torrent locations = %+v, want %+v", got, wantTorrents)
-			}
-			if comparison.Groups[1].Differences[0] != difference {
-				t.Error("comparison changed torrent-relative evidence")
-			}
+		comparison := result.Release.Display.ClientTorrents
+		if len(comparison.SavePathAuthorities) != 0 {
+			t.Error("response included private save path authority")
 		}
-		for _, action := range actions {
-			if !slices.Equal(action.Options, wantChoices) {
-				t.Errorf("source options = %+v, want %+v", action.Options, wantChoices)
-			}
+		if got := comparison.Groups[0].Torrents; !slices.Equal(got, wantTorrents) {
+			t.Errorf("torrent locations = %+v, want %+v", got, wantTorrents)
+		}
+		if comparison.Groups[1].Differences[0] != difference {
+			t.Error("comparison changed torrent-relative evidence")
 		}
 	}
 	const currentPath = "/api/app/GetReleaseWorkflow"

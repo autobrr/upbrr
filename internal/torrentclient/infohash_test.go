@@ -713,7 +713,7 @@ func TestSourceSizeDiscoveryRetainsRejectedCandidateAcrossClients(t *testing.T) 
 	// The exact hash still supplies the selected source when the comparison's
 	// broad listing fails. Other clients only contribute duplicate evidence.
 	unavailableListing.Store(true)
-	subject.InfoHash, subject.SourceClient = matchingHash, "matching"
+	subject.InfoHash = matchingHash
 	pinned, err := clients.SearchPathedTorrents(t.Context(), subject)
 	if err != nil || pinned.InfoHash != matchingHash || pinned.TorrentPath == "" || !pinned.SourceSizeSearchIncomplete {
 		t.Fatalf("exact hash was lost with the listing: hash=%s artifact=%t incomplete=%t err=%v",

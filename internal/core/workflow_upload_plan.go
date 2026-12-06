@@ -678,17 +678,10 @@ func (b workflowUploadPlanBuilder) prepareWorkflowTorrent(
 	}()
 
 	forcedRehash := input.TorrentOverrides.Rehash != nil && *input.TorrentOverrides.Rehash
-	if subject.ClientSearchPolicy.IgnoreSource {
-		if !forcedRehash && input.TorrentOverrides.NoHash != nil && *input.TorrentOverrides.NoHash {
-			return api.TorrentResult{}, errTorrentSourceRequiresHash
-		}
-		input.TorrentOverrides.Rehash = new(true)
-		forcedRehash = true
-	}
 	if sourceScan != nil {
-		// Use the same compared snapshots for reuse instead of admitting a
-		// second, uninspected set from the client after a clean comparison.
-		input.ClientTorrentCandidates = append(slices.Clone(input.ClientTorrentCandidates), sourceScan.TorrentCandidates...)
+		// Reuse the current validated snapshots, including their captured metainfo identities.
+		input.ClientTorrentPath = ""
+		input.ClientTorrentCandidates = sourceScan.TorrentCandidates
 	}
 	if b.clients != nil && !forcedRehash && input.ConfirmedClientTorrent == nil && sourceScan == nil {
 		probe := input

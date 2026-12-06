@@ -17,16 +17,13 @@ import (
 
 // errTorrentSourceChanged asks for a new preparation instead of deciding at upload.
 var errTorrentSourceChanged = errors.New("client torrents changed since preparation; prepare the input again")
-var errTorrentSourceRequiresHash = errors.New("creating a new torrent from the local files requires hashing")
 
-// verifyWorkflowTorrentSource re-checks preparation's client torrent decision
-// before the reuse probe can take an existing artifact. It never prompts: a
-// pinned torrent must still be present with the prepared metainfo, and without
-// a pin no client torrent may now disagree with the selected files' sizes.
+// verifyWorkflowTorrentSource refreshes size-validated reuse candidates.
+// An explicit pin must still supply its prepared metainfo.
 func (b workflowUploadPlanBuilder) verifyWorkflowTorrentSource(
 	ctx context.Context, subject api.UploadSubject, torrentSubject api.TorrentSubject,
 ) (*api.ClientTorrentCandidate, *clientdiscovery.Evidence, error) {
-	if b.clients == nil || !subject.ClientSearchPerformed || subject.ClientSearchPolicy.IgnoreSource ||
+	if b.clients == nil || !subject.ClientSearchPerformed ||
 		strings.EqualFold(filepath.Ext(torrentSubject.SourcePath), ".torrent") {
 		return nil, nil, nil
 	}
@@ -45,7 +42,7 @@ func (b workflowUploadPlanBuilder) verifyWorkflowTorrentSource(
 	if err != nil {
 		return nil, nil, fmt.Errorf("verify client torrent sizes: %w", err)
 	}
-	resolved, _, err := clientdiscovery.ResolveSources(found, policy, torrentSubject.SourcePath)
+	resolved, _, err := clientdiscovery.ResolveSources(found, policy)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", errTorrentSourceChanged, err)
 	}

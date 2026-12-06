@@ -280,7 +280,6 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		return feedback, false, fmt.Errorf("upbrr: release media blocked (interaction=%s): %s", s.intent.interaction, action.Prompt)
 	}
 	if s.intent.interaction == api.InteractionModeUnattended &&
-		action.Kind != api.RequiredActionSelectTorrentSource &&
 		action.Kind != api.RequiredActionAuthorizeRules && action.Kind != api.RequiredActionResolveTrackerPreparation &&
 		action.Kind != api.RequiredActionApproveTrackers {
 		if action.Kind == api.RequiredActionReviewComparisons {
@@ -290,20 +289,9 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		}
 		return feedback, false, fmt.Errorf("upbrr: strict unattended upload requires global action %s: %s", action.Kind, action.Prompt)
 	}
-	if action.Kind != api.RequiredActionSelectTorrentSource {
-		s.bindAction(ctx, action, action.Prompt)
-	}
+	s.bindAction(ctx, action, action.Prompt)
 
 	switch action.Kind {
-	case api.RequiredActionSelectTorrentSource:
-		selected, err := s.selectTorrentSource(ctx, reader, action)
-		if err != nil {
-			return feedback, false, err
-		}
-		feedback.Response = api.ReleaseWorkflowUploadFeedbackResponse{
-			Kind:                   api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection,
-			TorrentSourceSelection: &api.ReleaseWorkflowUploadTorrentSourceSelection{Selection: selected},
-		}
 	case api.RequiredActionConfirmCorrections:
 		return feedback, false, errors.New("upbrr: saved input corrections require --confirm-input or --reset-input before upload")
 	case legacyTrackerAuthActionKind, legacyTrackerTwoFactorActionKind:
@@ -502,8 +490,7 @@ func compositeCLIConfirmationFeedback(
 		feedback.Response.RescanConfirmation = confirmation
 	case api.ReleaseWorkflowUploadFeedbackReprepare:
 		feedback.Response.Reprepare = &api.ReleaseWorkflowUploadReprepare{Confirmed: true}
-	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection,
-		api.ReleaseWorkflowUploadFeedbackPlaylistSelection,
+	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection,
 		api.ReleaseWorkflowUploadFeedbackMetadataSelection,
 		legacyTrackerAuthFeedbackKind,
 		legacyTrackerTwoFactorFeedbackKind,
@@ -703,8 +690,7 @@ func selectCLIRequiredActionOption(reader *bufio.Reader, output io.Writer, actio
 			return option.Value, nil
 		}
 	}
-	// Keep accepting direct option values. Prefer an exact value when client
-	// names differ only in case, and reject ambiguous case-folded answers.
+	// A directly entered option value must match exactly or be unambiguous after folding case.
 	for _, option := range action.Options {
 		if answer == option.Value {
 			return option.Value, nil

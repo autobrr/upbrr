@@ -513,11 +513,7 @@ func newCLIWorkflowSession(
 	}); err != nil {
 		return nil, err
 	}
-	playlistInput, err := session.resolvePlaylistAction(ctx, input, session.intent.interaction, reader, cfg)
-	if err != nil {
-		return nil, err
-	}
-	if err := session.resolveTorrentSourceAction(ctx, playlistInput, reader); err != nil {
+	if err := session.resolvePlaylistAction(ctx, input, session.intent.interaction, reader, cfg); err != nil {
 		return nil, err
 	}
 	if session.current.Release == nil {
@@ -548,25 +544,25 @@ func (s *cliWorkflowSession) resolvePlaylistAction(
 	interaction api.InteractionMode,
 	reader *bufio.Reader,
 	cfg config.Config,
-) (api.PrepareInput, error) {
+) error {
 	action := pendingCLIWorkflowAction(s.current.Workflow.RequiredActions, api.RequiredActionSelectPlaylist)
 	if action == nil {
-		return input, nil
+		return nil
 	}
 	if interaction == api.InteractionModeUnattended && !cfg.Metadata.UseLargestPlaylist {
-		return input, errors.New("upbrr: unattended Blu-ray preparation requires playlist selection; use --unattended_confirm/--uac to allow the prompt")
+		return errors.New("upbrr: unattended Blu-ray preparation requires playlist selection; use --unattended_confirm/--uac to allow the prompt")
 	}
 	s.bindAction(ctx, *action, action.Prompt)
 	selected, err := selectCLIWorkflowPlaylists(reader, s.streams.out, *action, cfg.Metadata.UseLargestPlaylist)
 	if err != nil {
-		return input, err
+		return err
 	}
 	input.Instructions.Playlist = api.PlaylistInstruction{Set: true, Selected: selected}
 	// The selection is a user instruction accepted while preparing the current
 	// workflow. Retain that raw instruction for the following composite request;
 	// reconstructing it from provider-resolved facts could change other fields.
 	s.uploadRequest.PlaylistInstruction = cloneCLIPlaylistInstruction(input.Instructions.Playlist)
-	err = s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
+	return s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
 		IdempotencyKey: s.nextIdempotencyKey("prepare-playlist"),
 		Goal:           api.WorkflowGoalPrepared,
 		Intent: api.WorkflowIntent{
@@ -574,42 +570,6 @@ func (s *cliWorkflowSession) resolvePlaylistAction(
 			Preparation:      &input,
 		},
 	})
-	return input, err
-}
-
-// resolveTorrentSourceAction asks which client torrent preparation pins. The
-// choice resumes the same preparation; it does not alter the stored request.
-func (s *cliWorkflowSession) resolveTorrentSourceAction(ctx context.Context, input api.PrepareInput, reader *bufio.Reader) error {
-	var answered api.RequiredActionID
-	for {
-		action := pendingCLIWorkflowAction(s.current.Workflow.RequiredActions, api.RequiredActionSelectTorrentSource)
-		if action == nil {
-			return nil
-		}
-		if action.ID == answered {
-			return errors.New("upbrr: preparation did not accept the torrent source choice")
-		}
-		selected, err := s.selectTorrentSource(ctx, reader, *action)
-		if err != nil {
-			return err
-		}
-		answered = action.ID
-		if err := s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
-			IdempotencyKey: s.nextIdempotencyKey("prepare-torrent-source"),
-			Goal:           api.WorkflowGoalPrepared,
-			Intent:         api.WorkflowIntent{Preparation: &input},
-			Answers: []api.RequiredActionAnswer{{
-				ActionID:         action.ID,
-				WorkflowRevision: action.WorkflowRevision,
-				SelectedValues:   []string{selected},
-			}},
-		}); err != nil {
-			return err
-		}
-		if selected == api.TorrentSourceConflictCancel {
-			return errors.New("upbrr: canceled at torrent source selection")
-		}
-	}
 }
 
 func pendingCLIWorkflowAction(actions []api.RequiredAction, kind api.RequiredActionKind) *api.RequiredAction {
@@ -1755,8 +1715,7 @@ func (s *cliWorkflowSession) collectContinuationActionAnswers(
 			// Desired intent or exact upload approval resolves these actions.
 		case api.RequiredActionApproveTrackers:
 			return nil, false, errors.New("upbrr: post-dupe tracker approval requires the composite upload flow")
-		case api.RequiredActionSelectTorrentSource,
-			api.RequiredActionSelectPlaylist,
+		case api.RequiredActionSelectPlaylist,
 			api.RequiredActionSelectMetadata,
 			api.RequiredActionConfirmRescan,
 			api.RequiredActionReprepare,

@@ -169,11 +169,8 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 	}
 	clients, usedFallback := resolveSearchClients(s.cfg, meta.ClientOverrides)
 	infoHashRetry := meta.InfoHash != "" && meta.FindAllCandidates
-	if infoHashRetry && meta.SourceClient == "" {
+	if infoHashRetry {
 		clients = resolveInfoHashSearchClients(s.cfg, meta.ClientOverrides)
-	}
-	if infoHashRetry && meta.SourceClient != "" && !slices.Contains(clients, meta.SourceClient) {
-		clients = append(clients, meta.SourceClient)
 	}
 	// A size comparison searches the pinned hash exactly and its name-matched
 	// siblings. Policy-driven retries keep the lookup's client scope but remove
@@ -247,7 +244,7 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 		var pinnedResult api.ClientSearchResult
 		var pinnedMatches []api.TorrentMatch
 		exactLookedUp := false
-		if pinned != "" && (meta.SourceClient == "" || strings.EqualFold(meta.SourceClient, name)) {
+		if pinned != "" {
 			pinnedMeta := meta
 			pinnedMeta.InfoHash = pinned
 			if !pinFound {

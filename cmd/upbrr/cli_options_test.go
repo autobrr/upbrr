@@ -1429,7 +1429,7 @@ func TestPrintMetadataPreviewListsClientTorrentsForSizeIssues(t *testing.T) {
 			sources := api.GroupClientTorrents([]api.TorrentSourceSizeEvidence{{
 				Client:   "example-client",
 				Name:     torrentName,
-				InfoHash: cliTorrentMatchingHash,
+				InfoHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 				Status:   tc.status,
 			}}, nil, "", "", tc.incomplete)
 			var output strings.Builder

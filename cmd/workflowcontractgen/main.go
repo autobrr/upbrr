@@ -1275,7 +1275,6 @@ func newSchemaBuilder() *schemaBuilder {
 			reflect.TypeFor[api.ReleaseWorkflowPreparedReleaseMode]():  stringValues("allow", "require"),
 			reflect.TypeFor[api.ReleaseWorkflowDuplicateDisposition](): stringValues("ask", "block", "upload"),
 			reflect.TypeFor[api.ReleaseWorkflowUploadFeedbackKind](): stringValues(
-				"torrentSourceSelection",
 				"playlistSelection",
 				"metadataSelection",
 				"rescanConfirmation",

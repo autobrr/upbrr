@@ -683,8 +683,6 @@ type modifiedReleaseDecision struct {
 }
 
 type State struct {
-	// TorrentSourceSelection pins a client torrent chosen during preparation.
-	TorrentSourceSelection *torrentSourceSelection `json:",omitempty"`
 	// ModifiedReleaseDecision is invalid outside its exact prepared generation.
 	ModifiedReleaseDecision *modifiedReleaseDecision `json:",omitempty"`
 	OwnerID                 string

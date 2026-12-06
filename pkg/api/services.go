@@ -2125,7 +2125,6 @@ type TorrentSubject struct {
 type ClientSubject struct {
 	// InfoHash optionally selects one client torrent; exports still require source validation.
 	InfoHash        string
-	SourceClient    string
 	SourcePath      string
 	FileList        []string
 	DiscType        string

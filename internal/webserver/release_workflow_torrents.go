@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/torrentclient"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -26,9 +25,7 @@ func (s *Server) writeReleaseWorkflowResult(w http.ResponseWriter, status int, c
 }
 
 func (s *Server) projectReleaseWorkflow(current session, result api.ReleaseWorkflowCurrent) (api.ReleaseWorkflowCurrent, error) {
-	hasComparison := result.Release != nil && result.Release.Display.ClientTorrents != nil
-	if !hasComparison && !slices.ContainsFunc(result.Workflow.RequiredActions, isTorrentSourceAction) &&
-		!slices.ContainsFunc(result.Continuation.RequiredActions, isTorrentSourceAction) {
+	if result.Release == nil || result.Release.Display.ClientTorrents == nil {
 		return result, nil
 	}
 	// An unreadable browse policy grants no access to save paths.
@@ -52,25 +49,17 @@ func (s *Server) projectReleaseWorkflow(current session, result api.ReleaseWorkf
 			return ok && browseAllowsClientSavePath(roots, host)
 		}
 	}
-	if hasComparison {
-		release := *result.Release
-		release.Display.ClientTorrents = browseClientTorrentSources(release.Display.ClientTorrents, allowsSavePath)
-		if allowsSavePath != nil {
-			fingerprint, err := release.ComputeFingerprint()
-			if err != nil {
-				return api.ReleaseWorkflowCurrent{}, fmt.Errorf("fingerprint projected release snapshot: %w", err)
-			}
-			release.Fingerprint = fingerprint
+	release := *result.Release
+	release.Display.ClientTorrents = browseClientTorrentSources(release.Display.ClientTorrents, allowsSavePath)
+	if allowsSavePath != nil {
+		fingerprint, err := release.ComputeFingerprint()
+		if err != nil {
+			return api.ReleaseWorkflowCurrent{}, fmt.Errorf("fingerprint projected release snapshot: %w", err)
 		}
-		result.Release = &release
+		release.Fingerprint = fingerprint
 	}
-	result.Workflow.RequiredActions = browseTorrentSourceActions(result.Workflow.RequiredActions, allowsSavePath)
-	result.Continuation.RequiredActions = browseTorrentSourceActions(result.Continuation.RequiredActions, allowsSavePath)
+	result.Release = &release
 	return result, nil
-}
-
-func isTorrentSourceAction(action api.RequiredAction) bool {
-	return action.Kind == api.RequiredActionSelectTorrentSource
 }
 
 func browseClientTorrentSources(
@@ -88,7 +77,7 @@ func browseClientTorrentSources(
 		group.Torrents = slices.Clone(group.Torrents)
 		for j := range group.Torrents {
 			torrent := &group.Torrents[j]
-			authority := sources.SavePathAuthorities[api.TorrentSourceOptionValue(torrent.Client, torrent.InfoHash)]
+			authority := sources.SavePathAuthorities[api.ClientTorrentKey(torrent.Client, torrent.InfoHash)]
 			if torrent.SavePath != "" && !allowsSavePath(*torrent, authority) {
 				// A client can set its display name independently of the metainfo name.
 				torrent.Name = redactClientSavePath(torrent.Name, torrent.SavePath)
@@ -125,49 +114,4 @@ func browseAllowsClientSavePath(roots []string, value string) bool {
 	return filepath.IsAbs(value) && !slices.ContainsFunc(strings.Split(filepath.ToSlash(value), "/"), func(part string) bool {
 		return strings.TrimRight(part, " ") == ".."
 	}) && containingRoot(roots, value) != ""
-}
-
-func browseTorrentSourceActions(
-	actions []api.RequiredAction,
-	allowsSavePath func(api.ClientTorrentLocation, api.WorkflowFingerprint) bool,
-) []api.RequiredAction {
-	visible := slices.Clone(actions)
-	for i := range visible {
-		if isTorrentSourceAction(visible[i]) {
-			projectTorrentSourceAction(&visible[i], allowsSavePath)
-		}
-	}
-	return visible
-}
-
-func projectTorrentSourceAction(action *api.RequiredAction, allowsSavePath func(api.ClientTorrentLocation, api.WorkflowFingerprint) bool) {
-	if action.TorrentSources != nil {
-		action.TorrentSources = browseClientTorrentSources(action.TorrentSources, allowsSavePath)
-	}
-	if allowsSavePath == nil {
-		return
-	}
-	labels := make(map[string]string)
-	if action.TorrentSources != nil {
-		for _, group := range action.TorrentSources.Groups {
-			for _, torrent := range group.Torrents {
-				labels[api.TorrentSourceOptionValue(torrent.Client, torrent.InfoHash)] = releaseworkflow.TorrentSourceOptionLabel(torrent)
-			}
-		}
-	}
-	action.Options = slices.Clone(action.Options)
-	for i := range action.Options {
-		option := &action.Options[i]
-		if client, hash, ok := api.ParseTorrentSourceOptionValue(option.Value); ok {
-			label, found := labels[option.Value]
-			if !found {
-				label = releaseworkflow.TorrentSourceOptionLabel(api.ClientTorrentLocation{
-					Client:   client,
-					Name:     "client torrent",
-					InfoHash: hash,
-				})
-			}
-			option.Label = label
-		}
-	}
 }

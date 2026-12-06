@@ -107,8 +107,4 @@ func TestGroupClientTorrentsBySizeAgreement(t *testing.T) {
 		sibling.ReuseIssue != "its file layout differs from the selected source" {
 		t.Fatalf("matched torrents = %+v %+v", sources.Groups[0].Torrents, sources.Groups[1].Torrents)
 	}
-	client, hash, ok := ParseTorrentSourceOptionValue(TorrentSourceOptionValue("client:with:colons", "ABC"))
-	if !ok || client != "client:with:colons" || hash != "abc" {
-		t.Fatalf("option value round trip = %q %q %t", client, hash, ok)
-	}
 }

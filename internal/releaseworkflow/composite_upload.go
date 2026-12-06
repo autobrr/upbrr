@@ -1378,7 +1378,6 @@ func (m *Module) hydrateCompositePreparedRelease(
 		return fmt.Errorf("%w: composite preparation intent is unavailable", ErrInvalidTransition)
 	}
 	input := *state.Composite.Intent.Preparation
-	applyTorrentSourceSelection(state, &input)
 	input.SourcePath = current.Release.Release.Source.SourcePath
 	input.MetadataRequirements = state.PreparationDemand
 	input.Force = false
@@ -2111,8 +2110,6 @@ func compositeUploadResult(result CommandResult) *api.WorkflowOperationResult {
 
 func compositeUploadFeedbackActionKind(kind api.ReleaseWorkflowUploadFeedbackKind) api.RequiredActionKind {
 	switch kind {
-	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection:
-		return api.RequiredActionSelectTorrentSource
 	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection:
 		return api.RequiredActionSelectPlaylist
 	case api.ReleaseWorkflowUploadFeedbackMetadataSelection:
@@ -2150,8 +2147,6 @@ func compositeUploadFeedbackActionKind(kind api.ReleaseWorkflowUploadFeedbackKin
 func normalizedCompositeFeedback(feedback api.ReleaseWorkflowUploadFeedback) compositeUploadFeedbackResponse {
 	response := compositeUploadFeedbackResponse{Kind: feedback.Response.Kind}
 	switch feedback.Response.Kind {
-	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection:
-		response.SelectedValues = []string{feedback.Response.TorrentSourceSelection.Selection}
 	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection:
 		response.SelectedValues = cloneTrimmedStrings(feedback.Response.PlaylistSelection.Selected)
 		response.UseAll = feedback.Response.PlaylistSelection.UseAll
@@ -2440,25 +2435,6 @@ func (m *Module) applyCompositeUploadFeedback(
 		resolvedByCommand = true
 	}
 	switch command.Response.Kind {
-	case api.ReleaseWorkflowUploadFeedbackTorrentSourceSelection:
-		if action.Kind != api.RequiredActionSelectTorrentSource {
-			return CommandResult{}, fmt.Errorf("%w: torrent source feedback does not match action", ErrInvalidTransition)
-		}
-		resolved, err := m.resolveAction(ctx, ownerID, state, nextRevision, now, ResolveActionCommand{
-			WorkflowID:       command.WorkflowID,
-			ExpectedRevision: command.ExpectedRevision,
-			Answer: api.RequiredActionAnswer{
-				ActionID:         action.ID,
-				WorkflowRevision: command.ExpectedRevision,
-				SelectedValues:   command.Response.SelectedValues,
-			},
-			IdempotencyKey: command.IdempotencyKey,
-		})
-		if err != nil {
-			return CommandResult{}, err
-		}
-		result = resolved
-		resolvedByCommand = true
 	case api.ReleaseWorkflowUploadFeedbackComparisonApproval:
 		if !command.Response.Confirmed || state.Workflow.Media == nil {
 			return CommandResult{}, fmt.Errorf("%w: comparison approval requires retained media and explicit confirmation", ErrInvalidTransition)

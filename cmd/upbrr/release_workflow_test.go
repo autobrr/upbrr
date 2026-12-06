@@ -1279,53 +1279,6 @@ func TestCLIWorkflowBestPlaylistUsesTypedFactReplacement(t *testing.T) {
 	}
 }
 
-func TestCLIWorkflowTorrentSourceChoiceKeepsSelectedPlaylist(t *testing.T) {
-	t.Parallel()
-
-	const selectedPlaylist = "disc-one:00002.mpls"
-	playlist := api.RequiredAction{
-		ID:               "choose-playlist",
-		Kind:             api.RequiredActionSelectPlaylist,
-		Status:           api.RequiredActionStatusPending,
-		WorkflowRevision: 1,
-		Options: []api.RequiredActionOption{
-			{Value: "disc-one:00001.mpls", Label: "00001.mpls"},
-			{Value: selectedPlaylist, Label: "00002.mpls"},
-		},
-	}
-	torrent := cliTorrentChoiceTestAction()
-	current := releaseworkflow.CommandResult{Workflow: api.ReleaseWorkflow{ID: "workflow_cli"}}
-	coreSvc := &cliWorkflowCoreFake{
-		continueFn: func(request api.ContinueReleaseWorkflowRequest) (releaseworkflow.CommandResult, error) {
-			switch {
-			case request.Authority == nil:
-				current.Workflow.Revision = playlist.WorkflowRevision
-				current.Workflow.RequiredActions = []api.RequiredAction{playlist}
-			case len(request.Answers) == 0:
-				current.Workflow.Revision = torrent.WorkflowRevision
-				current.Workflow.RequiredActions = []api.RequiredAction{torrent}
-			default:
-				answer := request.Answers[0]
-				if answer.ActionID != torrent.ID || !slices.Equal(answer.SelectedValues, []string{api.TorrentSourceOptionValue("local", cliTorrentMatchingHash)}) {
-					t.Fatalf("torrent source answer = %#v", answer)
-				}
-				if input := request.Intent.Preparation; input == nil || !input.Instructions.Playlist.Set ||
-					!slices.Equal(input.Instructions.Playlist.Selected, []string{selectedPlaylist}) {
-					t.Fatalf("torrent source continuation lost selected playlist %q", selectedPlaylist)
-				}
-				current.Workflow.RequiredActions = nil
-				current.Release = &api.ReleaseSnapshot{}
-			}
-			return current, nil
-		},
-	}
-	_, err := newCLIWorkflowSession(t.Context(), coreSvc, api.Request{SourcePath: "Example.Release.2026.BluRay-GRP"},
-		api.PreparationIntentUpload, bufio.NewReader(strings.NewReader("2\n2\n")), config.Config{}, cliIO{}, api.NopLogger{})
-	if err != nil {
-		t.Fatalf("new workflow session: %v", err)
-	}
-}
-
 func TestSelectCLIWorkflowPlaylistsRequiresEveryDisc(t *testing.T) {
 	t.Parallel()
 

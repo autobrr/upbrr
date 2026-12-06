@@ -5,7 +5,6 @@ package metadata
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -27,9 +26,7 @@ func (s *Service) collectClientEvidence(
 	evidence, err := s.discoverClientEvidence(ctx, input, state.SourcePath, state.FileList, state.DiscType)
 	unavailable := err != nil || evidence.Disposition == clientdiscovery.DispositionUnavailable
 	message := "Client discovery complete."
-	if _, choose := errors.AsType[*api.TorrentSourceSelectionRequiredError](err); choose {
-		message = "Client torrents disagree on file sizes; choose the torrent to use."
-	} else if err != nil {
+	if err != nil {
 		message = "Client discovery failed."
 	} else if unavailable {
 		message = "Client evidence unavailable."
@@ -53,28 +50,21 @@ func (s *Service) discoverClientEvidence(
 	if discovery == nil {
 		discovery = clientdiscovery.New(nil, s.logger)
 	}
-	forceRecheck := input.Controls.ForceRecheck
-	if input.Search.IgnoreSource {
-		forceRecheck = nil
-	}
 	evidence, err := discovery.Discover(ctx, clientdiscovery.SearchInput{
 		SourcePath:         sourcePath,
 		FileList:           fileList,
 		DiscType:           discType,
 		KeepFolder:         input.Policy.KeepFolder,
 		Policy:             input.Search,
-		ForceRecheck:       forceRecheck,
+		ForceRecheck:       input.Controls.ForceRecheck,
 		CompareSourceSizes: true,
 	})
 	if err != nil {
 		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: discover client evidence: %w", err)
 	}
-	evidence, differing, err := clientdiscovery.ResolveSources(evidence, input.Search, sourcePath)
+	evidence, differing, err := clientdiscovery.ResolveSources(evidence, input.Search)
 	if err != nil {
 		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: resolve client torrent source: %w", err)
-	}
-	if input.Controls.RequireTorrentSourceChoice {
-		return clientdiscovery.Evidence{}, clientdiscovery.SourceSelectionRequired(evidence, sourcePath)
 	}
 	if differing > 0 {
 		s.logger.Warnf("client discovery: decision=keep source=pinned excluded=%d reason=size_mismatch", differing)
@@ -146,7 +136,7 @@ func clientEvidenceSnapshot(input api.PrepareInput, evidence clientdiscovery.Evi
 	case clientdiscovery.DispositionUnavailable:
 		disposition = preparationstate.ClientEvidenceDispositionUnavailable
 	}
-	forced := !input.Search.IgnoreSource && input.Controls.ForceRecheck != nil &&
+	forced := input.Controls.ForceRecheck != nil &&
 		*input.Controls.ForceRecheck && disposition == preparationstate.ClientEvidenceDispositionSearched
 	return preparationstate.CloneClientEvidenceSnapshot(preparationstate.ClientEvidenceSnapshot{
 		Disposition:   disposition,

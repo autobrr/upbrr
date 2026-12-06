@@ -2161,12 +2161,7 @@ export function ReleaseSessionProvider({
         publishWorkflowCurrent(current, "ready");
         return Boolean(controls.acceptPendingInput && !controller.signal.aborted);
       }
-      if (
-        pendingCorrectionReview(current) ||
-        current.workflow.requiredActions?.some(
-          (action) => action.kind === "select_torrent_source" && action.status === "pending",
-        )
-      ) {
+      if (pendingCorrectionReview(current)) {
         const accepted = applyActiveInputSnapshot(
           activeSnapshotWithCurrent(current),
           "ready",
@@ -3839,77 +3834,6 @@ export function ReleaseSessionProvider({
               ],
             },
           ),
-        );
-      },
-      selectTorrentSource: (action, selection) => {
-        if (!runtimeInfoReady || action.kind !== "select_torrent_source") {
-          return Promise.resolve(false);
-        }
-        return runBackendWorkflow(
-          async (current, commandID, signal, updateAuthority) => {
-            const retained = current.workflow.requiredActions?.find(
-              (candidate) =>
-                candidate.id === action.id &&
-                candidate.kind === action.kind &&
-                candidate.status === "pending" &&
-                candidate.workflowRevision === action.workflowRevision &&
-                candidate.options?.some((option) => option.value === selection),
-            );
-            if (!retained || current.workflow.revision !== retained.workflowRevision) {
-              return current;
-            }
-            const draft = stateRef.current;
-            const prepared = await continueBackendGoal(
-              current,
-              "input_ready",
-              {},
-              commandID,
-              signal,
-              {
-                answers: [
-                  {
-                    actionId: retained.id,
-                    workflowRevision: retained.workflowRevision,
-                    selectedValues: [selection],
-                  },
-                ],
-              },
-            );
-            if (
-              selection === "cancel" ||
-              !prepared.inputReadiness ||
-              !prepared.release ||
-              pendingCorrectionReview(prepared) ||
-              prepared.workflow.requiredActions?.some(
-                (candidate) => candidate.kind === action.kind && candidate.status === "pending",
-              )
-            ) {
-              return prepared;
-            }
-            const trackerInputAnswers = selectedTrackerInputAnswers(
-              draft.trackerInputAnswers,
-              prepared.inputReadiness.selectedTrackerIds ?? draft.selectedTrackers,
-            );
-            if (Object.keys(trackerInputAnswers).length === 0) return prepared;
-            updateAuthority(prepared);
-            return continueBackendGoal(
-              prepared,
-              "input_ready",
-              { trackerInputAnswers },
-              `${commandID}-tracker-input`,
-              signal,
-            );
-          },
-          {
-            onSuccess: (current) => {
-              applyActiveInputSnapshot(
-                activeSnapshotWithCurrent(current),
-                "ready",
-                stateRef.current.inputEditRevision,
-                true,
-              );
-            },
-          },
         );
       },
       retryFailedUploads: () => {

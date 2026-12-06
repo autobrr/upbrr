@@ -311,10 +311,8 @@ export type ClientOverrides = Readonly<{
 
 export type ClientSearchPolicy = Readonly<{
   Client?: string | null;
-  IgnoreSource?: boolean;
   InfoHash?: string;
   Skip: boolean;
-  SourceClient?: string;
 }>;
 
 export type ClientTorrentGroup = Readonly<{
@@ -2361,7 +2359,7 @@ export type ReleaseWorkflowUploadFeedback = Readonly<{
   response: ReleaseWorkflowUploadFeedbackResponse;
 }>;
 
-export type ReleaseWorkflowUploadFeedbackKind = "torrentSourceSelection" | "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "comparisonApproval" | "uploadApproval" | "reprepare" | "reconciliation";
+export type ReleaseWorkflowUploadFeedbackKind = "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "comparisonApproval" | "uploadApproval" | "reprepare" | "reconciliation";
 
 export type ReleaseWorkflowUploadFeedbackResponse = Readonly<{
   comparisonApproval?: ReleaseWorkflowUploadComparisonApproval | null;
@@ -2374,7 +2372,6 @@ export type ReleaseWorkflowUploadFeedbackResponse = Readonly<{
   reprepare?: ReleaseWorkflowUploadReprepare | null;
   rescanConfirmation?: ReleaseWorkflowUploadConfirmation | null;
   ruleAuthorization?: ReleaseWorkflowUploadConfirmation | null;
-  torrentSourceSelection?: ReleaseWorkflowUploadTorrentSourceSelection | null;
   trackerApproval?: ReleaseWorkflowUploadTrackerApproval | null;
   trackerAuthentication?: ReleaseWorkflowUploadTrackerAuthentication | null;
   trackerInput?: ReleaseWorkflowUploadTrackerInput | null;
@@ -2514,10 +2511,6 @@ export type ReleaseWorkflowUploadTorrent = Readonly<{
   rehash?: boolean | null;
 }>;
 
-export type ReleaseWorkflowUploadTorrentSourceSelection = Readonly<{
-  selection: string;
-}>;
-
 export type ReleaseWorkflowUploadTrackerApproval = Readonly<{
   confirmed: boolean;
   trackerIds: readonly TrackerID[];
@@ -2609,7 +2602,6 @@ export type RequiredAction = Readonly<{
   prompt: string;
   releaseRule?: string;
   status: RequiredActionStatus;
-  torrentSources?: ClientTorrentSources | null;
   trackerId?: TrackerID;
   workflowRevision: WorkflowRevision;
 }>;

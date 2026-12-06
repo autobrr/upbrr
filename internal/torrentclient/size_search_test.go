@@ -130,11 +130,11 @@ func TestSizeSearchFindsRenamedHardlinkedTorrents(t *testing.T) {
 		t.Fatalf("same-named torrent evidence = %+v", byHash[namedHash])
 	}
 	comparison := api.GroupClientTorrents(result.TorrentSourceSizes, result.TorrentCandidates, "", "", false)
-	namedAuthority := comparison.SavePathAuthorities[api.TorrentSourceOptionValue("qui", namedHash)]
+	namedAuthority := comparison.SavePathAuthorities[api.ClientTorrentKey("qui", namedHash)]
 	if namedAuthority == "" || namedAuthority != SavePathAuthority(cfg.TorrentClients["qui"], dir) {
 		t.Error("the unchanged save location lost its discovery authority")
 	}
-	if authority := comparison.SavePathAuthorities[api.TorrentSourceOptionValue("qui", renamedHash)]; authority != "" ||
+	if authority := comparison.SavePathAuthorities[api.ClientTorrentKey("qui", renamedHash)]; authority != "" ||
 		!strings.Contains(sameSize.SavePath, "[REDACTED]") {
 		t.Error("the redacted save location established discovery authority")
 	}

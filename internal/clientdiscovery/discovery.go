@@ -129,7 +129,6 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 	logger.Debugf("client discovery: decision=start files=%d disc=%t", len(input.FileList), strings.TrimSpace(input.DiscType) != "")
 	result, err := m.clients.SearchPathedTorrents(ctx, api.ClientSubject{
 		InfoHash:           input.Policy.InfoHash,
-		SourceClient:       strings.TrimSpace(input.Policy.SourceClient),
 		SourcePath:         strings.TrimSpace(input.SourcePath),
 		FileList:           append([]string(nil), input.FileList...),
 		DiscType:           strings.TrimSpace(input.DiscType),

@@ -104,10 +104,6 @@ func classifyOperationError(operation api.OperationKind, err error) error {
 		failure.Code = api.OperationFailureInvalidInput
 		failure.Message = "The requested client torrent cannot be used: " + pin.Reason + "."
 		failure.Recovery = api.OperationRecoveryEditInput
-	case errors.Is(err, errTorrentSourceRequiresHash):
-		failure.Code = api.OperationFailureInvalidInput
-		failure.Message = "Creating a new torrent from the local files requires hashing. Change the torrent choice or remove the no-hash option."
-		failure.Recovery = api.OperationRecoveryEditInput
 	case errors.Is(err, api.ErrPreparationSourceRequired):
 		failure.Code = api.OperationFailureInvalidSource
 		failure.Message = "A source path is required."

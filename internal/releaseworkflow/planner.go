@@ -254,9 +254,7 @@ func (m *Module) Continue(
 				input = state.PreparationInput
 			}
 			if input != nil {
-				effective := *input
-				applyTorrentSourceSelection(&state, &effective)
-				if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, effective, state.PreparationDemand); err != nil {
+				if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, *input, state.PreparationDemand); err != nil {
 					return CommandResult{}, err
 				}
 			}
@@ -311,9 +309,7 @@ func (m *Module) Continue(
 	}
 	if current.Release != nil && request.Intent.Preparation != nil &&
 		continuationPreparationSatisfied(current.Release, request.Intent.Preparation) {
-		effective := *request.Intent.Preparation
-		applyTorrentSourceSelection(&state, &effective)
-		if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, effective, state.PreparationDemand); err != nil {
+		if err := m.hydrateContinuationPreparedRelease(ctx, ownerID, current, *request.Intent.Preparation, state.PreparationDemand); err != nil {
 			return CommandResult{}, err
 		}
 	}
@@ -672,51 +668,10 @@ func (m *Module) resolveContinuationAnswer(
 		if err != nil {
 			return CommandResult{}, true, err
 		}
-		if action.Kind == api.RequiredActionSelectTorrentSource {
-			return m.resumeTorrentSourcePreparation(ctx, ownerID, request, result.Workflow.ID)
-		}
 		updated, err := m.Current(ctx, ownerID, result.Workflow.ID)
 		return updated, true, err
 	}
 	return CommandResult{}, false, nil
-}
-
-// resumeTorrentSourcePreparation restarts the blocked preparation with the
-// recorded torrent choice, so every entrypoint continues the same way.
-func (m *Module) resumeTorrentSourcePreparation(
-	ctx context.Context,
-	ownerID string,
-	request api.ContinueReleaseWorkflowRequest,
-	workflowID api.WorkflowID,
-) (CommandResult, bool, error) {
-	current, err := m.Current(ctx, ownerID, workflowID)
-	if err != nil || current.Workflow.Status == api.WorkflowStatusCanceled || hasPendingRequiredAction(current.Workflow.RequiredActions) {
-		return current, true, err
-	}
-	state, err := m.repository.Load(ctx, ownerID, workflowID)
-	if err != nil {
-		return CommandResult{}, true, fmt.Errorf("release workflow load torrent source preparation: %w", err)
-	}
-	input := request.Intent.Preparation
-	if input == nil {
-		input = state.PreparationInput
-	}
-	if input == nil {
-		return current, true, nil
-	}
-	operation, err := m.Start(ctx, ownerID, PrepareReleaseCommand{
-		WorkflowID:       current.Workflow.ID,
-		ExpectedRevision: current.Workflow.Revision,
-		Input:            *input,
-		TrackerIDs:       request.Intent.TrackerIDs,
-		IdempotencyKey:   continuationIdempotencyKey(request.IdempotencyKey, "prepare-torrent-source", current.Workflow.Revision),
-	})
-	if err != nil {
-		return CommandResult{}, true, fmt.Errorf("release workflow resume torrent source preparation: %w", err)
-	}
-	accepted, err := m.Current(ctx, ownerID, operation.WorkflowID)
-	accepted.PreparationOperationID = operation.ID
-	return accepted, true, err
 }
 
 func trackerDupeReady(projections *api.TrackerReleaseProjectionSet, trackerID api.TrackerID) bool {
@@ -755,8 +710,7 @@ func continuationIntentResolvesAction(intent api.WorkflowIntent, current Command
 	case api.RequiredActionAnswerQuestionnaire:
 		instruction, ok := intent.ProjectionInstructions[action.TrackerID]
 		return ok && len(instruction.Questionnaire) > 0
-	case api.RequiredActionSelectTorrentSource,
-		api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan,
+	case api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan,
 		api.RequiredActionConfirmCorrections,
 		legacyTrackerAuthActionKind, legacyTrackerTwoFactorActionKind, api.RequiredActionAuthorizeRules,
 		api.RequiredActionResolveTrackerPreparation,
@@ -1488,8 +1442,7 @@ func continuationUnattendedSkipsTrackerAction(intent api.WorkflowIntent, action 
 		api.RequiredActionAuthorizeRules,
 		api.RequiredActionResolveTrackerPreparation:
 		return true
-	case api.RequiredActionSelectTorrentSource,
-		api.RequiredActionSelectPlaylist,
+	case api.RequiredActionSelectPlaylist,
 		api.RequiredActionSelectMetadata,
 		api.RequiredActionConfirmRescan,
 		api.RequiredActionConfirmCorrections,

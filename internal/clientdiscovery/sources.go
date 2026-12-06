@@ -12,12 +12,18 @@ import (
 
 // ResolveSources applies the source-of-truth contract to compared evidence.
 //
-// Without a pinned infohash, any torrent declaring other sizes than the selected
-// files requires an explicit choice. A pinned torrent is used strictly: it must
-// be found, declare the selected files' sizes and supply a reusable export. Only
-// that export remains a reuse candidate; it is never replaced by a sibling.
+// A pinned torrent must be found, declare the selected files' sizes and
+// supply a reusable export. Only that export remains a reuse candidate.
 // The returned count identifies differing torrents excluded by the pin.
-func ResolveSources(evidence Evidence, policy api.ClientSearchPolicy, sourcePath string) (Evidence, int, error) {
+func ResolveSources(evidence Evidence, policy api.ClientSearchPolicy) (Evidence, int, error) {
+	pinned := strings.ToLower(strings.TrimSpace(policy.InfoHash))
+	if pinned == "" {
+		return evidence, 0, nil
+	}
+	if evidence.Disposition != DispositionSearched {
+		return evidence, 0, &api.ClientTorrentPinError{InfoHash: pinned, Reason: "no torrent client could be searched"}
+	}
+	// Preserve sibling reusability in the comparison after narrowing the candidates.
 	evidence.TorrentSourceSizes = slices.Clone(evidence.TorrentSourceSizes)
 	for i, item := range evidence.TorrentSourceSizes {
 		reusable := slices.ContainsFunc(evidence.TorrentCandidates, func(candidate api.ClientTorrentCandidate) bool {
@@ -26,25 +32,8 @@ func ResolveSources(evidence Evidence, policy api.ClientSearchPolicy, sourcePath
 		})
 		evidence.TorrentSourceSizes[i].Reusable = item.Reusable || reusable
 	}
-	pinned := strings.ToLower(strings.TrimSpace(policy.InfoHash))
-	if pinned == "" {
-		if policy.IgnoreSource {
-			evidence.InfoHash, evidence.TorrentPath, evidence.TorrentDataVerified = "", "", false
-			evidence.TorrentCandidates = nil
-			return evidence, 0, nil
-		}
-		if slices.ContainsFunc(evidence.TorrentSourceSizes, func(item api.TorrentSourceSizeEvidence) bool {
-			return item.Status == api.TorrentSourceSizeMismatched
-		}) {
-			return evidence, 0, SourceSelectionRequired(evidence, sourcePath)
-		}
-		return evidence, 0, nil
-	}
-	if evidence.Disposition != DispositionSearched {
-		return evidence, 0, &api.ClientTorrentPinError{InfoHash: pinned, Reason: "no torrent client could be searched"}
-	}
-	client := strings.TrimSpace(policy.SourceClient)
-	if client == "" && policy.Client != nil && !strings.EqualFold(strings.TrimSpace(*policy.Client), "none") {
+	client := ""
+	if policy.Client != nil && !strings.EqualFold(strings.TrimSpace(*policy.Client), "none") {
 		client = strings.TrimSpace(*policy.Client)
 	}
 	sameTorrent := func(hash, owner string) bool {
@@ -96,14 +85,4 @@ func ResolveSources(evidence Evidence, policy api.ClientSearchPolicy, sourcePath
 	evidence.InfoHash = candidate.InfoHash
 	evidence.TorrentCandidates = []api.ClientTorrentCandidate{candidate}
 	return evidence, differing, nil
-}
-
-// SourceSelectionRequired retains the current compared options for preparation.
-func SourceSelectionRequired(evidence Evidence, sourcePath string) *api.TorrentSourceSelectionRequiredError {
-	return &api.TorrentSourceSelectionRequiredError{
-		SourcePath: sourcePath,
-		Sources: api.GroupClientTorrents(
-			evidence.TorrentSourceSizes, evidence.TorrentCandidates, "", "", evidence.SourceSizeSearchIncomplete,
-		),
-	}
 }

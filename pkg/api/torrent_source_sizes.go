@@ -78,8 +78,7 @@ type ClientTorrentLocation struct {
 	// Reusable marks a torrent whose file layout matches the selected source, so
 	// its export can be used for this release.
 	Reusable bool `json:"reusable,omitempty"`
-	Pinnable bool `json:"-"`
-	// Selected marks the torrent pinned by --infohash or an explicit choice.
+	// Selected marks the torrent pinned by an explicit infohash.
 	Selected bool `json:"selected,omitempty"`
 }
 
@@ -100,28 +99,13 @@ type ClientTorrentGroup struct {
 type ClientTorrentSources struct {
 	Groups           []ClientTorrentGroup `json:"groups"`
 	SearchIncomplete bool                 `json:"searchIncomplete,omitempty"`
-	// SavePathAuthorities holds private, durable discovery evidence by option value.
+	// SavePathAuthorities holds private, durable discovery evidence by client torrent key.
 	SavePathAuthorities map[string]WorkflowFingerprint `json:"savePathAuthorities,omitempty" openapi:"-"`
 }
 
-// TorrentSourceConflictCancel is the explicit choice to stop the workflow.
-const TorrentSourceConflictCancel = "cancel"
-
-// TorrentSourceIgnoreClients continues without using any client torrent for this source.
-const TorrentSourceIgnoreClients = "ignore"
-
-// TorrentSourceOptionValue encodes one selectable torrent. Infohashes never contain ':'.
-func TorrentSourceOptionValue(client, infoHash string) string {
+// ClientTorrentKey identifies a client torrent in durable comparison evidence.
+func ClientTorrentKey(client, infoHash string) string {
 	return strings.ToLower(infoHash) + ":" + client
-}
-
-// ParseTorrentSourceOptionValue decodes a value produced by TorrentSourceOptionValue.
-func ParseTorrentSourceOptionValue(value string) (client, infoHash string, ok bool) {
-	infoHash, client, ok = strings.Cut(value, ":")
-	if !ok || infoHash == "" || client == "" {
-		return "", "", false
-	}
-	return client, infoHash, true
 }
 
 // GroupClientTorrents groups compared torrents by their declared sizes (and,
@@ -140,13 +124,13 @@ func GroupClientTorrents(
 			if sources.SavePathAuthorities == nil {
 				sources.SavePathAuthorities = make(map[string]WorkflowFingerprint)
 			}
-			sources.SavePathAuthorities[TorrentSourceOptionValue(item.Client, item.InfoHash)] = item.SavePathAuthority
+			sources.SavePathAuthorities[ClientTorrentKey(item.Client, item.InfoHash)] = item.SavePathAuthority
 		}
-		candidateIndex := slices.IndexFunc(candidates, func(candidate ClientTorrentCandidate) bool {
+		hasCandidate := slices.ContainsFunc(candidates, func(candidate ClientTorrentCandidate) bool {
 			return !candidate.AlternativeLayout && strings.EqualFold(candidate.InfoHash, item.InfoHash) &&
 				(candidate.Client == "" || candidate.Client == item.Client)
 		})
-		reusable := item.Status == TorrentSourceSizeMatched && (item.Reusable || candidateIndex >= 0)
+		reusable := item.Status == TorrentSourceSizeMatched && (item.Reusable || hasCandidate)
 		var builder strings.Builder
 		builder.WriteString(string(item.Status))
 		if reusable {
@@ -180,7 +164,6 @@ func GroupClientTorrents(
 			DataLink:    item.DataLink,
 			Reusable:    reusable,
 			ReuseIssue:  reuseIssue(item, reusable),
-			Pinnable:    reusable && candidateIndex >= 0 && !candidates[candidateIndex].NeedsTailHash,
 			Selected: selectedHash != "" && strings.EqualFold(item.InfoHash, selectedHash) &&
 				(selectedClient == "" || item.Client == selectedClient),
 		})
@@ -219,21 +202,6 @@ func reuseIssue(item TorrentSourceSizeEvidence, reusable bool) string {
 		return item.ReuseIssue
 	}
 	return "its file layout differs from the selected source"
-}
-
-// TorrentSourceSelectionRequiredError reports client torrents that disagree with
-// the selected files' sizes when no torrent has been pinned.
-type TorrentSourceSelectionRequiredError struct {
-	SourcePath string
-	Sources    ClientTorrentSources
-	Prompt     string
-}
-
-func (e *TorrentSourceSelectionRequiredError) Error() string {
-	if e.Prompt != "" {
-		return e.Prompt
-	}
-	return "client torrents disagree with the selected files' sizes; choose the torrent to use"
 }
 
 // ClientTorrentPinError reports a pinned infohash that cannot supply this source.

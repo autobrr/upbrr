@@ -486,10 +486,7 @@ func (s e2eMetadataService) CollectPreparationEvidence(ctx context.Context, requ
 				CompareSourceSizes: true,
 			})
 			if err == nil {
-				evidence, _, err = clientdiscovery.ResolveSources(evidence, input.Search, sourcePath)
-			}
-			if err == nil && input.Controls.RequireTorrentSourceChoice {
-				err = clientdiscovery.SourceSelectionRequired(evidence, sourcePath)
+				evidence, _, err = clientdiscovery.ResolveSources(evidence, input.Search)
 			}
 			if err != nil {
 				return preparationstate.State{}, fmt.Errorf("e2e metadata: discover client evidence: %w", err)
@@ -862,7 +859,7 @@ func (s e2eMetadataService) HydrateClientEvidence(
 		CompareSourceSizes: true,
 	})
 	if err == nil {
-		evidence, _, err = clientdiscovery.ResolveSources(evidence, request.Input.Search, request.Manifest.SourcePath)
+		evidence, _, err = clientdiscovery.ResolveSources(evidence, request.Input.Search)
 	}
 	if err != nil {
 		return preparationstate.ClientEvidenceSnapshot{}, fmt.Errorf("e2e metadata: hydrate client evidence: %w", err)

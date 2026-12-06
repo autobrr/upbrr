@@ -131,16 +131,11 @@ type ClientSearchPolicy struct {
 	// Client optionally selects one named client, including for InfoHash lookup.
 	// Blank selectors behave as unset; none disables search only without InfoHash.
 	Client *string
-	// SourceClient pins the selected source's client while preserving the search scope.
-	SourceClient string `json:",omitempty"`
-	// IgnoreSource selects fresh local torrent creation while preserving client evidence.
-	IgnoreSource bool `json:",omitempty"`
 }
 
 // PreparationControls contains one-shot permissions and presentation choices.
 // These values never participate in preparation compatibility.
 type PreparationControls struct {
-	RequireTorrentSourceChoice bool `json:"-"`
 	// BlurayDetails explicitly requests release-page inspection for this preparation only.
 	BlurayDetails *BlurayDetailRequest `json:"BlurayDetails,omitempty"`
 	// CaptureHDRMetadata requests one-shot native collection, including a scan when text reports are cached.

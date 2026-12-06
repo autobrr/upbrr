@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/torrent"
@@ -82,12 +81,6 @@ func TestWorkflowTorrentSourceVerifiesPinnedExportWithoutPrompting(t *testing.T)
 		t.Fatalf("missing pinned torrent fell back to another source: %v", err)
 	}
 
-	// Without a pin, a new disagreement asks for preparation instead of a choice at upload.
-	upload.ClientSearchPolicy = api.ClientSearchPolicy{}
-	var required *api.TorrentSourceSelectionRequiredError
-	if _, _, err = builder.verifyWorkflowTorrentSource(ctx, upload, subject); !errors.Is(err, errTorrentSourceChanged) || !errors.As(err, &required) {
-		t.Fatalf("new size disagreement did not require preparation: %v", err)
-	}
 	searches := clients.searches
 	upload.ClientSearchPerformed = false
 	if selected, scan, err := builder.verifyWorkflowTorrentSource(ctx, upload, subject); err != nil || selected != nil || scan != nil || clients.searches != searches {
@@ -95,7 +88,7 @@ func TestWorkflowTorrentSourceVerifiesPinnedExportWithoutPrompting(t *testing.T)
 	}
 }
 
-func TestWorkflowTorrentSourceRechecksClientWithUnchangedLocalFiles(t *testing.T) {
+func TestWorkflowTorrentSourceRechecksWithoutBlockingOnDifferingSiblings(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source, _ := issue860CandidateFixture(t)
@@ -112,37 +105,32 @@ func TestWorkflowTorrentSourceRechecksClientWithUnchangedLocalFiles(t *testing.T
 		return err
 	}}
 	clients.result.TorrentSourceSizes = []api.TorrentSourceSizeEvidence{{Status: api.TorrentSourceSizeMismatched}}
-	if err := execution.VerifyTorrentSource(ctx); !errors.Is(err, errTorrentSourceChanged) || clients.searches != 2 {
-		t.Fatalf("new disagreement after review was missed: searches=%d err=%v", clients.searches, err)
+	if err := execution.VerifyTorrentSource(ctx); err != nil || clients.searches != 2 {
+		t.Fatalf("submission did not recheck without blocking: searches=%d err=%v", clients.searches, err)
 	}
 }
 
-func TestWorkflowIgnoreClientSourceHashesLocalFiles(t *testing.T) {
+func TestWorkflowTorrentSourceHashesWhenNoCurrentCandidateMatches(t *testing.T) {
 	t.Parallel()
 	source, candidates := issue860CandidateFixture(t)
-	root := t.TempDir()
-	cache, err := torrent.TempTorrentPath(root, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(candidates[0].Path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.MkdirAll(filepath.Dir(cache), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(cache, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	clients := &issue860Client{}
-	builder := workflowUploadPlanBuilder{torrents: torrent.NewService(api.NopLogger{}, root), clients: clients}
-	upload := api.UploadSubject{ClientSearchPolicy: api.ClientSearchPolicy{IgnoreSource: true}}
+	clients := &issue860Client{result: api.ClientSearchResult{
+		TorrentSourceSizes: []api.TorrentSourceSizeEvidence{{
+			InfoHash: candidates[0].InfoHash,
+			Status:   api.TorrentSourceSizeMismatched,
+		}},
+	}}
+	builder := workflowUploadPlanBuilder{torrents: torrent.NewService(api.NopLogger{}, t.TempDir()), clients: clients}
+	upload := api.UploadSubject{ClientSearchPerformed: true}
+	input := api.TorrentSubject{SourcePath: source, ClientTorrentCandidates: candidates}
 	hashed := false
 	ctx := api.WithUploadProgressReporter(t.Context(), func(update api.UploadProgressUpdate) {
 		hashed = hashed || update.TotalPieces > 0
 	})
-	if _, err := builder.prepareWorkflowTorrent(ctx, upload, api.TorrentSubject{SourcePath: source}, nil); err != nil || !hashed || clients.searches != 0 {
-		t.Fatalf("ignore did not generate a local torrent: hashed=%t searches=%d err=%v", hashed, clients.searches, err)
+	_, scan, err := builder.verifyWorkflowTorrentSource(ctx, upload, input)
+	if err != nil || scan == nil {
+		t.Fatalf("source revalidation failed: %v", err)
+	}
+	if _, err := builder.prepareWorkflowTorrent(ctx, upload, input, scan); err != nil || !hashed || clients.searches != 1 {
+		t.Fatalf("did not hash local input with no current reusable candidate: hashed=%t searches=%d err=%v", hashed, clients.searches, err)
 	}
 }

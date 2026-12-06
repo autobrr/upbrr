@@ -1294,17 +1294,11 @@
               }
             ]
           },
-          "IgnoreSource": {
-            "type": "boolean"
-          },
           "InfoHash": {
             "type": "string"
           },
           "Skip": {
             "type": "boolean"
-          },
-          "SourceClient": {
-            "type": "string"
           }
         },
         "required": [
@@ -9614,7 +9608,6 @@
       "ReleaseWorkflowUploadFeedbackKind": {
         "type": "string",
         "enum": [
-          "torrentSourceSelection",
           "playlistSelection",
           "metadataSelection",
           "rescanConfirmation",
@@ -9722,16 +9715,6 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ReleaseWorkflowUploadConfirmation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "torrentSourceSelection": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReleaseWorkflowUploadTorrentSourceSelection"
               },
               {
                 "type": "null"
@@ -10534,17 +10517,6 @@
           }
         }
       },
-      "ReleaseWorkflowUploadTorrentSourceSelection": {
-        "type": "object",
-        "properties": {
-          "selection": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "selection"
-        ]
-      },
       "ReleaseWorkflowUploadTrackerApproval": {
         "type": "object",
         "properties": {
@@ -10898,16 +10870,6 @@
           },
           "status": {
             "$ref": "#/components/schemas/RequiredActionStatus"
-          },
-          "torrentSources": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ClientTorrentSources"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "trackerId": {
             "$ref": "#/components/schemas/TrackerID"

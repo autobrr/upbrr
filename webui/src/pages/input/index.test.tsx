@@ -1152,6 +1152,11 @@ describe("InputPage", () => {
                     },
                   ],
                 },
+                {
+                  status: "mismatched",
+                  differences: [{ path: "Example.Release.mkv", localBytes: 10, torrentBytes: 14 }],
+                  torrents: [{ client: "Two", infoHash: "different", name: "Example.Release" }],
+                },
               ],
             },
           },
@@ -1185,6 +1190,9 @@ describe("InputPage", () => {
         /^Not reusable: file name differs .*"Release 2026" → "Release\.2026"/,
       ),
     ).toBeVisible();
+    const mismatched = screen.getByRole("region", { name: "Different file sizes" });
+    expect(within(mismatched).getByText(/local 10 B; torrent 14 B/)).toBeVisible();
+    expect(screen.queryByRole("radio")).toBeNull();
   });
 
   it("shows an incomplete client search warning when there are no torrent groups", () => {
