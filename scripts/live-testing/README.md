@@ -1,7 +1,7 @@
 # Opt-in live testing
 
 Run from a Windows checkout with PowerShell 7, Go, Node, pnpm, FFmpeg/ffprobe,
-the installed WebUI dependencies, and Playwright Chromium. The runner builds the
+and the installed WebUI dependencies. The runner builds the
 current embedded production application, runs the focused local `LiveTest` safety
 tests, snapshots the normal configuration into a private profile, and verifies
 the owned process on `127.0.0.1:7480` before using it. Port 7480 must be unused.
@@ -50,7 +50,7 @@ omitting it retains the suite's default case list. `-Sat` sets
 without carrying client-derived matches from an earlier variant. It cannot clear
 an authoritative `in_client` block. Ordinary requests use `executionMode=normal`.
 `-SkipDupes` skips remote tracker duplicate checks through every workflow stage,
-including browser mutations and resumed dry-runs. Existing client blocks remain authoritative.
+including media checks and resumed dry-runs. Existing client blocks remain authoritative.
 `-DebugCoverage` explicitly records `executionMode=debug`, including its normal
 policy bypass semantics. Both modes prohibit tracker submission and client writes.
 
@@ -89,18 +89,18 @@ description/dry-run results, and all attempts share the same image budget.
 
 `-ScreenshotCount` is 1–10 (default 3); production tracker requirements may raise
 the selected upload count. Automatic paired SAT checks run before the ordinary
-lane, which owns screenshot capture, deferred browser checks, and any authorized
+lane, which owns screenshot capture, deferred media checks, and any authorized
 upload and dry run, so forced SAT preparation cannot invalidate that generation.
 `-MaxRequests` bounds runner API commands
 (default 200, maximum 2000), with operation polls bounded separately by
 `-TimeoutSeconds` (default 900, maximum 3600). It is not a count of internal tracker
 HTTP requests. Cases run sequentially. A network/rate-limit signal stops further
 runner remote work; there are no automatic host retries. Build/tool output and
-all browser artifacts remain private.
+all integration artifacts remain private.
 
-Runner API calls and browser requests to the local API are paced at no more than
-four requests per second, below the production server's 300-per-minute limit.
-The browser shares pacing between page traffic and direct API/media requests.
+Runner and integration HTTP requests are paced at no more than four requests per
+second, below the production server's 300-per-minute limit. The integration check
+charges every HTTP request against the remaining budget before issuing it.
 Unexpected API statuses still stop the request without retrying; the private
 `api-errors.private.jsonl` records the method, actual/expected status, and an
 allowlisted local error code, excluding response bodies and credentials.
@@ -251,7 +251,7 @@ rebind an accepted answer when all retained evidence and action semantics match;
 the private feedback history records old and new authority. Changed workflow
 evidence refreshes the questions and clears old answers for new acceptance.
 Changed source/config/rule evidence requires a new run. Pending
-typed feedback stops the server but keeps the run resumable; browser mutations
+typed feedback stops the server but keeps the run resumable; media checks
 and hosting do not alter those pending lanes. Run `-CleanupRun` to abandon that
 feedback and reconcile image effects. Cleanup creates a terminal marker: that
 profile can never prepare or upload again. New work requires a new run. Known
@@ -270,23 +270,21 @@ Private run directories live under
 configuration, corpus, rules, tools, budgets and effect counters. `report.json`
 and `report.md` contain stable case IDs and sanitized outcomes; source identities,
 provider data, snapshots, cookies and logs remain in private artifacts.
-`contact-sheet.private.html` and browser screenshots support visual inspection.
+`contact-sheet.private.html` and its retained image files support visual inspection.
 Treat all files in the private root as local evidence, including session cookies.
 
-The browser check verifies the exact owned production process, live banner,
-available dry-run/locked client controls, decoded images and aspect ratio,
-distinct source timestamps, image-byte hashes, and selection/reorder/reload
-persistence. Identical image bytes require visual review; a static scene can
-legitimately repeat. One eligible workflow also deletes a frame, recaptures its
-logical slot at a changed timestamp, makes one cancellation attempt, and restores
-the intended selection/order using fresh artifact IDs. A capture completing
-before cancellation is inconclusive. Typed feedback preserves the exact pending
-authority. After an API host canary, a separate browser pass verifies
-retained published links against the run's image journal, decodes their remote
-images across providers, and verifies persistence after reload. Completed dry-run
-reports also check projected/report/payload name agreement, prepared torrent
-identity, and skipped client injection. These structural checks do not replace
-tracker-specific inspection of taxonomy, IDs, descriptions, and media reports.
+The Vitest check verifies the owned process, authenticated runtime policy, decoded
+images and aspect ratio, distinct source timestamps, image-byte hashes, and
+selection and order persistence on a fresh read. Identical image bytes require
+visual review. One eligible workflow deletes a frame, recaptures its slot at a
+changed timestamp, attempts cancellation and restores the intended selection and
+order. A capture completing before cancellation remains inconclusive. Typed
+feedback preserves pending authority. After an authorized host canary, a separate
+check reads only the exact HTTPS image URLs in the run journal, decodes them with
+FFmpeg, and checks the retained publication IDs. Completed dry-run reports compare
+projected, report and payload names, prepared torrent identity, and skipped client
+injection. Inspect the embedded banner, controls and rendered publication links
+manually when a run needs visual evidence.
 Finally, one owned server restart verifies the original binary,
 profile, policy and workflow identity, compares retained media, and decodes any
 retained local images. Recovery that requires re-preparation produces fresh typed
@@ -295,12 +293,11 @@ pages remain inconclusive. Human color/scene review, provider fault injection,
 and the listed missing media tiers remain explicit gaps. CLI/API parity and
 baseline comparisons use the separate opt-in helpers shown above.
 
-The Input browser pass verifies readiness and correction controls across the
-saved workflows without screenshots, traces, or video. It records field-level
-set, persistence, reload, reset, explicit-false, and history results where the
-case exposes those controls. The pass fails if the browser calls a downstream
-workflow method or continues beyond `input_ready`. The owned restart repeats the
-Input boundary and persistence checks.
+The Input check validates retained release, readiness and fact-instruction
+authority without calling downstream workflow methods. On the first eligible
+workflow it observes Auto, verifies an opposite override and its reset to Auto,
+then retains explicit false for the owned restart check. The frontend Vitest
+suite exercises the complete correction control inventory and UI request mapping.
 
 Reports distinguish `pass`, `fail`, `blocked`, `needs_input`, `inconclusive`, and
 `not_applicable`. A successful individual stage does not prove the whole suite.
@@ -312,9 +309,8 @@ building, launching a server, or making network requests.
 
 ```powershell
 pwsh -NoProfile -File .\scripts\live-testing\validate.ps1
-node --check .\scripts\live-testing\browser\live.spec.cjs
-node --check .\scripts\live-testing\browser\input.spec.cjs
-node .\webui\node_modules\@playwright\test\cli.js test --config .\scripts\live-testing\browser\playwright.config.cjs --list
+node --test .\scripts\live-testing\checks\*.test.cjs
+pnpm --dir webui exec vitest list --config vitest.live.config.ts
 ```
 
 These tests are intentionally outside `webui/e2e` discovery and all ordinary
@@ -323,12 +319,11 @@ observed differences under the private comparisons directory; changing live
 tracker contents does not automatically establish a regression. After the baseline
 server has stopped and cleanup has completed, `check-cli.ps1` runs the same binary
 and lane inputs in a separate zero-image profile and compares retained CLI/API
-observations. Full
-Go/frontend/E2E validation and a representative live run remain
-separate release-readiness checks.
+observations. Full Go, frontend and integration validation and a representative
+live run remain separate release-readiness checks.
 
 CLI parity defaults to `-InteractionMode unattended`. Select `interactive` when
-the baseline was last prepared by an interactive browser Auto reset. The
+the baseline was last prepared by an interactive correction or Auto reset. The
 `unattended_confirm` value maps to the CLI confirmation mode. The parity process
 receives closed standard input, so an unexpected prompt cannot consume invented
 answers or wait indefinitely.

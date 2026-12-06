@@ -726,7 +726,8 @@ describe("web client", () => {
     unsubscribe();
   });
 
-  it("opens browser events with the initialized session token header", async () => {
+  it("opens browser events under the base path with the initialized session token header", async () => {
+    window.__UPBRR_BASE_URL__ = "/upbrr/";
     const cancelStream = vi.fn();
     const fetchMock = vi
       .fn()
@@ -739,7 +740,7 @@ describe("web client", () => {
     const off = subscribeWebEvent("test:event", listener);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/events",
+      "/upbrr/api/events",
       expect.objectContaining({
         method: "GET",
         credentials: "include",

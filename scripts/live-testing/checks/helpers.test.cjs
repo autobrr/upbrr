@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRequestPacer, isJournaledImageURL, hostedImageDecodeURL, compareMediaOrder, screenshotLifecyclePlan, recaptureScreenshotProbe } = require('./helpers.cjs');
 
-test('concurrent page and direct API requests share serial pacing instead of bursting', async t => {
+test('concurrent media and API requests share serial pacing instead of bursting', async t => {
   const timers = [];
   t.mock.method(global, 'setTimeout', (callback, delay) => { timers.push({ callback, delay }); });
   const pace = createRequestPacer();

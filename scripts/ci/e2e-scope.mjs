@@ -43,17 +43,9 @@ const buildFiles = new Set([
   ".github/workflows/e2e.yml",
   ".github/workflows/select-pr-checks.yml",
   "scripts/ci/changed-paths.mjs",
+  "scripts/ci/e2e-scope.mjs",
   "scripts/ci/select-pr-checks.mjs",
 ]);
-const specShards = new Map([
-  ["webui/e2e/api-full-upload.spec.ts", [1]],
-  ["webui/e2e/cli-full-upload.spec.ts", [1]],
-  ["webui/e2e/web-base-path-smoke.spec.ts", [1]],
-  ["webui/e2e/web-smoke.spec.ts", [1]],
-  ["webui/e2e/web-full-upload.spec.ts", [2, 3, 4]],
-]);
-const allShards = [1, 2, 3, 4];
-
 export function isFrontendUnitTest(path) {
   return (
     /^webui\/src\/.*\.(test|spec)\.tsx?$/.test(path) ||
@@ -129,35 +121,20 @@ function affectsE2E(path) {
   ) {
     return false;
   }
-  if (
-    /^webui\/(e2e\/visual-quality[^/]*\.spec\.ts|visual-quality[^/]*\.config\.ts)$/.test(
-      path,
-    )
-  ) {
-    return false;
-  }
   return (
     runtimeRoots.some((root) => path.startsWith(root)) ||
     buildFiles.has(path) ||
-    /^webui\/(\.env[^/]*|tsconfig[^/]*\.json|(vite|vitest|playwright)\.config\.[^/]+)$/.test(
+    /^webui\/(\.env[^/]*|tsconfig[^/]*\.json|(vite|vitest(?:\.integration)?)\.config\.[^/]+)$/.test(
       path,
     )
   );
 }
 
-export function selectE2EShards(files, { base, head, trees } = {}) {
-  if (files === null) return allShards;
-  const shards = new Set();
-  for (const { status, path } of files) {
-    if (!affectsE2E(path)) continue;
-    if (path === "Makefile" && base && !makefileAffectsE2E(base, head, trees))
-      continue;
-    const selected = specShards.get(path);
-    // Playwright can redistribute the full-upload tests across all three jobs.
-    if (status !== "M" || !selected) return allShards;
-    for (const shard of selected) shards.add(shard);
-  }
-  return allShards.filter((shard) => shards.has(shard));
+export function selectsIntegration(files, { base, head, trees } = {}) {
+  return files === null || files.some(({ path }) =>
+    affectsE2E(path) &&
+    (path !== "Makefile" || !base || makefileAffectsE2E(base, head, trees)),
+  );
 }
 
 if (
@@ -166,5 +143,5 @@ if (
 ) {
   const [base, head] = process.argv.slice(2);
   const files = changedFiles(base, head);
-  console.log(JSON.stringify(selectE2EShards(files, { base, head })));
+  console.log(JSON.stringify(selectsIntegration(files, { base, head })));
 }

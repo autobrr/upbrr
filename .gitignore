@@ -24,9 +24,9 @@ tmp/
 !/scripts/fetch_metadata_api.py
 !/scripts/upload_release_api.py
 
-# E2E / Playwright artifacts
-webui/playwright-report/
+# Vitest integration artifacts
 webui/test-results/
+webui/playwright-report/
 
 
 # Lint / formatter caches

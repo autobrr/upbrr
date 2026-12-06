@@ -1,7 +1,7 @@
 // Copyright (c) 2025-2026, Audionut and the autobrr contributors.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import { expect, test } from "@playwright/test";
+import { expect, test } from "vitest";
 import { appendFile } from "node:fs/promises";
 import type {
   ActiveInputSnapshot,
@@ -636,7 +636,9 @@ test("active input API resolves saved corrections before a release snapshot with
       // Active-input commands advance one transition; follow the same desired-state API as the UI.
       for (let transition = 0; transition < 32; transition += 1) {
         await expect
-          .poll(async () => (await readActive()).current?.operation?.status || "idle")
+          .poll(async () => (await readActive()).current?.operation?.status || "idle", {
+            timeout: 10_000,
+          })
           .not.toMatch(/^(queued|running)$/);
         const current = active.current!;
         const continued = await call("ContinueReleaseWorkflow", {
@@ -661,7 +663,9 @@ test("active input API resolves saved corrections before a release snapshot with
         });
         expect(continued.status, await continued.clone().text()).toBe(200);
         await expect
-          .poll(async () => (await readActive()).current?.operation?.status || "idle")
+          .poll(async () => (await readActive()).current?.operation?.status || "idle", {
+            timeout: 10_000,
+          })
           .not.toMatch(/^(queued|running)$/);
         if (active.current?.workflow.revision === current.workflow.revision) break;
         if (
@@ -720,7 +724,8 @@ test("active input API resolves saved corrections before a release snapshot with
     expect(reloaded.sourcePath).toBe(workspace.sourcePath);
     expect(reloaded.current?.workflow.requiredActions).toContainEqual(review);
 
-    await test.step("changed-source mixed correction replay retains the fresh review", async () => {
+    // The changed-source mixed correction replay must retain the fresh review.
+    {
       const request = {
         expectedRevision: active.revision,
         request: {
@@ -773,7 +778,7 @@ test("active input API resolves saved corrections before a release snapshot with
       expect(blocked.current?.corrections).toEqual(refreshed.current?.corrections);
       expect(blocked.current?.workflow.requiredActions).toContainEqual(freshReview);
       review = freshReview;
-    });
+    }
 
     const outdated = await open("reject-outdated-correction-revision", {
       values: emptyValues,
@@ -855,72 +860,75 @@ test("active input API resolves saved corrections before a release snapshot with
   }
 });
 
-test("restart interrupts an uncertain client effect without replay", async () => {
-  test.setTimeout(90_000);
-  const workspace = await createE2EWorkspace({ mediaKind: "tv" });
-  workspace.fake.delayClientInjections(5_000);
-  let app = await startApp(workspace);
-  try {
-    const apiToken = await createE2EAPIToken(workspace);
-    let client = new ReleaseWorkflowV1Client(app.url, apiToken);
-    const started = await client.raw("/uploads", {
-      method: "POST",
-      idempotencyKey: "uncertain-client-effect",
-      body: uploadBody(workspace.sourcePath, { confirm: false, mode: "debug", noSeed: false }),
-    });
-    expect(started.status, await started.clone().text()).toBe(202);
-    const approvalBlocked = await client.accepted(started);
-    const approvalFeedback = await submitTrackerApproval(
-      client,
-      approvalBlocked,
-      "uncertain-client-effect-approval",
-      [releaseWorkflowParityFixture.trackerID],
-    );
-    const accepted = (await approvalFeedback.json()) as WorkflowV1Current;
-    expect(accepted.operation).toBeTruthy();
-    await waitForCounter(() => workspace.fake.counters.clientInjections, 1);
+test(
+  "restart interrupts an uncertain client effect without replay",
+  { timeout: 120_000 },
+  async () => {
+    const workspace = await createE2EWorkspace({ mediaKind: "tv" });
+    workspace.fake.delayClientInjections(5_000);
+    let app = await startApp(workspace);
+    try {
+      const apiToken = await createE2EAPIToken(workspace);
+      let client = new ReleaseWorkflowV1Client(app.url, apiToken);
+      const started = await client.raw("/uploads", {
+        method: "POST",
+        idempotencyKey: "uncertain-client-effect",
+        body: uploadBody(workspace.sourcePath, { confirm: false, mode: "debug", noSeed: false }),
+      });
+      expect(started.status, await started.clone().text()).toBe(202);
+      const approvalBlocked = await client.accepted(started);
+      const approvalFeedback = await submitTrackerApproval(
+        client,
+        approvalBlocked,
+        "uncertain-client-effect-approval",
+        [releaseWorkflowParityFixture.trackerID],
+      );
+      const accepted = (await approvalFeedback.json()) as WorkflowV1Current;
+      expect(accepted.operation).toBeTruthy();
+      await waitForCounter(() => workspace.fake.counters.clientInjections, 1);
 
-    await app.crash();
-    workspace.fake.delayClientInjections(0);
-    // Startup uses real time and must respect the crashed process's 60-second leases.
-    app = await startApp(workspace, { seed: false, startupTimeoutMs: 75_000 });
-    client = new ReleaseWorkflowV1Client(app.url, apiToken);
-    const recoveredOperation = await waitForTerminalOperation(
-      client,
-      accepted.workflow.id,
-      accepted.operation!.id,
-    );
-    const currentResponse = await client.get(accepted.workflow.id);
-    expect(currentResponse.status).toBe(200);
-    const current = (await currentResponse.json()) as WorkflowV1Current;
-    expect(current.workflow.id).toBe(accepted.workflow.id);
-    expect(recoveredOperation.status).toBe("interrupted");
-    expect(recoveredOperation.failures).toEqual([
-      expect.objectContaining({
-        failure: expect.objectContaining({ Code: "stale_review", Recovery: "retry" }),
-      }),
-    ]);
-    expect(current.workflow.requiredActions ?? []).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ kind: "reconcile_submission" })]),
-    );
-    expect(workspace.fake.counters.clientInjections).toBe(1);
-    expect(workspace.fake.counters.trackerUploads).toBe(0);
+      await app.crash();
+      workspace.fake.delayClientInjections(0);
+      // Startup uses real time and must respect the crashed process's 60-second leases.
+      app = await startApp(workspace, { seed: false, startupTimeoutMs: 75_000 });
+      client = new ReleaseWorkflowV1Client(app.url, apiToken);
+      const recoveredOperation = await waitForTerminalOperation(
+        client,
+        accepted.workflow.id,
+        accepted.operation!.id,
+      );
+      const currentResponse = await client.get(accepted.workflow.id);
+      expect(currentResponse.status).toBe(200);
+      const current = (await currentResponse.json()) as WorkflowV1Current;
+      expect(current.workflow.id).toBe(accepted.workflow.id);
+      expect(recoveredOperation.status).toBe("interrupted");
+      expect(recoveredOperation.failures).toEqual([
+        expect.objectContaining({
+          failure: expect.objectContaining({ Code: "stale_review", Recovery: "retry" }),
+        }),
+      ]);
+      expect(current.workflow.requiredActions ?? []).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ kind: "reconcile_submission" })]),
+      );
+      expect(workspace.fake.counters.clientInjections).toBe(1);
+      expect(workspace.fake.counters.trackerUploads).toBe(0);
 
-    // A fresh request is allowed without a manual recovery command or answer.
-    const retry = await client.raw("/uploads", {
-      method: "POST",
-      idempotencyKey: "uncertain-client-effect-retry",
-      body: uploadBody(workspace.sourcePath, { confirm: false, mode: "debug", noSeed: true }),
-    });
-    expect(retry.status, await retry.clone().text()).toBe(202);
-    await client.accepted(retry);
-    expect(workspace.fake.counters.clientInjections).toBe(1);
-    expect(workspace.fake.counters.trackerUploads).toBe(0);
-  } finally {
-    await app.stop();
-    await workspace.cleanup();
-  }
-});
+      // A fresh request is allowed without a manual recovery command or answer.
+      const retry = await client.raw("/uploads", {
+        method: "POST",
+        idempotencyKey: "uncertain-client-effect-retry",
+        body: uploadBody(workspace.sourcePath, { confirm: false, mode: "debug", noSeed: true }),
+      });
+      expect(retry.status, await retry.clone().text()).toBe(202);
+      await client.accepted(retry);
+      expect(workspace.fake.counters.clientInjections).toBe(1);
+      expect(workspace.fake.counters.trackerUploads).toBe(0);
+    } finally {
+      await app.stop();
+      await workspace.cleanup();
+    }
+  },
+);
 
 function uploadBody(
   sourcePath: string,

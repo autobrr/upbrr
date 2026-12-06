@@ -38,9 +38,9 @@ help:
 	@echo   make test-go            Run full Go test suite with race detector
 	@echo   make test-go-fast       Run full Go test suite without race detector
 	@echo   make test-frontend      Run frontend lint/type/format/dead-code/unit checks
-	@echo   make e2e                Run all Playwright E2E projects
-	@echo   make e2e-web            Run embedded web E2E projects
-	@echo   make e2e-cli            Run CLI full-upload E2E project
+	@echo   make e2e                Run all Vitest process integration tests
+	@echo   make e2e-web            Run embedded HTTP integration tests
+	@echo   make e2e-cli            Run CLI full-upload integration tests
 	@$(BLANK)
 	@echo Linting
 	@echo   make lint               Run architecture/path/literal policies and full Go lint
@@ -103,7 +103,7 @@ test-frontend:
 	pnpm --dir webui run format:check
 
 e2e: e2e-build
-	pnpm --dir webui run test:e2e:full
+	pnpm --dir webui run test:integration
 
 e2e-build:
 	node --test webui/e2e/helpers/appReadiness.test.mjs
@@ -118,10 +118,10 @@ endif
 	go build -tags e2e -o $(E2E_CLI_OUT) ./cmd/upbrr
 
 e2e-web: e2e-build
-	pnpm --dir webui run test:e2e:web
+	pnpm --dir webui run test:integration embedded-http
 
 e2e-cli: e2e-build
-	pnpm --dir webui exec playwright test --project=cli-full-upload
+	pnpm --dir webui run test:integration cli-full-upload
 
 lint:
 	$(MAKE) -j$(LINT_JOBS) architecturepolicy pathpolicy literalpolicy workflow-contracts-check correction-choices-check

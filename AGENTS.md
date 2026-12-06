@@ -11,7 +11,7 @@ Keep this file cross-cutting; put area-specific instructions in the nearest `AGE
 - Tracker definitions, registration, auth, naming, validation or duplicate contracts, including callers outside the subtree: [internal/trackers/AGENTS.md](internal/trackers/AGENTS.md).
 - Duplicate search, evaluation and policies: [internal/trackers/dupe/AGENTS.md](internal/trackers/dupe/AGENTS.md).
 - MediaInfo artifact ownership: [internal/metadata/AGENTS.md](internal/metadata/AGENTS.md). Waveform and spectrogram fidelity: [internal/services/audioanalysis/AGENTS.md](internal/services/audioanalysis/AGENTS.md).
-- Browser transport and runtime activation: [internal/webserver/AGENTS.md](internal/webserver/AGENTS.md). Frontend checks: [webui/AGENTS.md](webui/AGENTS.md). Frontend source and release-session ownership: [webui/src/AGENTS.md](webui/src/AGENTS.md). Browser tests: [webui/e2e/AGENTS.md](webui/e2e/AGENTS.md).
+- Browser transport and runtime activation: [internal/webserver/AGENTS.md](internal/webserver/AGENTS.md). Frontend checks: [webui/AGENTS.md](webui/AGENTS.md). Frontend source and release-session ownership: [webui/src/AGENTS.md](webui/src/AGENTS.md). Process integration tests: [webui/e2e/AGENTS.md](webui/e2e/AGENTS.md).
 - Public site: [documentation/AGENTS.md](documentation/AGENTS.md). Opt-in live testing: [scripts/live-testing/AGENTS.md](scripts/live-testing/AGENTS.md).
 
 Read the relevant scoped instructions before editing that area; do not load every reference for unrelated work. Preserve ancestor rules when following a scoped file.
@@ -24,7 +24,7 @@ Read the relevant scoped instructions before editing that area; do not load ever
 - Debug mode is not a non-mutating dry run. It runs normal checks and preserves their actual outcomes while allowing diagnostic preparation past policy blocks when inputs permit it. The shared submission boundary unconditionally rejects debug uploads, including approvals, continuations and retries. Client injection remains default; CLI `-ns` and WebUI Upload skip-client-injection are explicit opt-outs. Do not classify these semantics as defects.
 - Never expose credentials, tokens, API keys, cookies or secret payloads in logs, UI, diagnostics or fixtures; use the existing redaction boundaries.
 - Use synthetic media titles, release names and content identifiers in shareable examples and fixtures. Exclude private URLs and identifiable user data. Public service names, provider codes, format labels and production mappings are allowed. Prefer `GRP` for incidental groups; retain actual groups when behavior depends on them.
-- Never commit generated/local output: `dist/`, `webui/dist/`, `documentation/build/`, populated `internal/webserver/assets`, Playwright reports/results or repo-local scratch files.
+- Never commit generated/local output: `dist/`, `webui/dist/`, `documentation/build/`, populated `internal/webserver/assets`, Vitest integration reports or repo-local scratch files.
 - Follow explicit maintainer PR-body instructions when provided; otherwise use `.github/pull_request_template.md`. Formatting exceptions do not waive validation or truthful disclosures.
 
 ## Torrent structure and content names

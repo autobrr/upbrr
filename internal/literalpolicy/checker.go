@@ -18,12 +18,11 @@ const minimumKeyedElements = 3
 const allowDirective = "//literalpolicy:allow"
 
 var skippedDirectories = map[string]struct{}{
-	".git":              {},
-	"dist":              {},
-	"node_modules":      {},
-	"playwright-report": {},
-	"test-results":      {},
-	"tmp":               {},
+	".git":         {},
+	"dist":         {},
+	"node_modules": {},
+	"test-results": {},
+	"tmp":          {},
 }
 
 // Violation describes a keyed composite literal that is not consistently multiline.

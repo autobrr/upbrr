@@ -44,7 +44,7 @@ function fixture(
     git("commit", "-qm", path);
     return git("rev-parse", "HEAD");
   };
-  const spec = "webui/e2e/web-full-upload.spec.ts";
+  const spec = "webui/e2e/embedded-http.spec.ts";
   commit(spec, "initial spec\n");
   for (const [path, contents] of Object.entries(initialFiles)) {
     commit(path, contents);
@@ -349,19 +349,16 @@ test("selects E2E impact from both sides of a base advance and rejects changed p
   const request = requestFor([run], {
     1: jobList([
       job(run, selector, scopeStep),
-      job(run, "Playwright E2E (1/4)", "Verify test network isolation", "Run E2E"),
-      ...[2, 3, 4].map((shard) =>
-        job(run, `Playwright E2E (${shard}/4)`, "Run E2E"),
-      ),
+      job(run, "Vitest integration", "Verify test network isolation", "Run integration tests"),
     ]),
   });
   for (const [currentHead, base, expected] of [
-    [head, repo.base, "[2,3,4]"],
-    [repo.priorHead, advancedBase, "[1]"],
-    [head, advancedBase, "[1,2,3,4]"],
+    [head, repo.base, true],
+    [repo.priorHead, advancedBase, true],
+    [head, advancedBase, true],
   ]) {
     const select = checkout(repo, currentHead, kind, base);
-    assert.equal((await select(request)).shards, expected);
+    assert.equal((await select(request)).integration, expected);
   }
 
   for (const path of [
@@ -371,13 +368,12 @@ test("selects E2E impact from both sides of a base advance and rejects changed p
     repo.git("checkout", "-q", "--detach", advancedBase);
     const changedBase = repo.commit(path, "{}\n");
     const select = checkout(repo, repo.priorHead, kind, changedBase);
-    assert.equal((await select(request)).shards, "[1,2,3,4]", path);
+    assert.equal((await select(request)).integration, true, path);
   }
 });
 
 test("uses tested merge trees for the E2E delta and falls back without verifiable provenance", async (t) => {
   const repo = fixture(t);
-  repo.commit(repo.spec, "updated spec\n");
   const head = repo.commit(
     "Makefile",
     "lint:\n\techo updated lint\ne2e-build:\n\techo build\n",
@@ -388,14 +384,14 @@ test("uses tested merge trees for the E2E delta and falls back without verifiabl
     job(run, selector, scopeStep),
     job(
       run,
-      "Playwright E2E (1/4)",
+      "Vitest integration",
       "Verify test network isolation",
-      "Run E2E",
+      "Run integration tests",
     ),
   ]);
   assert.equal(
-    (await select(requestFor([run], { 1: verifiedJobs }))).shards,
-    "[2,3,4]",
+    (await select(requestFor([run], { 1: verifiedJobs }))).integration,
+    false,
   );
   const rolledBackBase = repo.merge(repo.priorHead, head);
   const replacedBase = repo.git(
@@ -451,31 +447,31 @@ test("uses tested merge trees for the E2E delta and falls back without verifiabl
         ),
       }),
     );
-    assert.equal(selection.shards, "[1,2,3,4]", name);
+    assert.equal(selection.integration, true, name);
   }
   const rerun = await select(requestFor([run], { 1: verifiedJobs }), {
     GITHUB_RUN_ATTEMPT: "2",
   });
-  assert.equal(rerun.shards, "[1,2,3,4]");
+  assert.equal(rerun.integration, true);
   assert.equal(
     (
       await select(
         requestFor([run], { 1: { ...verifiedJobs, total_count: 3 } }),
       )
-    ).shards,
-    "[1,2,3,4]",
+    ).integration,
+    true,
   );
   assert.equal(
     (
       await select(async () => {
         throw new Error("denied");
       })
-    ).shards,
-    "[1,2,3,4]",
+    ).integration,
+    true,
   );
   verifiedJobs.jobs[0].name = "Select checks / Base release";
   assert.equal(
-    (await select(requestFor([run], { 1: verifiedJobs }))).shards,
-    "[1,2,3,4]",
+    (await select(requestFor([run], { 1: verifiedJobs }))).integration,
+    true,
   );
 });

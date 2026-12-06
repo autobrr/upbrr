@@ -11,9 +11,9 @@ pnpm --dir webui run lint:style
 make e2e-web
 ```
 
-`dev` and `build` generate the small appearance bootstrap script from the shared TypeScript theme rules. The generated `webui/public/appearance-bootstrap.js` is ignored. `build` writes `webui/dist/`, which is also ignored. The embedded browser tests build and sync those assets into the Go host; use them for route, auth, and base path changes.
+`dev` and `build` generate the small appearance bootstrap script from the shared TypeScript theme rules. The generated `webui/public/appearance-bootstrap.js` is ignored. `build` writes `webui/dist/`, which is also ignored. The embedded HTTP tests build and sync those assets into the Go host; use them for route, auth, and base path changes.
 
-The Playwright harness starts embedded upbrr with `UPBRR_WEB_OPEN_BROWSER=false`. This keeps test server launches from opening a separate desktop browser window; Playwright controls its own browser.
+The Vitest integration harness starts embedded upbrr on isolated loopback ports with `UPBRR_WEB_OPEN_BROWSER=false`. It exercises the native CLI and real HTTP routes against local fixtures.
 
 ## Ownership
 
@@ -39,4 +39,4 @@ Theme palettes are static free assets. Appearance is browser local, applies befo
 
 Use Tailwind utilities and shared UI components for page layout. `src/styles.css` owns the theme token mapping and shared shell styles; `src/themes/palettes.css` owns bundled palette values. Keep generated tracker markup within `src/components/rendered-description.css`, which scopes its rules to `RenderedDescription`. The Go `internal/description` package converts mixed BBCode and HTML to sanitized preview HTML; the browser displays that result rather than parsing tracker markup. Input's source MediaInfo preview uses the same renderer, while tracker descriptions retain only the technical blocks each tracker includes.
 
-The standard `make e2e` suite checks representative theme contrast and mobile overflow, source MediaInfo, and mixed BBCode/HTML description previews and recovery. For a wider visual change, build the embedded app with `make e2e-build`, then run the relevant Playwright project. The separate `visual-quality.config.ts` and `visual-quality-touch.config.ts` suites sweep more palette, description, page, and touch states; they are not part of `make e2e`. See `e2e/AGENTS.md` for commands and generated evidence paths.
+`make test-frontend` runs the Vitest component and session tests with a simulated DOM. For layout, resolved colors and contrast, focus, touch, image presentation and startup paint, inspect the embedded app at desktop and mobile widths in the affected palettes and modes. See [integration guidance](e2e/AGENTS.md) for the native test commands.
