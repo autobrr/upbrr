@@ -315,6 +315,30 @@ export type ClientSearchPolicy = Readonly<{
   Skip: boolean;
 }>;
 
+export type ClientTorrentGroup = Readonly<{
+  differences?: readonly TorrentSourceSizeDifference[];
+  reusable?: boolean;
+  status: TorrentSourceSizeStatus;
+  torrents: readonly ClientTorrentLocation[];
+}>;
+
+export type ClientTorrentLocation = Readonly<{
+  client: string;
+  dataLink?: TorrentDataLink;
+  infoHash: string;
+  name: string;
+  pieceLength?: number;
+  reusable?: boolean;
+  reuseIssue?: string;
+  savePath?: string;
+  selected?: boolean;
+}>;
+
+export type ClientTorrentSources = Readonly<{
+  groups: readonly ClientTorrentGroup[];
+  searchIncomplete?: boolean;
+}>;
+
 export type ComparisonAnalysisSummary = Readonly<{
   complete: boolean;
   coveredSeconds: number;
@@ -1901,6 +1925,7 @@ export type PreparedReleaseDisplay = Readonly<{
   ReleaseName: string;
   TVDBNamingAvailable?: boolean;
   TrackerData: readonly TrackerPreview[];
+  clientTorrents?: ClientTorrentSources | null;
   comparisonSourceCapabilities?: ComparisonSourceCapabilities | null;
   hdrTargets?: readonly HDRAnalysisTarget[];
 }>;
@@ -2967,12 +2992,22 @@ export type TVmazeMetadata = Readonly<{
   Weight: number;
 }>;
 
+export type TorrentDataLink = string;
+
 export type TorrentOverrides = Readonly<{
   InfoHash?: string | null;
   MaxPieceSizeMiB?: number | null;
   NoHash?: boolean | null;
   Rehash?: boolean | null;
 }>;
+
+export type TorrentSourceSizeDifference = Readonly<{
+  localBytes: number;
+  path: string;
+  torrentBytes: number;
+}>;
+
+export type TorrentSourceSizeStatus = "matched" | "mismatched" | "unavailable";
 
 export type TrackAudioOrigin = string;
 

@@ -5,7 +5,9 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +63,6 @@ func TestPreparedWorkflowSearchesCompatibleAlternative(t *testing.T) {
 		name             string
 		explicitInfoHash bool
 	}{
-		{name: "explicit infohash", explicitInfoHash: true},
 		{name: "client auto search skipped"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -235,7 +236,7 @@ func TestWorkflowAlternativeSearchForwardsExplicitRecheck(t *testing.T) {
 		ForceRecheck:          true,
 		TorrentOverrides:      api.TorrentOverrides{NoHash: new(true)},
 	}
-	_, err := builder.prepareWorkflowTorrent(t.Context(), subject, input)
+	_, err := builder.prepareWorkflowTorrent(t.Context(), subject, input, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func TestWorkflowAlternativeSearchForwardsExplicitRecheck(t *testing.T) {
 	}
 	builder.torrents = torrent.NewService(api.NopLogger{}, t.TempDir()) // force a fresh alternative search, rather than a retained compatible base.
 	clients.err = internalerrors.ErrClientRecheckFailed
-	_, err = builder.prepareWorkflowTorrent(t.Context(), subject, input)
+	_, err = builder.prepareWorkflowTorrent(t.Context(), subject, input, nil)
 	if !errors.Is(err, internalerrors.ErrClientRecheckFailed) {
 		t.Fatalf("alternative search hid explicit recheck failure: %v", err)
 	}
@@ -267,7 +268,7 @@ func TestWorkflowSearchesWhenAdjacentArtifactFailsPolicy(t *testing.T) {
 		SourceSize:       11,
 		Trackers:         []string{"PTP"},
 		TorrentOverrides: api.TorrentOverrides{NoHash: new(true)},
-	})
+	}, nil)
 	if err != nil || clients.searches != 1 || result.InfoHash != candidates[1].InfoHash {
 		t.Fatalf("alternative not selected: searches=%d result=%+v err=%v", clients.searches, result, err)
 	}
@@ -353,7 +354,7 @@ func TestWorkflowSearchesFurtherOnlyWhenPolicyRequiresIt(t *testing.T) {
 			result, err := builder.prepareWorkflowTorrent(ctx, api.UploadSubject{
 				ClientSearchPerformed: !test.skipSearch,
 				ClientSearchPolicy:    policy,
-			}, input)
+			}, input, nil)
 			if err != nil || result.Path == "" || clients.searches != test.wantSearches || (pieceWork.Load() > 0) != test.wantHashing {
 				t.Fatalf("result=%+v searches=%d pieces=%d err=%v", result, clients.searches, pieceWork.Load(), err)
 			}
@@ -379,12 +380,12 @@ func TestWorkflowNoHashSkipsOnlyIncompatibleTrackerPolicies(t *testing.T) {
 		ClientTorrentInfoHash: candidates[0].InfoHash,
 		TorrentOverrides:      api.TorrentOverrides{NoHash: new(true)},
 	}
-	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input)
+	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input, nil)
 	if err != nil || result.InfoHash != candidates[0].InfoHash || len(result.SkippedTrackers) != 1 || result.SkippedTrackers[0] != "PTP" || len(result.RehashedTrackers) != 0 {
 		t.Fatalf("nohash did not preserve compatible lanes: hash=%s skipped=%v rehashed=%v err=%v", result.InfoHash, result.SkippedTrackers, result.RehashedTrackers, err)
 	}
 	input.Trackers = []string{"PTP"}
-	result, err = builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input)
+	result, err = builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input, nil)
 	if err != nil || result.Path != candidates[0].Path || result.InfoHash != candidates[0].InfoHash || len(result.SkippedTrackers) != 1 || result.SkippedTrackers[0] != "PTP" || len(result.RehashedTrackers) != 0 {
 		t.Fatalf("source-valid policy skip failed: artifact=%t skipped=%v err=%v", result.Path != "", result.SkippedTrackers, err)
 	}
@@ -392,8 +393,82 @@ func TestWorkflowNoHashSkipsOnlyIncompatibleTrackerPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	input.ForceRecheck = true
-	if _, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input); err == nil {
+	if _, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{}, input, nil); err == nil {
 		t.Fatal("all-policy skip ignored mismatched media during explicit recheck")
+	}
+}
+
+// TestPinnedInfoHashNeverFallsBackToAlternative keeps --infohash strict: a
+// pinned torrent that no tracker can use stops before any other torrent or hashing.
+func TestPinnedInfoHashNeverFallsBackToAlternative(t *testing.T) {
+	t.Parallel()
+	source, candidates := issue860CandidateFixture(t)
+	for index := range candidates {
+		data, err := os.ReadFile(candidates[index].Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidates[index].ContentSHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	repository, err := db.Open(filepath.Join(t.TempDir(), "prepared.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repository.Close() })
+	if err := repository.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := preparedrelease.New(repository, workflowMediaIdentityResolver{}, issue860Collector{candidate: candidates[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := prepared.Prepare(t.Context(), api.PrepareInput{SourcePath: source, Search: api.ClientSearchPolicy{InfoHash: candidates[0].InfoHash}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := &issue860Client{result: api.ClientSearchResult{TorrentCandidates: candidates}}
+	retained := &workflowRetainedUploadServiceFake{torrentPaths: map[api.TrackerID]string{"PTP": candidates[1].Path}}
+	builder := workflowUploadPlanBuilder{
+		resolver: prepared,
+		trackers: retained,
+		torrents: torrent.NewService(nil, t.TempDir()),
+		clients:  clients,
+	}
+	var pieceWork atomic.Int64
+	ctx := api.WithUploadProgressReporter(t.Context(), func(update api.UploadProgressUpdate) {
+		if update.TotalPieces > 0 {
+			pieceWork.Add(1)
+		}
+	})
+	build := func(torrentOverrides api.TorrentOverrides) error {
+		_, execution, err := builder.Build(ctx,
+			api.TrackerReleaseProjectionSet{
+				ReleaseRef: api.ReleaseRef{SourcePath: source, Generation: facts.Release.Generation},
+				Projections: []api.TrackerReleaseProjection{{
+					TrackerID:   "PTP",
+					Readiness:   api.ReadinessStatusReady,
+					UploadReady: true,
+				}},
+			},
+			api.DupeAssessment{Results: []api.TrackerDupeAssessment{{
+				TrackerID: "PTP",
+				Decision:  api.DupeDecisionNoMatch,
+				Status:    api.StageStatusCompleted,
+			}}},
+			workflowDupePrivateEvidence{}, api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, api.DescriptionSet{},
+			api.DescriptionInstructions{Options: api.UploadOptions{SkipAutoTorrent: true}, Torrent: torrentOverrides},
+			releaseworkflow.UploadPlanBuildOptions{DryRun: true, NoSeed: true}, time.Now())
+		if execution != nil {
+			_ = execution.Release()
+		}
+		return err
+	}
+	if err := build(api.TorrentOverrides{}); !errors.Is(err, internalerrors.ErrNotFound) || retained.subject.TorrentPath != "" || pieceWork.Load() != 0 {
+		t.Fatalf("pinned torrent fell back: path=%q pieces=%d err=%v", retained.subject.TorrentPath, pieceWork.Load(), err)
+	}
+	// An explicit rehash keeps the pin for metadata but generates a fresh torrent.
+	if err := build(api.TorrentOverrides{Rehash: new(true)}); err != nil || retained.subject.TorrentPath == "" || pieceWork.Load() == 0 {
+		t.Fatalf("rehash with a pinned torrent did not generate: path=%q pieces=%d err=%v", retained.subject.TorrentPath, pieceWork.Load(), err)
 	}
 }
 
@@ -509,7 +584,7 @@ func TestWorkflowSearchesExactFileBeforeConvertingWrapper(t *testing.T) {
 		ClientTorrentCandidates: []api.ClientTorrentCandidate{{Path: wrapper, InfoHash: wrappedMeta.HashInfoBytes().String()}},
 		TorrentOverrides:        api.TorrentOverrides{NoHash: new(true)},
 	}
-	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{ClientSearchPerformed: true}, input)
+	result, err := builder.prepareWorkflowTorrent(t.Context(), api.UploadSubject{ClientSearchPerformed: true}, input, nil)
 	if err != nil || result.InfoHash != exactMeta.HashInfoBytes().String() || clients.searches != 1 {
 		t.Fatalf("exact alternative should precede wrapper conversion: result=%+v searches=%d err=%v", result, clients.searches, err)
 	}
@@ -576,7 +651,7 @@ func TestWorkflowSelectsPreferredDiscoveredWrapperWithoutSearching(t *testing.T)
 		Trackers:                []string{"EXAMPLE"},
 		ClientTorrentCandidates: candidates,
 		TorrentOverrides:        api.TorrentOverrides{NoHash: new(true)},
-	})
+	}, nil)
 	if err != nil || clients.searches != 0 || pieceWork.Load() != 0 {
 		t.Fatalf("known candidates should require no search or hashing: searches=%d pieces=%d err=%v", clients.searches, pieceWork.Load(), err)
 	}

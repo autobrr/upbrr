@@ -968,6 +968,8 @@ export type ProviderDisplay =
 
 export type PreparedReleaseDisplay = {
   comparisonSourceCapabilities?: import("./api/generated/release-workflow").ComparisonSourceCapabilities;
+  /** Client torrents grouped by file-size agreement with the selected source. */
+  clientTorrents?: import("./api/generated/release-workflow").ClientTorrentSources | null;
   /** Available TVDB naming data owns TV year even when no qualifier is selected. */
   TVDBNamingAvailable?: boolean;
   CanKeepFolder?: boolean;

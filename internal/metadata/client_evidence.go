@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/clientdiscovery"
+	"github.com/autobrr/upbrr/internal/filesystem"
 	"github.com/autobrr/upbrr/internal/metadata/progress"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 	"github.com/autobrr/upbrr/pkg/api"
@@ -50,15 +51,23 @@ func (s *Service) discoverClientEvidence(
 		discovery = clientdiscovery.New(nil, s.logger)
 	}
 	evidence, err := discovery.Discover(ctx, clientdiscovery.SearchInput{
-		SourcePath:   sourcePath,
-		FileList:     fileList,
-		DiscType:     discType,
-		KeepFolder:   input.Policy.KeepFolder,
-		Policy:       input.Search,
-		ForceRecheck: input.Controls.ForceRecheck,
+		SourcePath:         sourcePath,
+		FileList:           fileList,
+		DiscType:           discType,
+		KeepFolder:         input.Policy.KeepFolder,
+		Policy:             input.Search,
+		ForceRecheck:       input.Controls.ForceRecheck,
+		CompareSourceSizes: true,
 	})
 	if err != nil {
 		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: discover client evidence: %w", err)
+	}
+	evidence, differing, err := clientdiscovery.ResolveSources(evidence, input.Search)
+	if err != nil {
+		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: resolve client torrent source: %w", err)
+	}
+	if differing > 0 {
+		s.logger.Warnf("client discovery: decision=keep source=pinned excluded=%d reason=size_mismatch", differing)
 	}
 	return evidence, nil
 }
@@ -93,22 +102,30 @@ func applyClientEvidenceSnapshot(state *preparationstate.State, snapshot prepara
 	state.TorrentComments = cloneTorrentMatches(evidence.TorrentComments)
 	state.PieceSizeConstraint = evidence.PieceSizeConstraint
 	state.FoundPreferredPiece = evidence.FoundPreferredPiece
-	state.MatchedEvidenceTrackers = mergeNormalizedTrackers(state.MatchedEvidenceTrackers, evidence.MatchedTrackers)
-	state.EvidenceTrackers = mergeNormalizedTrackers(state.EvidenceTrackers, evidence.MatchedTrackers)
+	metadataTrackers := evidence.MatchedTrackers
+	if evidence.SourceSizeInventory != "" {
+		metadataTrackers = evidence.MetadataMatchedTrackers
+	}
+	state.MatchedEvidenceTrackers = mergeNormalizedTrackers(state.MatchedEvidenceTrackers, metadataTrackers)
+	state.EvidenceTrackers = mergeNormalizedTrackers(state.EvidenceTrackers, metadataTrackers)
 }
 
 func clientEvidenceSnapshot(input api.PrepareInput, evidence clientdiscovery.Evidence) preparationstate.ClientEvidenceSnapshot {
 	result := api.ClientSearchResult{
-		InfoHash:            evidence.InfoHash,
-		TorrentPath:         evidence.TorrentPath,
-		TorrentCandidates:   append([]api.ClientTorrentCandidate(nil), evidence.TorrentCandidates...),
-		TorrentDataVerified: evidence.TorrentDataVerified,
-		TrackerIDs:          cloneTrackerIDs(evidence.TrackerIDs),
-		FoundTrackerMatch:   evidence.FoundTrackerMatch,
-		TorrentComments:     cloneTorrentMatches(evidence.TorrentComments),
-		PieceSizeConstraint: evidence.PieceSizeConstraint,
-		FoundPreferredPiece: evidence.FoundPreferredPiece,
-		MatchedTrackers:     append([]string(nil), evidence.MatchedTrackers...),
+		SourceSizeInventory:        evidence.SourceSizeInventory,
+		TorrentSourceSizes:         evidence.TorrentSourceSizes,
+		SourceSizeSearchIncomplete: evidence.SourceSizeSearchIncomplete,
+		InfoHash:                   evidence.InfoHash,
+		TorrentPath:                evidence.TorrentPath,
+		TorrentCandidates:          append([]api.ClientTorrentCandidate(nil), evidence.TorrentCandidates...),
+		TorrentDataVerified:        evidence.TorrentDataVerified,
+		TrackerIDs:                 cloneTrackerIDs(evidence.TrackerIDs),
+		FoundTrackerMatch:          evidence.FoundTrackerMatch,
+		TorrentComments:            cloneTorrentMatches(evidence.TorrentComments),
+		PieceSizeConstraint:        evidence.PieceSizeConstraint,
+		FoundPreferredPiece:        evidence.FoundPreferredPiece,
+		MatchedTrackers:            append([]string(nil), evidence.MatchedTrackers...),
+		MetadataMatchedTrackers:    evidence.MetadataMatchedTrackers,
 	}
 	disposition := preparationstate.ClientEvidenceDispositionUnknown
 	switch evidence.Disposition {
@@ -119,7 +136,8 @@ func clientEvidenceSnapshot(input api.PrepareInput, evidence clientdiscovery.Evi
 	case clientdiscovery.DispositionUnavailable:
 		disposition = preparationstate.ClientEvidenceDispositionUnavailable
 	}
-	forced := input.Controls.ForceRecheck != nil && *input.Controls.ForceRecheck && disposition == preparationstate.ClientEvidenceDispositionSearched
+	forced := input.Controls.ForceRecheck != nil &&
+		*input.Controls.ForceRecheck && disposition == preparationstate.ClientEvidenceDispositionSearched
 	return preparationstate.CloneClientEvidenceSnapshot(preparationstate.ClientEvidenceSnapshot{
 		Disposition:   disposition,
 		Policy:        input.Search,
@@ -134,15 +152,23 @@ func (s *Service) HydrateClientEvidence(
 	ctx context.Context,
 	request preparationstate.Request,
 ) (preparationstate.ClientEvidenceSnapshot, error) {
-	files := make([]string, 0, len(request.Manifest.Entries))
-	for _, entry := range request.Manifest.Entries {
-		if entry.Type == api.SourceEntryTypeFile || entry.Type == api.SourceEntryTypePlaylist {
-			files = append(files, entry.Path)
-		}
-	}
 	discType := request.Layout.DiscType
 	if strings.TrimSpace(discType) == "" {
 		discType = request.Manifest.Classification.DiscType
+	}
+	var files []string
+	if discType == "" {
+		_, videos, err := filesystem.CollectVideoFiles(ctx, request.Manifest.SourcePath, false)
+		if err != nil {
+			return preparationstate.ClientEvidenceSnapshot{}, fmt.Errorf("metadata: hydrate client evidence video files: %w", err)
+		}
+		files = videos
+	} else {
+		for _, entry := range request.Manifest.Entries {
+			if entry.Type == api.SourceEntryTypeFile || entry.Type == api.SourceEntryTypePlaylist {
+				files = append(files, entry.Path)
+			}
+		}
 	}
 	evidence, err := s.discoverClientEvidence(ctx, request.Input, request.Manifest.SourcePath, files, discType)
 	if err != nil {

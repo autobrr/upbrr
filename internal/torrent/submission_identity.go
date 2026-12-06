@@ -30,6 +30,19 @@ type SubmissionContentInventory struct {
 	Files []SubmissionContentFile
 }
 
+// ResolveSourceSizeInventory binds comparison evidence to the exact selected local files.
+func ResolveSourceSizeInventory(meta api.TorrentSubject) (SubmissionContentInventory, api.WorkflowFingerprint, error) {
+	inventory, complete, err := ResolveSubmissionContentInventory(meta)
+	if err != nil || !complete {
+		return SubmissionContentInventory{}, "", err
+	}
+	fingerprint, err := api.CanonicalWorkflowFingerprint(inventory)
+	if err != nil {
+		return SubmissionContentInventory{}, "", fmt.Errorf("fingerprint source size inventory: %w", err)
+	}
+	return inventory, fingerprint, nil
+}
+
 // ResolvePackageInventory accounts for the files selected by torrent creation,
 // including deliberate exclusions. Failed enumeration returns an error; a source
 // with no local submitted-content scope has unavailable evidence.

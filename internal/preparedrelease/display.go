@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/description"
+	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -34,6 +35,7 @@ func (m *Module) ResolveDisplay(ctx context.Context, ref api.ReleaseRef) (api.Pr
 		}
 	}
 	display.CanKeepFolder = canKeepSourceFolder(owned)
+	display.ClientTorrents = clientTorrentDisplay(resources.clientEvidence)
 	for _, target := range hdrTargetSubjects(owned) {
 		display.HDRTargets = append(display.HDRTargets, target.Target)
 	}
@@ -48,6 +50,23 @@ func (m *Module) ResolveDisplay(ctx context.Context, ref api.ReleaseRef) (api.Pr
 	}
 	display.MediaInfoHTML = description.RenderMediaInfo(mediaInfo)
 	return display, nil
+}
+
+// clientTorrentDisplay lists compared client torrents by declared sizes and
+// marks the pinned torrent that preparation carries to upload.
+func clientTorrentDisplay(evidence preparationstate.ClientEvidenceSnapshot) *api.ClientTorrentSources {
+	if evidence.Disposition != preparationstate.ClientEvidenceDispositionSearched ||
+		(len(evidence.Result.TorrentSourceSizes) == 0 && !evidence.Result.SourceSizeSearchIncomplete) {
+		return nil
+	}
+	client, hash := "", ""
+	if evidence.Policy.InfoHash != "" && len(evidence.Result.TorrentCandidates) == 1 {
+		client, hash = evidence.Result.TorrentCandidates[0].Client, evidence.Result.TorrentCandidates[0].InfoHash
+	}
+	sources := api.GroupClientTorrents(
+		evidence.Result.TorrentSourceSizes, evidence.Result.TorrentCandidates, client, hash, evidence.Result.SourceSizeSearchIncomplete,
+	)
+	return &sources
 }
 
 // ProjectDisplay builds the canonical provider presentation from stored prepared facts.

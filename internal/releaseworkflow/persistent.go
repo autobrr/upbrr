@@ -441,14 +441,28 @@ func mapPersistentRepositoryError(err error) error {
 	}
 }
 
+// Legacy source-choice actions can contain private save paths in option labels.
+func legacyTorrentSourceAction(action api.RequiredAction) bool {
+	return action.Kind == "select_torrent_source"
+}
+
 func normalizeState(state *State) {
+	for key, receipt := range state.Receipts {
+		current := &receipt.Result
+		if slices.ContainsFunc(current.Workflow.RequiredActions, legacyTorrentSourceAction) ||
+			slices.ContainsFunc(current.Continuation.RequiredActions, legacyTorrentSourceAction) {
+			current.Workflow.RequiredActions = slices.DeleteFunc(current.Workflow.RequiredActions, legacyTorrentSourceAction)
+			current.Continuation.RequiredActions = slices.DeleteFunc(current.Continuation.RequiredActions, legacyTorrentSourceAction)
+			state.Receipts[key] = receipt
+		}
+	}
 	if state.TrackerDecisionMode == "" && state.Composite != nil {
 		state.TrackerDecisionMode = TrackerDecisionModePostDupeGate
 	} else {
 		state.TrackerDecisionMode = normalizeTrackerDecisionMode(state.TrackerDecisionMode)
 	}
 	state.Workflow.RequiredActions = slices.DeleteFunc(state.Workflow.RequiredActions, func(action api.RequiredAction) bool {
-		return action.Kind == api.RequiredActionApproveUpload //nolint:staticcheck // Migrate retained v1 final-approval actions.
+		return legacyTorrentSourceAction(action) || action.Kind == api.RequiredActionApproveUpload //nolint:staticcheck // Migrate retired actions.
 	})
 	if state.Workflow.Status == api.WorkflowStatusBlocked &&
 		!hasPendingRequiredAction(state.Workflow.RequiredActions) &&

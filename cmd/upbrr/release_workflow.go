@@ -557,18 +557,16 @@ func (s *cliWorkflowSession) resolvePlaylistAction(
 	if err != nil {
 		return err
 	}
-	instructions := input.Instructions
-	instructions.Playlist = api.PlaylistInstruction{Set: true, Selected: selected}
-	input.Instructions = instructions
+	input.Instructions.Playlist = api.PlaylistInstruction{Set: true, Selected: selected}
 	// The selection is a user instruction accepted while preparing the current
 	// workflow. Retain that raw instruction for the following composite request;
 	// reconstructing it from provider-resolved facts could change other fields.
-	s.uploadRequest.PlaylistInstruction = cloneCLIPlaylistInstruction(instructions.Playlist)
+	s.uploadRequest.PlaylistInstruction = cloneCLIPlaylistInstruction(input.Instructions.Playlist)
 	return s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
 		IdempotencyKey: s.nextIdempotencyKey("prepare-playlist"),
 		Goal:           api.WorkflowGoalPrepared,
 		Intent: api.WorkflowIntent{
-			FactInstructions: &instructions,
+			FactInstructions: &input.Instructions,
 			Preparation:      &input,
 		},
 	})
@@ -1717,8 +1715,12 @@ func (s *cliWorkflowSession) collectContinuationActionAnswers(
 			// Desired intent or exact upload approval resolves these actions.
 		case api.RequiredActionApproveTrackers:
 			return nil, false, errors.New("upbrr: post-dupe tracker approval requires the composite upload flow")
-		case api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan, api.RequiredActionReprepare,
-			api.RequiredActionConfirmCorrections, api.RequiredActionReviewComparisons:
+		case api.RequiredActionSelectPlaylist,
+			api.RequiredActionSelectMetadata,
+			api.RequiredActionConfirmRescan,
+			api.RequiredActionReprepare,
+			api.RequiredActionConfirmCorrections,
+			api.RequiredActionReviewComparisons:
 			return nil, false, fmt.Errorf("upbrr: release workflow requires action %s: %s", action.Kind, action.Prompt)
 		}
 	}

@@ -1061,7 +1061,7 @@ func (m *Module) runCompositeUpload(
 			}
 		}
 	}
-	if err := m.hydrateCompositePreparedRelease(ctx, ownerID, initial, session, state.PreparationDemand); err != nil {
+	if err := m.hydrateCompositePreparedRelease(ctx, ownerID, initial, state); err != nil {
 		return CommandResult{}, err
 	}
 	for range compositeUploadTransitionLimit {
@@ -1366,8 +1366,7 @@ func (m *Module) hydrateCompositePreparedRelease(
 	ctx context.Context,
 	ownerID string,
 	current CommandResult,
-	session *compositeUploadSession,
-	requirements api.MetadataRequirementSet,
+	state *State,
 ) error {
 	if err := requireCompatibleContinuationPreparation(current.Release); err != nil {
 		return err
@@ -1375,12 +1374,12 @@ func (m *Module) hydrateCompositePreparedRelease(
 	if current.Release == nil {
 		return nil
 	}
-	if session == nil || session.Intent.Preparation == nil {
+	if state.Composite == nil || state.Composite.Intent.Preparation == nil {
 		return fmt.Errorf("%w: composite preparation intent is unavailable", ErrInvalidTransition)
 	}
-	input := *session.Intent.Preparation
+	input := *state.Composite.Intent.Preparation
 	input.SourcePath = current.Release.Release.Source.SourcePath
-	input.MetadataRequirements = requirements
+	input.MetadataRequirements = state.PreparationDemand
 	input.Force = false
 	input.ExternalFreshness = api.ExternalFreshnessReuse
 	input.RequirePrepared = true
@@ -2246,6 +2245,9 @@ func (m *Module) SubmitUploadFeedback(
 		if state.Composite == nil {
 			return CommandResult{}, fmt.Errorf("%w: composite upload session is unavailable", ErrInvalidTransition)
 		}
+		if state.Workflow.Status == api.WorkflowStatusCanceled {
+			return m.Current(ctx, ownerID, workflowID)
+		}
 		compositeReceipt, retained := state.Composite.FeedbackReceipts[feedback.IdempotencyKey]
 		if !retained {
 			return m.Current(ctx, ownerID, workflowID)
@@ -2300,6 +2302,9 @@ func (m *Module) SubmitUploadFeedback(
 	result, err := m.execute(ctx, ownerID, feedbackCommand)
 	if err != nil {
 		return CommandResult{}, err
+	}
+	if result.Workflow.Status == api.WorkflowStatusCanceled {
+		return m.Current(ctx, ownerID, workflowID)
 	}
 	state, err = m.repository.Load(ctx, ownerID, workflowID)
 	if err != nil {

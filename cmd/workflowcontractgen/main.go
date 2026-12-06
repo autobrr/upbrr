@@ -1291,7 +1291,8 @@ func newSchemaBuilder() *schemaBuilder {
 				"reprepare",
 				"reconciliation",
 			),
-			reflect.TypeFor[api.WorkflowStatus](): stringValues("draft", "active", "blocked", "completed", "canceled", "failed"),
+			reflect.TypeFor[api.TorrentSourceSizeStatus](): stringValues("matched", "mismatched", "unavailable"),
+			reflect.TypeFor[api.WorkflowStatus]():          stringValues("draft", "active", "blocked", "completed", "canceled", "failed"),
 			reflect.TypeFor[api.StageStatus](): stringValues(
 				"pending",
 				"queued",
@@ -1453,7 +1454,7 @@ func (b *schemaBuilder) addFields(result *schema, value reflect.Type) {
 			continue
 		}
 		jsonName, options := parseJSONTag(field.Tag.Get("json"))
-		if jsonName == "-" {
+		if jsonName == "-" || field.Tag.Get("openapi") == "-" {
 			continue
 		}
 		if field.Anonymous && jsonName == "" && indirect(field.Type).Kind() == reflect.Struct {

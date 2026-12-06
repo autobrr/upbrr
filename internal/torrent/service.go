@@ -450,6 +450,9 @@ func torrentOverrideEnabled(value *bool) bool {
 // reusableTorrentCandidates returns unique candidate paths in reuse priority
 // order: client-provided, managed temporary, then source-adjacent.
 func reusableTorrentCandidates(tmpRoot string, meta api.TorrentSubject) ([]string, error) {
+	if selected := meta.ConfirmedClientTorrent; selected != nil {
+		return []string{selected.Path}, nil
+	}
 	candidates := make([]string, 0, 3)
 	candidates = appendUniqueTorrentCandidate(candidates, meta.ClientTorrentPath)
 	for _, candidate := range meta.ClientTorrentCandidates {

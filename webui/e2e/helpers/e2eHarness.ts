@@ -24,7 +24,8 @@ export const releaseWorkflowParityFixture = {
   trackerID: "BTN",
   releaseDisplayName: "E2E.Movie.2026.1080p.WEB-DL",
   expectedTrackerUploads: 1,
-  expectedClientSearches: 1,
+  expectedClientSearchesForPreparation: 1,
+  expectedClientSearchesForReviewedUpload: 3,
 } as const;
 
 const png1x1 = Buffer.from(

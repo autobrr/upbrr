@@ -30,6 +30,7 @@ import (
 	"github.com/autobrr/upbrr/internal/metadata/bluraycom"
 	"github.com/autobrr/upbrr/internal/metadata/discparse"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
+	"github.com/autobrr/upbrr/internal/torrent"
 
 	"github.com/autobrr/upbrr/internal/config"
 	pathutil "github.com/autobrr/upbrr/internal/pathing"
@@ -476,13 +477,17 @@ func (s e2eMetadataService) CollectPreparationEvidence(ctx context.Context, requ
 			meta.ClientEvidence = preparationstate.CloneClientEvidenceSnapshot(*request.RetainedClientEvidence)
 		} else {
 			evidence, err := s.clients.Discover(ctx, clientdiscovery.SearchInput{
-				SourcePath:   sourcePath,
-				FileList:     meta.FileList,
-				DiscType:     request.Layout.DiscType,
-				KeepFolder:   input.Policy.KeepFolder,
-				Policy:       input.Search,
-				ForceRecheck: input.Controls.ForceRecheck,
+				SourcePath:         sourcePath,
+				FileList:           meta.FileList,
+				DiscType:           request.Layout.DiscType,
+				KeepFolder:         input.Policy.KeepFolder,
+				Policy:             input.Search,
+				ForceRecheck:       input.Controls.ForceRecheck,
+				CompareSourceSizes: true,
 			})
+			if err == nil {
+				evidence, _, err = clientdiscovery.ResolveSources(evidence, input.Search)
+			}
 			if err != nil {
 				return preparationstate.State{}, fmt.Errorf("e2e metadata: discover client evidence: %w", err)
 			}
@@ -845,13 +850,17 @@ func (s e2eMetadataService) HydrateClientEvidence(
 		discType = request.Manifest.Classification.DiscType
 	}
 	evidence, err := s.clients.Discover(ctx, clientdiscovery.SearchInput{
-		SourcePath:   request.Manifest.SourcePath,
-		FileList:     files,
-		DiscType:     discType,
-		KeepFolder:   request.Input.Policy.KeepFolder,
-		Policy:       request.Input.Search,
-		ForceRecheck: request.Input.Controls.ForceRecheck,
+		SourcePath:         request.Manifest.SourcePath,
+		FileList:           files,
+		DiscType:           discType,
+		KeepFolder:         request.Input.Policy.KeepFolder,
+		Policy:             request.Input.Search,
+		ForceRecheck:       request.Input.Controls.ForceRecheck,
+		CompareSourceSizes: true,
 	})
+	if err == nil {
+		evidence, _, err = clientdiscovery.ResolveSources(evidence, request.Input.Search)
+	}
 	if err != nil {
 		return preparationstate.ClientEvidenceSnapshot{}, fmt.Errorf("e2e metadata: hydrate client evidence: %w", err)
 	}
@@ -885,16 +894,20 @@ func e2eClientEvidenceSnapshot(
 		Policy:        input.Search,
 		ForcedRecheck: forced,
 		Result: api.ClientSearchResult{
-			InfoHash:            evidence.InfoHash,
-			TorrentPath:         evidence.TorrentPath,
-			TorrentCandidates:   append([]api.ClientTorrentCandidate(nil), evidence.TorrentCandidates...),
-			TorrentDataVerified: evidence.TorrentDataVerified,
-			TrackerIDs:          evidence.TrackerIDs,
-			FoundTrackerMatch:   evidence.FoundTrackerMatch,
-			TorrentComments:     evidence.TorrentComments,
-			PieceSizeConstraint: evidence.PieceSizeConstraint,
-			FoundPreferredPiece: evidence.FoundPreferredPiece,
-			MatchedTrackers:     evidence.MatchedTrackers,
+			SourceSizeInventory:        evidence.SourceSizeInventory,
+			TorrentSourceSizes:         evidence.TorrentSourceSizes,
+			SourceSizeSearchIncomplete: evidence.SourceSizeSearchIncomplete,
+			InfoHash:                   evidence.InfoHash,
+			TorrentPath:                evidence.TorrentPath,
+			TorrentCandidates:          append([]api.ClientTorrentCandidate(nil), evidence.TorrentCandidates...),
+			TorrentDataVerified:        evidence.TorrentDataVerified,
+			TrackerIDs:                 evidence.TrackerIDs,
+			FoundTrackerMatch:          evidence.FoundTrackerMatch,
+			TorrentComments:            evidence.TorrentComments,
+			PieceSizeConstraint:        evidence.PieceSizeConstraint,
+			FoundPreferredPiece:        evidence.FoundPreferredPiece,
+			MatchedTrackers:            evidence.MatchedTrackers,
+			MetadataMatchedTrackers:    evidence.MetadataMatchedTrackers,
 		},
 	})
 }
@@ -1083,7 +1096,7 @@ func (s e2eClientService) Inject(ctx context.Context, _ api.ClientSubject, _ api
 }
 
 // SearchPathedTorrents verifies the fake client endpoint and returns stable evidence.
-func (s e2eClientService) SearchPathedTorrents(ctx context.Context, _ api.ClientSubject) (api.ClientSearchResult, error) {
+func (s e2eClientService) SearchPathedTorrents(ctx context.Context, subject api.ClientSubject) (api.ClientSearchResult, error) {
 	endpoint := strings.TrimRight(strings.TrimSpace(s.endpoint), "/")
 	if endpoint == "" {
 		return api.ClientSearchResult{}, errors.New("e2e client: endpoint is required")
@@ -1100,10 +1113,25 @@ func (s e2eClientService) SearchPathedTorrents(ctx context.Context, _ api.Client
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return api.ClientSearchResult{}, fmt.Errorf("e2e client: status %d", resp.StatusCode)
 	}
-	return api.ClientSearchResult{
+	result := api.ClientSearchResult{
 		InfoHash:   "0123456789abcdef0123456789abcdef01234567",
 		TrackerIDs: map[string]string{"btn": "e2e-pathed-id"},
-	}, nil
+	}
+	if subject.CompareSourceSizes {
+		// This endpoint returns no reusable exports. Preserve the inventory
+		// binding so a completed empty scan behaves like the real adapter.
+		_, fingerprint, err := torrent.ResolveSourceSizeInventory(api.TorrentSubject{
+			SourcePath: subject.SourcePath,
+			FileList:   subject.FileList,
+			DiscType:   subject.DiscType,
+			KeepFolder: subject.KeepFolder,
+		})
+		if err != nil {
+			return api.ClientSearchResult{}, fmt.Errorf("e2e client: source size inventory: %w", err)
+		}
+		result.SourceSizeInventory = fingerprint
+	}
+	return result, nil
 }
 
 type e2eDupeService struct {

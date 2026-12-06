@@ -557,6 +557,7 @@ export type WorkflowFacet = Readonly<{
   executeUploads(): Promise<boolean>;
   /** Resolves a supported upload action and resumes the workflow. */
   confirmAction(action: RequiredAction, confirmed?: boolean): Promise<boolean>;
+  /** Settles the current torrent-source decision without submitting an upload. */
   retryFailedUploads(): Promise<boolean>;
   retryClientInjections(): Promise<boolean>;
   invalidateTrackers(trackerIDs: readonly string[], reason: string): Promise<boolean>;

@@ -8810,6 +8810,12 @@ func (m *Module) preparedUploadsForExecution(
 			Recovery:  api.OperationRecoveryReviewAgain,
 		}, ErrInvalidTransition)
 	}
+	if verifier, ok := prepared.execution.(interface{ VerifyTorrentSource(context.Context) error }); ok {
+		if err := verifier.VerifyTorrentSource(ctx); err != nil {
+			_ = prepared.Release()
+			return preparedUploads{}, fmt.Errorf("release workflow recheck reviewed torrent source: %w", err)
+		}
+	}
 	result := *prepared
 	return result, nil
 }
@@ -9485,6 +9491,7 @@ func (m *Module) resolveAction(
 		return CommandResult{}, fmt.Errorf("%w: required action is stale or unknown", ErrInvalidTransition)
 	}
 	action := state.Workflow.RequiredActions[index]
+
 	if action.Kind == api.RequiredActionReprepare {
 		return CommandResult{}, fmt.Errorf("%w: reprepare action must be completed by preparing the release", ErrInvalidTransition)
 	}

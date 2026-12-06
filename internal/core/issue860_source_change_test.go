@@ -558,7 +558,7 @@ func TestPrepareWorkflowTorrentClosesProbeScopeAcrossDiscoveryAndRetry(t *testin
 				input.ClientTorrentPath = candidates[0].Path
 				input.ClientTorrentInfoHash = candidates[0].InfoHash
 			}
-			result, err := builder.prepareWorkflowTorrent(ctx, api.UploadSubject{ClientSearchPerformed: true}, input)
+			result, err := builder.prepareWorkflowTorrent(ctx, api.UploadSubject{ClientSearchPerformed: true}, input, nil)
 			if !errors.Is(err, tc.searchErr) {
 				t.Fatalf("prepareWorkflowTorrent error = %v, want %v", err, tc.searchErr)
 			}
@@ -648,7 +648,7 @@ func TestWorkflowTorrentDiscoveryRetryPersistsVerificationProgress(t *testing.T)
 					ClientTorrentCandidates: []api.ClientTorrentCandidate{known, wrapper},
 					ForceRecheck:            true,
 					TorrentOverrides:        api.TorrentOverrides{NoHash: new(true)},
-				})
+				}, nil)
 				if err != nil {
 					return api.PrepareResult{}, err
 				}
