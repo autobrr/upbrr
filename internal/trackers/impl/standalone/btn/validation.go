@@ -15,7 +15,7 @@ import (
 
 func validationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.ValidationPolicyBinding{
-		ID:    "standalone-btn-constructibility-v10",
+		ID:    "standalone-btn-constructibility-v11",
 		Check: checkRequirements,
 	}
 }

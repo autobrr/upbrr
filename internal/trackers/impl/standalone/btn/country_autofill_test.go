@@ -335,6 +335,21 @@ func TestBTNCountryAutofillRespectsCorrectedOriginalLanguage(t *testing.T) {
 	requireBTNCountryResolution(t, meta, "", true)
 }
 
+func TestBTNCountryAutofillUsesSelectedPackResource(t *testing.T) {
+	meta := btnCountryAutofillSubject()
+	meta.VideoPath = "btn-country-evidence/Example.S01E01.mkv"
+	meta.FileList = []string{meta.VideoPath, "btn-country-evidence/Example.S01E02.mkv"}
+	meta.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
+	meta.LanguageFacts.TrackCoverageComplete = false
+	for index := range meta.LanguageFacts.Tracks {
+		meta.LanguageFacts.Tracks[index].ResourceID = "selected-resource"
+		meta.LanguageFacts.Tracks[index].ManifestFingerprint = "selected-report"
+	}
+	requireBTNCountryResolution(t, meta, "17", false)
+	meta.ProviderMetadata = api.SourceScopedMetadata{}
+	requireBTNCountryResolution(t, meta, "", true)
+}
+
 func TestBTNCountryAutofillCannotResolveIncompletePrimaryEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name   string

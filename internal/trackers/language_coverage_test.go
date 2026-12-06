@@ -140,7 +140,7 @@ func TestPackProgrammeEligibilityPreservesIndependentRules(t *testing.T) {
 		{"original default", "CZ", "language_original_default", nil},
 		{"remux manifest", "PTP", "language_remux_main_default", func(s *api.TrackerValidationSubject) { s.Type = "REMUX" }},
 		{"subtitle coverage", "LUME", "language_subtitle_coverage", func(s *api.TrackerValidationSubject) { s.LanguageFacts.FullSubtitleLanguages = nil }},
-		{"foreign flag evidence", "BTN", "language_primary_evidence", nil},
+		{"selected English primary", "BTN", "", nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			subject := packProgrammeSubject(t)

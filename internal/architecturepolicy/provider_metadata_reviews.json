@@ -732,16 +732,16 @@
     "sha256": "f6a684d3bd8883105ae94d56caa9a1294784a3ad8bc5d12f184ae294799f43e7"
   },
   "internal/trackers/impl/standalone/btn/questionnaire.go:languageQuestionnaire": {
-    "reason": "Reviewed with primary-country resolution: current agreeing origin evidence suppresses only an unanswered original-audio country question; explicit answers, including invalid or empty values, retain review precedence.",
-    "sha256": "4f28f2bb7db460b918bdc55682b0a9d289800e06d51d3d811459844220a708e8"
+    "reason": "Reviewed with primary-country resolution: current agreeing origin evidence suppresses only an unanswered original-audio country question; explicit answers, including invalid or empty values, retain review precedence. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "c16295e795f4022f4c953f43e014bdd6b4e7d0ef1f1e76c61b85ae066387745b"
   },
   "internal/trackers/impl/standalone/btn/rules.go:englishOriginalShow": {
     "reason": "Owner-confirmed definitive-language precedence: verified title corrections govern staff applicability before soundtrack evidence, without rewriting track origins. Identified confirmed original-source language still outranks automatic title inference. When source evidence cannot identify the original-show language, a single spoken language or original/spoken agreement resolves the title; listed English alone cannot make an agreed Japanese title English-original. Unranked multilingual evidence remains unresolved. Regression coverage retains conflicting manual corrections, explicit source origins, unidentified-language gaps, Auto/reset, clears and track-order independence.",
     "sha256": "aafd2e19b3a2d4c1755483c567baaf9713174ab75160e61749740a62368e6f2d"
   },
   "internal/trackers/impl/standalone/btn/rules.go:languageAssessment": {
-    "reason": "Issue 905 preserves known title-dialogue evidence for soundtrack review and country derivation independently of original-show uncertainty. Owner-confirmed staff applicability uses verified title corrections, otherwise affirmative source language before Auto; missing/cleared title evidence keeps the unknown-comparison exemption. Mixed-reference unclassified tracks still require source-bound review even after the country answer. No provider genre selection or primary-country precedence changed.",
-    "sha256": "7bee9da73e8d0ab616eaab10f83a1b98a63545fec663ae42ccabce894e5007bc"
+    "reason": "Issue 905 preserves known title-dialogue evidence for soundtrack review and country derivation independently of original-show uncertainty. Owner-confirmed staff applicability uses verified title corrections, otherwise affirmative source language before Auto; missing/cleared title evidence keeps the unknown-comparison exemption. Mixed-reference unclassified tracks still require source-bound review even after the country answer. No provider genre selection or primary-country precedence changed. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "71b52e8bbf7d43b13353de5574ab7dbf767c32740335d3e6410fe69c352069ea"
   },
   "internal/trackers/impl/standalone/btn/rules.go:languageValidationPolicy": {
     "reason": "Issue 606 source-review audit: source questions and eligibility consume finalized language/source/genre facts and evidence-bound answers; existing current-provider title/year selection and manual metadata/name precedence remain unchanged.",
@@ -756,12 +756,12 @@
     "sha256": "fd1223bd95a910c9441d2bc825567cc7d78c3dadbd4152d221bd847870810e17"
   },
   "internal/trackers/impl/standalone/btn/taxonomy.go:btnLanguagePayload": {
-    "reason": "Non-disc Foreign and country values come only from finalized primary programme evidence and its facts-bound country answer. Full discs retain resolveBTNOriginalLanguage manual precedence and existing provider country selection; conflicting provider, changed-primary and full-disc regression cases verify both paths.",
-    "sha256": "c167e166843a683aa3c0717c800e0950df4e6552f013a0af1a551debe13f8463"
+    "reason": "Non-disc Foreign and country values come only from finalized primary programme evidence and its facts-bound country answer. Full discs retain resolveBTNOriginalLanguage manual precedence and existing provider country selection; conflicting provider, changed-primary and full-disc regression cases verify both paths. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "2730ba8561c07519696d1ccdd150ceb043232808a35ef01b7f9898b3885b1468"
   },
   "internal/trackers/impl/standalone/btn/taxonomy.go:btnOriginalAudioCountryID": {
-    "reason": "BTN co-production majority review: canonical original-language corrections/clears, original-primary-audio evidence, source/generation and provider-ID guards remain authoritative. Every provider with supported origin evidence counts toward the majority total, including co-productions and partly supported lists, while only unambiguous origins cast one country vote. MAL-ID-matched AniList origin participates only for finalized anime. btnPrimaryCountryID still applies explicit answers/clears first; full-disc behavior is unchanged. Regression cases cover both multi-country providers, partial evidence and preserved two-of-three majorities.",
-    "sha256": "f0fa65fc7c35d2e7546a946c74160b841407e23bd73ed75d21f3a5789ba816b6"
+    "reason": "BTN co-production majority review: canonical original-language corrections/clears, original-primary-audio evidence, source/generation and provider-ID guards remain authoritative. Every provider with supported origin evidence counts toward the majority total, including co-productions and partly supported lists, while only unambiguous origins cast one country vote. MAL-ID-matched AniList origin participates only for finalized anime. btnPrimaryCountryID still applies explicit answers/clears first; full-disc behavior is unchanged. Regression cases cover both multi-country providers, partial evidence and preserved two-of-three majorities. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "b0163c888182c4d428d9044e7c96df44ac3ce45eccb68c603c6ef1d69a8fd63f"
   },
   "internal/trackers/impl/standalone/btn/taxonomy.go:btnPrimaryCountryID": {
     "reason": "Explicit evidence-bound country answers take precedence over the reviewed original-audio provider fallback; blank or invalid answers are not silently replaced.",
@@ -816,8 +816,8 @@
     "sha256": "66b2caee30f282136c2528aaac181412fc0a1bde9c9010652478205df686780e"
   },
   "internal/trackers/impl/standalone/btn/validation.go:validationPolicy": {
-    "reason": "Advances the BTN validation policy to v10 for explicit single-episode specials. The binding continues to delegate to checkRequirements.",
-    "sha256": "6d413f22253063c9089f77c37fc887120eccf3871e4c29b820083e307f5f2390"
+    "reason": "Advances the BTN validation policy to v11 so retained projections reflect selected-resource language handling. The binding continues to delegate to checkRequirements and manual metadata precedence is unchanged.",
+    "sha256": "d5f99f11d7592fe539e208afdf14e593eea0e555a00abac3fbf71216f672fe93"
   },
   "internal/trackers/impl/standalone/czt/dupe.go:cztHandler.Search": {
     "reason": "TRACE request logging review: cztSearchQuery continues to apply manual title authority before the unchanged text request.",
