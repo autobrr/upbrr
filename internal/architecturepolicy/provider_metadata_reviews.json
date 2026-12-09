@@ -1528,8 +1528,8 @@
     "sha256": "cf686903ca0b5719509707e74c44830ed34e9445d4b041f3d10e0bdb6c3fb0f4"
   },
   "internal/trackers/impl/unit3d/sites/lume/profile.go:Profile": {
-    "reason": "Enables the shared explicit single-special predicate using finalized season, episode and source-membership facts. Existing provider selectors, manual naming and metadata precedence, site callbacks, and independent eligibility checks remain unchanged.",
-    "sha256": "99faa1d9b536e36cdda64f4c8a045ed9877cc24faeaca06156c8febb8367c2cb"
+    "reason": "Enables full-size image URL rendering in LUME descriptions alongside the existing explicit single-special predicate. Existing provider selectors, manual naming and metadata precedence, site callbacks, and independent eligibility checks remain unchanged.",
+    "sha256": "b528c8198718bcbcbb1c47c082b07be2395bb31b021060521865935d2e3a61cb"
   },
   "internal/trackers/impl/unit3d/sites/oe/validation.go:ValidationPolicy": {
     "reason": "OE applicability review: season acknowledgement now additionally requires canonical TV category. Existing finalized source/codec/package evidence and explicit overrides remain authoritative.",

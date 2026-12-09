@@ -43,6 +43,10 @@ type SiteProfile struct {
 	BuildDescription func(ctx context.Context, meta api.UploadSubject, appConfig config.Config, trackerConfig config.TrackerConfig, logger api.Logger, keptDescription string, menuImages []api.ScreenshotImage, screenshots []api.ScreenshotImage) (string, error)
 	// DescriptionThumbnailSize overrides the shared builder's thumbnail size when positive.
 	DescriptionThumbnailSize int
+	// UseFullSizeImages makes the shared builder embed direct full-size image URLs,
+	// sized in BBCode, instead of hosted thumbnails. It is ignored when
+	// BuildDescription is set; site builders apply their own image policy.
+	UseFullSizeImages bool
 	// UnavailableDescriptionControls excludes section IDs or field names overridden by site rules.
 	UnavailableDescriptionControls []string
 	// KeepDescriptionHDR reports whether the release requires the HDR analysis section.
