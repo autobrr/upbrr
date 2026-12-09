@@ -133,18 +133,27 @@ func TestSearchRejectsLoginFormWithHTTP200(t *testing.T) {
 		t.Fatal(err)
 	}
 	const login = `<form method="post" action="/login.php"><input name="username"><input type="password" name="password"></form>`
-	const results = `<table id="torrent_table"><tr><td><a href="torrents.php?id=42">Synthetic Group</a></td></tr></table>`
+	const results = `<table id="torrent_table">
+	<tr><td><a href="torrents.php?id=42">Synthetic Group A</a></td></tr>
+	<tr><td><a href="torrents.php?id=43">Synthetic Group B</a></td></tr>
+</table>`
+	const matchingGroup = `<table><tr id="torrent42"><td><a onclick="gtoggle()">Synthetic Release</a></td></tr></table>
+<div id="files_42"><table class="filelist_table"><tr><td>Example.Movie.1080p-GRP.mkv</td></tr></table></div>`
 	for _, tc := range []struct {
 		name string
 		page string
+		want string
 	}{
-		{"results", login},
-		{"group", results},
+		{"results", login, dupe.NotRunAuthNotReady},
+		{"session expires during group search", results, dupe.FailureAuthentication},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				page := tc.page
-				if req.URL.Query().Get("id") == "42" {
+				switch req.URL.Query().Get("id") {
+				case "42":
+					page = matchingGroup
+				case "43":
 					page = login
 				}
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(page))}, nil
@@ -154,8 +163,8 @@ func TestSearchRejectsLoginFormWithHTTP200(t *testing.T) {
 				http: client,
 			}
 			meta := api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 555002}}
-			if got := adapter.Search(t.Context(), meta); got.Code() != dupe.NotRunAuthNotReady {
-				t.Fatalf("search returned %q, want %q", got.Code(), dupe.NotRunAuthNotReady)
+			if got := adapter.Search(t.Context(), meta); got.Code() != tc.want {
+				t.Fatalf("search returned %q, want %q", got.Code(), tc.want)
 			}
 		})
 	}

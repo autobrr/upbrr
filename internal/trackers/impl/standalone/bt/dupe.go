@@ -158,7 +158,7 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 		}
 		wg.Wait()
 		if needsLogin {
-			return dupe.NotRun(dupe.NotRunAuthNotReady, "BT authentication required", nil)
+			return dupe.Failed(dupe.FailureAuthentication, "BT session expired during duplicate search", nil)
 		}
 	}
 
