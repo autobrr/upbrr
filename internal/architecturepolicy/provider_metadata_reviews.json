@@ -553,7 +553,7 @@
   },
   "internal/trackers/impl/standalone/bt/dupe.go:dupeSearcher.Search": {
     "reason": "Detects signed-out search and group pages without changing the provider-value helpers, manual metadata precedence, or search filters.",
-    "sha256": "f91a2c981f5c10de679e1d6c66668c0ff4795a0182e58ae092d1e23b0046154c"
+    "sha256": "5af9a5db1306df1c4b037fca655af466522fcb2cbe3bdb0a9de8654ce5a29ea5"
   },
   "internal/trackers/impl/standalone/bt/media.go:resolveRuntime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
