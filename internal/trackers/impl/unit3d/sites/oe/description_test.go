@@ -41,7 +41,7 @@ func TestAudioAnalysisFollowsEvidenceAndMenus(t *testing.T) {
 		"Notes\n\n[spoiler=Audio Plots]\n[img]https://images.example.invalid/audio.png[/img]\n[/spoiler]",
 		[]api.ScreenshotImage{{
 			RawURL: "https://images.example.invalid/menu.png",
-			ImgURL: "https://images.example.invalid/menu.png",
+			ImgURL: "https://images.example.invalid/menu-thumb.png",
 			WebURL: "https://images.example.invalid/menu",
 		}},
 		oeTestScreenshots())
@@ -50,7 +50,9 @@ func TestAudioAnalysisFollowsEvidenceAndMenus(t *testing.T) {
 	}
 	if strings.Index(got, "SVT-AV1 preset=4") >= strings.Index(got, "menu.png") ||
 		strings.Index(got, "menu.png") >= strings.Index(got, "audio.png") ||
-		strings.Index(got, "audio.png") >= strings.Index(got, "one-thumb.png") ||
+		strings.Index(got, "audio.png") >= strings.Index(got, "one.png") ||
+		strings.Contains(got, "menu-thumb.png") ||
+		strings.Contains(got, "one-thumb.png") ||
 		!strings.Contains(got, "[img=350]https://images.example.invalid/audio.png[/img]") {
 		t.Fatalf("audio analysis placement = %q", got)
 	}
@@ -76,13 +78,16 @@ func TestDescriptionOwnsOEMarkupEvidenceAndScreenshots(t *testing.T) {
 		"[spoiler=Template][code]template notes[/code][/spoiler]",
 		"SVT-AV1 preset=4 crf=20", "Example BluRay source; original HDR10 only",
 		"https://images.example/source.png", "https://images.example/encode.png",
-		"[url=https://images.example/one][img=350]https://images.example/one-thumb.png[/img][/url]",
+		"[url=https://images.example/one][img=350]https://images.example/one.png[/img][/url]",
 		"[url=https://images.example/two.png][img=350]https://images.example/two.png[/img][/url]",
 		"[url=https://images.example/three.png][img=350]https://images.example/three.png[/img][/url]",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q from description: %s", want, got)
 		}
+	}
+	if strings.Contains(got, "one-thumb.png") {
+		t.Fatalf("OE must use full-size screenshot URLs instead of hosted thumbnails: %s", got)
 	}
 	if strings.Contains(got, "title-logo") || strings.Contains(got, "[img=900]") || strings.Count(got, "Uploaded by upbrr") != 1 {
 		t.Fatalf("invalid OE logo, image sizing or signature: %s", got)
@@ -110,8 +115,27 @@ func TestDescriptionKeepsExistingLinkedScreenshotWithoutDuplicatingIt(t *testing
 	if strings.Count(got, linkedRaw) != 1 || strings.Contains(got, screenshots[0].ImgURL) {
 		t.Fatalf("existing linked screenshot was duplicated: %s", got)
 	}
-	if !strings.Contains(got, "[img=350]"+screenshots[1].ImgURL+"[/img]") {
-		t.Fatalf("new screenshot did not use its hosted thumbnail: %s", got)
+	if !strings.Contains(got, "[img=350]"+screenshots[1].RawURL+"[/img]") || strings.Contains(got, screenshots[1].ImgURL) {
+		t.Fatalf("new screenshot did not use its full-size URL: %s", got)
+	}
+}
+
+func TestDescriptionReplacesInlineThumbnailWithoutDuplicatingIt(t *testing.T) {
+	screenshots := oeTestScreenshots()
+	const comparison = "[comparison=Source,Encode]https://images.example/one-thumb.png https://images.example/encode.png[/comparison]"
+	kept := "notes [url=" + screenshots[0].WebURL + "][img=350]" + screenshots[0].ImgURL + "[/img][/url] more\n\n" + comparison
+	got, err := buildDescription(t.Context(), oeTestSubject(), config.Config{}, config.TrackerConfig{}, api.NopLogger{}, kept, nil, screenshots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "notes [url="+screenshots[0].WebURL+"][img=350]"+screenshots[0].RawURL+"[/img][/url] more") {
+		t.Errorf("inline thumbnail was not replaced with its full-size URL: %s", got)
+	}
+	if count := strings.Count(got, screenshots[0].RawURL); count != 1 {
+		t.Errorf("inline screenshot rendered %d times: %s", count, got)
+	}
+	if !strings.Contains(got, comparison) || strings.Count(got, screenshots[0].ImgURL) != 1 {
+		t.Errorf("comparison block changed: %s", got)
 	}
 }
 
@@ -155,12 +179,13 @@ func TestDescriptionPreservesComparisonEvidenceMarkup(t *testing.T) {
 func TestAppendMissingScreenshotIgnoresComparisonLink(t *testing.T) {
 	screenshot := api.ScreenshotImage{
 		WebURL: "https://img.example/full",
+		ImgURL: "https://img.example/thumb.png",
 		RawURL: "https://img.example/full.png",
 	}
 	comparison := "[spoiler=Comparisons][url=" + screenshot.WebURL + "][img]" + screenshot.RawURL + "[/img][/url][/spoiler]"
 	description := oeAppendMissingScreenshotLinks(comparison, []api.ScreenshotImage{screenshot}, 350)
-	if !strings.Contains(description, comparison) || strings.Count(description, screenshot.RawURL) != 2 {
-		t.Fatalf("comparison link satisfied separately selected screenshot: %q", description)
+	if !strings.Contains(description, comparison) || strings.Count(description, screenshot.RawURL) != 2 || strings.Contains(description, screenshot.ImgURL) {
+		t.Fatalf("comparison link satisfied separately selected screenshot or used thumbnail: %q", description)
 	}
 }
 

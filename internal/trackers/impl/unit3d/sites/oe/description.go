@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/bbcode"
@@ -50,6 +51,8 @@ func buildDescription(
 	}
 
 	base, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(descriptionunit3d.StripScreenshotBlocks(keptDescription))
+	// Match kept thumbnails to the full-size URLs below so they are not added twice.
+	base = descriptionunit3d.ReplaceThumbnailURLs(base, slices.Concat(menuImages, screenshots))
 	base = descriptionunit3d.PrepareSiteText(base, prepareOEText)
 	meta.DescriptionTemplate = descriptionunit3d.PrepareSiteText(descriptionunit3d.StripScreenshotBlocks(meta.DescriptionTemplate), prepareOEText)
 	meta.DescriptionTemplate = stripOEEvidenceBlocks(meta.DescriptionTemplate)
@@ -67,7 +70,7 @@ func buildDescription(
 		cfg,
 		logger,
 		base,
-		menuImages,
+		descriptionunit3d.FullSizeImages(menuImages),
 		preparedScreenshots,
 	)
 	if err != nil {
@@ -102,7 +105,8 @@ func oeRenderableScreenshots(screenshots []api.ScreenshotImage) ([]api.Screensho
 		if strings.TrimSpace(screenshot.RawURL) == "" {
 			screenshot.RawURL = key
 		}
-		screenshot.ImgURL = cmp.Or(strings.TrimSpace(screenshot.ImgURL), key)
+		// OE requires full-size image URLs sized down in BBCode rather than hosted thumbnails.
+		screenshot.ImgURL = key
 		prepared = append(prepared, screenshot)
 	}
 	if len(prepared) < oeMinimumScreenshots {
@@ -130,7 +134,7 @@ func oeAppendMissingScreenshotLinks(description string, screenshots []api.Screen
 			"[url=%s][img=%d]%s[/img][/url]",
 			screenshot.WebURL,
 			thumbnailSize,
-			cmp.Or(strings.TrimSpace(screenshot.ImgURL), strings.TrimSpace(screenshot.RawURL)),
+			cmp.Or(strings.TrimSpace(screenshot.RawURL), strings.TrimSpace(screenshot.ImgURL)),
 		))
 	}
 	return strings.TrimSpace(description) + "\n\n[center]" + strings.Join(links, "") + "[/center]"
@@ -139,8 +143,7 @@ func oeAppendMissingScreenshotLinks(description string, screenshots []api.Screen
 func oeHasLinkedScreenshot(description string, screenshot api.ScreenshotImage) bool {
 	description = comparison.RemoveComparisonBlocks(description)
 	linkPrefix := "[url=" + screenshot.WebURL + "][img"
-	imgURL := cmp.Or(strings.TrimSpace(screenshot.ImgURL), strings.TrimSpace(screenshot.RawURL))
-	rawURL := strings.TrimSpace(screenshot.RawURL)
+	fullURL := cmp.Or(strings.TrimSpace(screenshot.RawURL), strings.TrimSpace(screenshot.ImgURL))
 	for remaining := description; ; {
 		start := strings.Index(remaining, linkPrefix)
 		if start < 0 {
@@ -152,8 +155,7 @@ func oeHasLinkedScreenshot(description string, screenshot api.ScreenshotImage) b
 			return false
 		}
 		content := remaining[closeTag+1:]
-		if strings.HasPrefix(content, imgURL+"[/img][/url]") ||
-			(rawURL != "" && strings.HasPrefix(content, rawURL+"[/img][/url]")) {
+		if fullURL != "" && strings.HasPrefix(content, fullURL+"[/img][/url]") {
 			return true
 		}
 		remaining = content
