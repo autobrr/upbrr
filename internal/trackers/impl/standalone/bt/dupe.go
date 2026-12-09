@@ -83,6 +83,9 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 	if err != nil {
 		return dupe.Failed(dupe.FailureResponseParse, "BT search html parse failed", err)
 	}
+	if hasBTLoginForm(node) {
+		return dupe.NotRun(dupe.NotRunAuthNotReady, "BT authentication required", nil)
+	}
 
 	torrentTable := findBTNodeByID(node, "torrent_table")
 	if torrentTable == nil {
@@ -100,6 +103,7 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 	if len(groupLinks) > 0 {
 		var mu sync.Mutex
 		var wg sync.WaitGroup
+		var needsLogin bool
 		sem := make(chan struct{}, 5)
 	linkLoop:
 		for groupLink := range groupLinks {
@@ -135,6 +139,12 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 					}
 					return
 				}
+				if strings.Contains(strings.ToLower(groupResp.FinalURL), "login") || hasBTLoginForm(groupNode) {
+					mu.Lock()
+					needsLogin = true
+					mu.Unlock()
+					return
+				}
 
 				var localFound []string
 				processBTGroupPage(groupNode, &localFound)
@@ -147,6 +157,9 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 			}(groupLink)
 		}
 		wg.Wait()
+		if needsLogin {
+			return dupe.NotRun(dupe.NotRunAuthNotReady, "BT authentication required", nil)
+		}
 	}
 
 	var entries []api.DupeEntry
@@ -223,6 +236,14 @@ func resolveBTIMDbIDText(meta api.DuplicateSubject) string {
 		return providerid.IMDb(meta.Identity.IMDBID).Prefixed()
 	}
 	return ""
+}
+
+func hasBTLoginForm(root *html.Node) bool {
+	return findBTNode(root, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "input" &&
+			strings.EqualFold(commonhttp.Attr(n, "type"), "password") &&
+			strings.EqualFold(commonhttp.Attr(n, "name"), "password")
+	}) != nil
 }
 
 func findBTNodeByID(n *html.Node, id string) *html.Node {
