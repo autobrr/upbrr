@@ -70,35 +70,62 @@ func TestDescriptionBuildReplacesInlineThumbnailWithoutDuplicatingIt(t *testing.
 	t.Parallel()
 
 	const comparison = "[comparison=Source,Encode]https://images.example.invalid/one-thumb.png https://images.example.invalid/encode.png[/comparison]"
+	menuImages := []api.ScreenshotImage{{
+		RawURL: "https://images.example.invalid/menu.png",
+		ImgURL: "https://images.example.invalid/menu-thumb.png",
+		WebURL: "https://images.example.invalid/menu",
+	}}
 	screenshots := []api.ScreenshotImage{
 		{
 			RawURL: "https://images.example.invalid/one.png",
 			ImgURL: "https://images.example.invalid/one-thumb.png",
 			WebURL: "https://images.example.invalid/one",
 		},
-		{RawURL: "https://images.example.invalid/two.png"},
+		{
+			RawURL: "https://images.example.invalid/two.png",
+			ImgURL: "https://images.example.invalid/two-thumb.png",
+			WebURL: "https://images.example.invalid/two",
+		},
+		{RawURL: "https://images.example.invalid/three.png"},
 	}
-	kept := "notes [url=https://images.example.invalid/one][img=350]https://images.example.invalid/one-thumb.png[/img][/url] more\n\n" + comparison
+	kept := "notes [url=https://images.example.invalid/one][img=300]https://images.example.invalid/one-thumb.png[/img][/url] " +
+		"[url=https://images.example.invalid/two][img]https://images.example.invalid/two-thumb.png[/img][/url] more\n\n" + comparison
+	subject := api.UploadSubject{
+		DescriptionTemplate: "header [url=https://images.example.invalid/menu][img]https://images.example.invalid/menu-thumb.png[/img][/url]",
+	}
 
 	got, err := unit3d.NewWithProfile(Profile()).RenderDescriptionSample(
 		t.Context(),
-		trackers.DescriptionSample{Assets: trackers.DescriptionAssets{Description: kept, Screenshots: screenshots}},
-		config.DescriptionSettingsConfig{ThumbnailSize: 350},
+		trackers.DescriptionSample{
+			Subject: subject,
+			Assets: trackers.DescriptionAssets{
+				Description: kept,
+				MenuImages:  menuImages,
+				Screenshots: screenshots,
+			},
+		},
+		config.DescriptionSettingsConfig{ThumbnailSize: 400},
 		config.TrackerConfig{},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "notes [url=https://images.example.invalid/one][img=350]https://images.example.invalid/one.png[/img][/url] more") {
-		t.Errorf("inline thumbnail was not replaced with its full-size URL: %q", got)
+	for _, want := range []string{
+		"header [url=https://images.example.invalid/menu][img=400]https://images.example.invalid/menu.png[/img][/url]",
+		"notes [url=https://images.example.invalid/one][img=300]https://images.example.invalid/one.png[/img][/url] [url=https://images.example.invalid/two][img=400]https://images.example.invalid/two.png[/img][/url] more",
+		"[img=400]https://images.example.invalid/three.png[/img]",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in description: %q", want, got)
+		}
 	}
-	if count := strings.Count(got, "https://images.example.invalid/one.png"); count != 1 {
-		t.Errorf("inline screenshot rendered %d times: %q", count, got)
+	for _, rawURL := range []string{"https://images.example.invalid/one.png", "https://images.example.invalid/two.png"} {
+		if count := strings.Count(got, rawURL); count != 1 {
+			t.Errorf("inline screenshot %q rendered %d times: %q", rawURL, count, got)
+		}
 	}
-	if !strings.Contains(got, comparison) || strings.Count(got, "one-thumb.png") != 1 {
-		t.Errorf("comparison block changed: %q", got)
-	}
-	if !strings.Contains(got, "[img=350]https://images.example.invalid/two.png[/img]") {
-		t.Errorf("remaining screenshot missing: %q", got)
+	if !strings.Contains(got, comparison) || strings.Count(got, "one-thumb.png") != 1 ||
+		strings.Contains(got, "two-thumb.png") || strings.Contains(got, "menu-thumb.png") {
+		t.Errorf("thumbnail rewrite leaked or altered comparison block: %q", got)
 	}
 }

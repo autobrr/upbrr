@@ -4,6 +4,7 @@
 package unit3d
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/bbcode/comparison"
@@ -29,9 +30,10 @@ func FullSizeImages(images []api.ScreenshotImage) []api.ScreenshotImage {
 
 // ReplaceThumbnailURLs swaps the known hosted thumbnails of images for their
 // RawURL inside image tags, so builders that embed full-size images recognize
-// screenshots already present in the description. Link targets, unknown images
-// and comparison blocks are unchanged.
-func ReplaceThumbnailURLs(description string, images []api.ScreenshotImage) string {
+// screenshots already present in the description. Unsized [img] tags receive
+// thumbnailSize (defaulting to 350); explicit sizes, link targets, unknown
+// images and comparison blocks are unchanged.
+func ReplaceThumbnailURLs(description string, images []api.ScreenshotImage, thumbnailSize int) string {
 	replacements := make(map[string]string, len(images))
 	for _, image := range images {
 		thumbnail, rawURL := strings.TrimSpace(image.ImgURL), strings.TrimSpace(image.RawURL)
@@ -42,6 +44,9 @@ func ReplaceThumbnailURLs(description string, images []api.ScreenshotImage) stri
 	if len(replacements) == 0 || strings.TrimSpace(description) == "" {
 		return description
 	}
+	if thumbnailSize <= 0 {
+		thumbnailSize = 350
+	}
 	return comparison.MapOutsideBlocks(description, func(fragment string) string {
 		return bbcodeImageTag.ReplaceAllStringFunc(fragment, func(tag string) string {
 			match := bbcodeImageTag.FindStringSubmatchIndex(tag)
@@ -49,7 +54,11 @@ func ReplaceThumbnailURLs(description string, images []api.ScreenshotImage) stri
 			if !ok {
 				return tag
 			}
-			return tag[:match[2]] + rawURL + tag[match[3]:]
+			openTag := tag[:match[2]]
+			if strings.EqualFold(openTag, "[img]") || strings.EqualFold(openTag, "[img=]") {
+				openTag = fmt.Sprintf("[img=%d]", thumbnailSize)
+			}
+			return openTag + rawURL + tag[match[3]:]
 		})
 	})
 }

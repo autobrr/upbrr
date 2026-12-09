@@ -122,20 +122,39 @@ func TestDescriptionKeepsExistingLinkedScreenshotWithoutDuplicatingIt(t *testing
 
 func TestDescriptionReplacesInlineThumbnailWithoutDuplicatingIt(t *testing.T) {
 	screenshots := oeTestScreenshots()
+	screenshots[1].ImgURL = "https://images.example/two-thumb.png"
+	screenshots[1].WebURL = "https://images.example/two"
+	menuImages := []api.ScreenshotImage{{
+		RawURL: "https://images.example/menu.png",
+		ImgURL: "https://images.example/menu-thumb.png",
+		WebURL: "https://images.example/menu",
+	}}
 	const comparison = "[comparison=Source,Encode]https://images.example/one-thumb.png https://images.example/encode.png[/comparison]"
-	kept := "notes [url=" + screenshots[0].WebURL + "][img=350]" + screenshots[0].ImgURL + "[/img][/url] more\n\n" + comparison
-	got, err := buildDescription(t.Context(), oeTestSubject(), config.Config{}, config.TrackerConfig{}, api.NopLogger{}, kept, nil, screenshots)
+	kept := "notes [url=" + screenshots[0].WebURL + "][img=300]" + screenshots[0].ImgURL + "[/img][/url] " +
+		"[url=" + screenshots[1].WebURL + "][img]" + screenshots[1].ImgURL + "[/img][/url] more\n\n" + comparison
+	meta := oeTestSubject()
+	meta.DescriptionTemplate = "header [url=" + menuImages[0].WebURL + "][img]" + menuImages[0].ImgURL + "[/img][/url]"
+	got, err := buildDescription(t.Context(), meta, config.Config{}, config.TrackerConfig{}, api.NopLogger{}, kept, menuImages, screenshots)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "notes [url="+screenshots[0].WebURL+"][img=350]"+screenshots[0].RawURL+"[/img][/url] more") {
-		t.Errorf("inline thumbnail was not replaced with its full-size URL: %s", got)
+	for _, want := range []string{
+		"header [url=" + menuImages[0].WebURL + "][img=350]" + menuImages[0].RawURL + "[/img][/url]",
+		"notes [url=" + screenshots[0].WebURL + "][img=300]" + screenshots[0].RawURL + "[/img][/url] " +
+			"[url=" + screenshots[1].WebURL + "][img=350]" + screenshots[1].RawURL + "[/img][/url] more",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in description: %s", want, got)
+		}
 	}
-	if count := strings.Count(got, screenshots[0].RawURL); count != 1 {
-		t.Errorf("inline screenshot rendered %d times: %s", count, got)
+	for _, rawURL := range []string{screenshots[0].RawURL, screenshots[1].RawURL} {
+		if count := strings.Count(got, rawURL); count != 1 {
+			t.Errorf("inline screenshot %q rendered %d times: %s", rawURL, count, got)
+		}
 	}
-	if !strings.Contains(got, comparison) || strings.Count(got, screenshots[0].ImgURL) != 1 {
-		t.Errorf("comparison block changed: %s", got)
+	if !strings.Contains(got, comparison) || strings.Count(got, screenshots[0].ImgURL) != 1 ||
+		strings.Contains(got, screenshots[1].ImgURL) || strings.Contains(got, menuImages[0].ImgURL) {
+		t.Errorf("thumbnail rewrite leaked or altered comparison block: %s", got)
 	}
 }
 

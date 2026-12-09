@@ -42,8 +42,10 @@ func buildUnit3DDescription(
 		appConfig.Description.ThumbnailSize = profile.DescriptionThumbnailSize
 	}
 	if profile.UseFullSizeImages {
+		images := slices.Concat(menuImages, screenshots)
 		// Match kept thumbnails to the full-size URLs so they are not added twice.
-		keptDescription = descriptionunit3d.ReplaceThumbnailURLs(keptDescription, slices.Concat(menuImages, screenshots))
+		keptDescription = descriptionunit3d.ReplaceThumbnailURLs(keptDescription, images, appConfig.Description.ThumbnailSize)
+		meta.DescriptionTemplate = descriptionunit3d.ReplaceThumbnailURLs(meta.DescriptionTemplate, images, appConfig.Description.ThumbnailSize)
 		menuImages = descriptionunit3d.FullSizeImages(menuImages)
 		screenshots = descriptionunit3d.FullSizeImages(screenshots)
 	}

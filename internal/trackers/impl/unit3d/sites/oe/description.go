@@ -50,20 +50,24 @@ func buildDescription(
 		return "", err
 	}
 
+	cfg := appConfig
+	cfg.Description.AddLogo = false
+	cfg.Description.ThumbnailSize = 350
+
+	images := slices.Concat(menuImages, screenshots)
 	base, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(descriptionunit3d.StripScreenshotBlocks(keptDescription))
 	// Match kept thumbnails to the full-size URLs below so they are not added twice.
-	base = descriptionunit3d.ReplaceThumbnailURLs(base, slices.Concat(menuImages, screenshots))
+	base = descriptionunit3d.ReplaceThumbnailURLs(base, images, cfg.Description.ThumbnailSize)
 	base = descriptionunit3d.PrepareSiteText(base, prepareOEText)
-	meta.DescriptionTemplate = descriptionunit3d.PrepareSiteText(descriptionunit3d.StripScreenshotBlocks(meta.DescriptionTemplate), prepareOEText)
+	meta.DescriptionTemplate = descriptionunit3d.StripScreenshotBlocks(meta.DescriptionTemplate)
+	meta.DescriptionTemplate = descriptionunit3d.ReplaceThumbnailURLs(meta.DescriptionTemplate, images, cfg.Description.ThumbnailSize)
+	meta.DescriptionTemplate = descriptionunit3d.PrepareSiteText(meta.DescriptionTemplate, prepareOEText)
 	meta.DescriptionTemplate = stripOEEvidenceBlocks(meta.DescriptionTemplate)
 	base = appendOEDescriptionEvidence(base, evidence)
 	if audioAnalysis != "" {
 		base = strings.TrimSpace(strings.Join([]string{base, audioAnalysis}, "\n\n"))
 	}
 
-	cfg := appConfig
-	cfg.Description.AddLogo = false
-	cfg.Description.ThumbnailSize = 350
 	description, err := descriptionunit3d.ComposeDescription(
 		ctx,
 		api.NewDescriptionSubject(meta),
