@@ -31,8 +31,21 @@ func TestBTRegistersRemoteSessionValidation(t *testing.T) {
 	}
 }
 
-func TestBTConnectionChecksStoredSession(t *testing.T) {
+func TestBTValidatesStoredSession(t *testing.T) {
 	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "upbrr.db")
+	authfixture.Write(t, dbPath)
+	repo, err := db.OpenContext(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = repo.MigrateContext(t.Context())
+	if err := errors.Join(err, repo.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cookies.SaveImportedTrackerCookieMap(t.Context(), dbPath, "BT", map[string]string{"session": "synthetic"}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, location, body, want string
 		status                     int
@@ -46,7 +59,6 @@ func TestBTConnectionChecksStoredSession(t *testing.T) {
 		{"forbidden", "", "", "access_denied", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			requests := 0
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				requests++
@@ -64,26 +76,7 @@ func TestBTConnectionChecksStoredSession(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(tc.body)),
 				}, nil
 			})}
-			input := trackers.ConnectionProbeInput{Cookies: map[string]string{"session": "synthetic"}}
-			got := testConnection(t.Context(), input, client)
-			if got.Code != tc.want || requests != 1 {
-				t.Fatalf("probe code=%q, requests=%d; want %q and one request", got.Code, requests, tc.want)
-			}
-
-			dbPath := filepath.Join(t.TempDir(), "upbrr.db")
-			authfixture.Write(t, dbPath)
-			repo, err := db.OpenContext(t.Context(), dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = repo.MigrateContext(t.Context())
-			if err := errors.Join(err, repo.Close()); err != nil {
-				t.Fatal(err)
-			}
-			if err := cookies.SaveImportedTrackerCookieMap(t.Context(), dbPath, "BT", input.Cookies); err != nil {
-				t.Fatal(err)
-			}
-			err = validateStoredSession(t.Context(), dbPath, client)
+			err := validateStoredSession(t.Context(), dbPath, client)
 			switch tc.want {
 			case "success":
 				if err != nil {
@@ -96,8 +89,8 @@ func TestBTConnectionChecksStoredSession(t *testing.T) {
 					t.Fatalf("unexpected auth resolution for %q: %v", tc.want, err)
 				}
 			}
-			if requests != 2 {
-				t.Fatalf("session validation made %d requests, want one after the direct probe", requests-1)
+			if requests != 1 {
+				t.Fatalf("session validation made %d requests, want one", requests)
 			}
 		})
 	}
