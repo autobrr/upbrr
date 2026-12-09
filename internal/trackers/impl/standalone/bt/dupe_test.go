@@ -122,6 +122,45 @@ func TestSearchUsesReviewedAnimeCriterion(t *testing.T) {
 	}
 }
 
+func TestSearchRejectsLoginFormWithHTTP200(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cookieDir := filepath.Join(dir, "cookies")
+	if err := os.Mkdir(cookieDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cookieDir, "BT.json"), []byte(`{"session":"synthetic-cookie"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const login = `<form method="post" action="/login.php"><input name="username"><input type="password" name="password"></form>`
+	const results = `<table id="torrent_table"><tr><td><a href="torrents.php?id=42">Synthetic Group</a></td></tr></table>`
+	for _, tc := range []struct {
+		name string
+		page string
+	}{
+		{"results", login},
+		{"group", results},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				page := tc.page
+				if req.URL.Query().Get("id") == "42" {
+					page = login
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(page))}, nil
+			})}
+			adapter := dupeSearcher{
+				cfg:  config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(dir, "upbrr.db")}},
+				http: client,
+			}
+			meta := api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 555002}}
+			if got := adapter.Search(t.Context(), meta); got.Code() != dupe.NotRunAuthNotReady {
+				t.Fatalf("search returned %q, want %q", got.Code(), dupe.NotRunAuthNotReady)
+			}
+		})
+	}
+}
+
 func TestProcessBTGroupPageKeepsFolderBasedPackName(t *testing.T) {
 	t.Parallel()
 

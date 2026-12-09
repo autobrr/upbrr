@@ -552,8 +552,8 @@
     "sha256": "9fd7c220b81e390707354a4e53eac98ea9588652552567c445c88422bbc7539f"
   },
   "internal/trackers/impl/standalone/bt/dupe.go:dupeSearcher.Search": {
-    "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers. Operation-local logger binding leaves these selectors and search filters unchanged.",
-    "sha256": "ffd015cf41fb93b98d3eb9e21b2d34d8bbf10a571dca920decf67324402d6058"
+    "reason": "Detects signed-out search and group pages without changing the provider-value helpers, manual metadata precedence, or search filters.",
+    "sha256": "f91a2c981f5c10de679e1d6c66668c0ff4795a0182e58ae092d1e23b0046154c"
   },
   "internal/trackers/impl/standalone/bt/media.go:resolveRuntime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
