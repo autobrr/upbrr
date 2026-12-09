@@ -38,6 +38,7 @@ func Profile() standalone.Profile {
 		AudioPolicy:           &trackers.AudioPolicy{AllowBloat: true},
 		TorrentIdentityPolicy: &trackers.TorrentIdentityPolicy{TrackerURLPatterns: []string{"t.brasiltracker.org"}},
 		AuthCapability:        authcontract.CookieCapability("BT"),
+		AuthResolver:          resolveAuthSession,
 	}
 }
 
