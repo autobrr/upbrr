@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/httpclient"
 	"github.com/autobrr/upbrr/internal/trackers"
@@ -74,7 +75,11 @@ func submitASCAPI(
 	if result.BodyComplete && (result.StatusCode == http.StatusOK || result.StatusCode == http.StatusCreated) &&
 		json.Unmarshal(result.ProtocolBody, &receipt) == nil {
 		if id := commonhttp.PositiveTorrentID(receipt.ID); id != "" {
-			return ascAcceptedUpload(id, downloadASCAPITorrent(ctx, transport, receipt.DownloadURL, artifactPath, files)), nil
+			acceptedAt := time.Now()
+			registeredPath := downloadASCAPITorrent(ctx, transport, receipt.DownloadURL, artifactPath, files)
+			summary := ascAcceptedUpload(id, registeredPath)
+			summary.AcceptedAt = acceptedAt
+			return summary, nil
 		}
 	}
 	return api.UploadSummary{}, fmt.Errorf("trackers: ASC API upload outcome unknown (HTTP %d); check ASC before retrying", result.StatusCode)

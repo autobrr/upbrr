@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/autobrr/go-torrent/metainfo"
 
@@ -24,31 +25,34 @@ func TestSubmitASCAPI(t *testing.T) {
 	t.Parallel()
 	torrent := ascProtocolTorrent(t, "Synthetic Release", "", metainfo.FileInfo{Path: []string{"video.mkv"}, Length: 1})
 	for _, tc := range []struct {
-		name, receipt string
-		status        int
-		want          submission.Outcome
-		download      bool
+		name, receipt  string
+		status         int
+		want           submission.Outcome
+		downloadStatus int
 	}{
-		{"created", `{"id":42,"download_url":"https://amigos-share.club/torrents/42/download?signature=synthetic"}`, http.StatusCreated, submission.Accepted, true},
-		{"existing receipt", `{"id":"42"}`, http.StatusOK, submission.Accepted, false},
-		{"foreign download", `{"id":42,"download_url":"https://example.invalid/torrent"}`, http.StatusCreated, submission.Accepted, false},
-		{"absent id", `{"status":"pending"}`, http.StatusCreated, submission.Unknown, false},
-		{"redirect", `{}`, http.StatusTemporaryRedirect, submission.Unknown, false},
-		{"bad key", `{}`, http.StatusUnauthorized, submission.Rejected, false},
-		{"invalid screenshot", `{"errors":{"screenshots.0":["synthetic private error"]}}`, http.StatusUnprocessableEntity, submission.Rejected, false},
-		{"ambiguous validation response", `{}`, http.StatusUnprocessableEntity, submission.Unknown, false},
+		{"created", `{"id":42,"download_url":"https://amigos-share.club/torrents/42/download?signature=synthetic"}`, http.StatusCreated, submission.Accepted, http.StatusOK},
+		{"download failed", `{"id":42,"download_url":"https://amigos-share.club/torrents/42/download?signature=synthetic"}`, http.StatusCreated, submission.Accepted, http.StatusNotFound},
+		{"existing receipt", `{"id":"42"}`, http.StatusOK, submission.Accepted, 0},
+		{"foreign download", `{"id":42,"download_url":"https://example.invalid/torrent"}`, http.StatusCreated, submission.Accepted, 0},
+		{"absent id", `{"status":"pending"}`, http.StatusCreated, submission.Unknown, 0},
+		{"redirect", `{}`, http.StatusTemporaryRedirect, submission.Unknown, 0},
+		{"bad key", `{}`, http.StatusUnauthorized, submission.Rejected, 0},
+		{"invalid screenshot", `{"errors":{"screenshots.0":["synthetic private error"]}}`, http.StatusUnprocessableEntity, submission.Rejected, 0},
+		{"ambiguous validation response", `{}`, http.StatusUnprocessableEntity, submission.Unknown, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			postCount, getCount := 0, 0
+			var downloadStartedAt time.Time
 			client := &http.Client{Transport: ascTestTransport(func(req *http.Request) (*http.Response, error) {
 				if req.Method == http.MethodGet {
 					getCount++
+					downloadStartedAt = time.Now()
 					if req.URL.Host != siteHost || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
 						return nil, errors.New("unexpected download URL or credentials")
 					}
 					return &http.Response{
-						StatusCode: http.StatusOK,
+						StatusCode: tc.downloadStatus,
 						Header:     make(http.Header),
 						Body:       io.NopCloser(bytes.NewReader(torrent)),
 					}, nil
@@ -93,17 +97,21 @@ func TestSubmitASCAPI(t *testing.T) {
 			if err != nil && strings.Contains(err.Error(), "synthetic private error") {
 				t.Fatal("API error leaked the raw response")
 			}
-			if postCount != 1 || (getCount == 1) != tc.download || getCount > 1 {
+			if postCount != 1 || (getCount == 1) != (tc.downloadStatus != 0) || getCount > 1 {
 				t.Fatalf("POSTs=%d, downloads=%d", postCount, getCount)
 			}
 			if tc.want == submission.Accepted {
 				if summary.Uploaded != 1 || summary.UploadedTorrents[0].TorrentID != "42" {
 					t.Fatalf("unexpected receipt: %+v", summary)
 				}
-				if (summary.UploadedTorrents[0].TorrentPath != "") != tc.download {
+				if summary.AcceptedAt.IsZero() || (!downloadStartedAt.IsZero() && summary.AcceptedAt.After(downloadStartedAt)) {
+					t.Fatalf("acceptance time %v should be recorded before download %v", summary.AcceptedAt, downloadStartedAt)
+				}
+				downloaded := tc.downloadStatus == http.StatusOK
+				if (summary.UploadedTorrents[0].TorrentPath != "") != downloaded {
 					t.Fatalf("unexpected registered file path: %+v", summary)
 				}
-				if tc.download {
+				if downloaded {
 					content, err := os.ReadFile(path)
 					if err != nil || !bytes.Equal(content, torrent) {
 						t.Fatalf("registered file: %v", err)
