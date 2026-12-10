@@ -4,6 +4,7 @@
 package bt
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -273,14 +274,18 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 	const missingRow = `<table><tr id="torrent102"><td><a onclick="gtoggle()">Season Pack</a></td></tr></table>`
 
 	for _, tc := range []struct {
-		name      string
-		count     string
-		links     string
-		extraHTML string
-		groupBody string
-		complete  bool
-		blocks    bool
-		entries   int
+		name            string
+		count           string
+		links           string
+		extraHTML       string
+		groupBody       string
+		resultSignedOut bool
+		groupSignedOut  bool
+		finalGroupURL   string
+		seasonTwo       bool
+		complete        bool
+		blocks          bool
+		entries         int
 	}{
 		{
 			name:      "only other seasons",
@@ -298,6 +303,44 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 			complete:  true,
 			blocks:    true,
 			entries:   2,
+		},
+		{
+			name:      "overlapping season range needs review",
+			count:     "1 Resultados (Showing first 1 matches)",
+			links:     group42,
+			groupBody: strings.Replace(seasons, ".S02.", ".S01-S03.", 1),
+			seasonTwo: true,
+			entries:   2,
+		},
+		{
+			name:            "otherwise readable results without sign-in",
+			count:           "1 Resultados (Showing first 1 matches)",
+			links:           group42,
+			groupBody:       seasons,
+			resultSignedOut: true,
+			entries:         2,
+		},
+		{
+			name:           "otherwise readable group without sign-in",
+			count:          "1 Resultados (Showing first 1 matches)",
+			links:          group42,
+			groupBody:      seasons,
+			groupSignedOut: true,
+			entries:        2,
+		},
+		{
+			name:          "group response ends at another group",
+			count:         "1 Resultados (Showing first 1 matches)",
+			links:         group42,
+			groupBody:     seasons,
+			finalGroupURL: "/torrents.php?id=99",
+		},
+		{
+			name:          "group response ends at login URL",
+			count:         "1 Resultados (Showing first 1 matches)",
+			links:         group42,
+			groupBody:     seasons,
+			finalGroupURL: "/login.php",
 		},
 		{
 			name:      "truncated count",
@@ -343,21 +386,36 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 			entries:   2,
 		},
 		{
-			name:      "group returns a login page",
-			count:     "1 Resultados (Showing first 1 matches)",
-			links:     group42,
-			groupBody: `<form action="/login.php"><input type="password" name="password"></form>`,
+			name:           "group returns a login page",
+			count:          "1 Resultados (Showing first 1 matches)",
+			links:          group42,
+			groupBody:      `<form action="/login.php"><input type="password" name="password"></form>`,
+			groupSignedOut: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			results := signedIn + `<div class="submit ft_submit"><span>` + tc.count + `</span></div>` +
+			results := `<div class="submit ft_submit"><span>` + tc.count + `</span></div>` +
 				`<table id="torrent_table"><tr id="search_group_results"><td></td></tr><tr><td>` + tc.links +
 				`</td></tr></table>` + tc.extraHTML
+			if !tc.resultSignedOut {
+				results = signedIn + results
+			}
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				page, status := results, http.StatusOK
 				switch req.URL.Query().Get("id") {
 				case "42":
-					page = signedIn + tc.groupBody
+					page = tc.groupBody
+					if !tc.groupSignedOut {
+						page = signedIn + page
+					}
+					if tc.finalGroupURL != "" {
+						finalURL, err := req.URL.Parse(tc.finalGroupURL)
+						if err != nil {
+							return nil, fmt.Errorf("parse fixture final URL: %w", err)
+						}
+						req = req.Clone(req.Context())
+						req.URL = finalURL
+					}
 				case "43":
 					page, status = "", http.StatusServiceUnavailable
 				}
@@ -380,17 +438,22 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 			for _, entry := range entries {
 				candidates = append(candidates, dupe.NormalizeCandidate(entry, "BT"))
 			}
-			evaluation := dupe.Evaluate(api.TrackerDuplicateTarget{
+			target := api.TrackerDuplicateTarget{
 				Names:    []string{"Example.Show.S01.1080p.WEB-DL-GRP"},
 				Category: "TV",
 				Season:   1,
 				Pack:     true,
-			}, candidates, *Profile().DupePolicy, result.SearchEvidence())
+			}
+			if tc.seasonTwo {
+				target.Names = []string{"Example.Show.S02.1080p.WEB-DL-GRP"}
+				target.Season = 2
+			}
+			evaluation := dupe.Evaluate(target, candidates, *Profile().DupePolicy, result.SearchEvidence())
 			if evaluation.Complete != tc.complete || evaluation.Blocks != tc.blocks {
 				t.Fatalf("complete=%t blocks=%t, want complete=%t blocks=%t", evaluation.Complete, evaluation.Blocks, tc.complete, tc.blocks)
 			}
-			if tc.complete && !tc.blocks && evaluation.RequiresAction {
-				t.Fatal("other seasons cannot require duplicate review")
+			if !tc.blocks && evaluation.RequiresAction == tc.complete {
+				t.Fatalf("requires review = %t, want %t", evaluation.RequiresAction, !tc.complete)
 			}
 		})
 	}
