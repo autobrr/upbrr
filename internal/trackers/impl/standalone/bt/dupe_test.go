@@ -141,3 +141,50 @@ func TestProcessBTGroupPageKeepsFolderBasedPackName(t *testing.T) {
 		t.Fatalf("found items = %#v", found)
 	}
 }
+
+func TestSearchCompletenessRequiresExplicitAuthenticatedEmptyResults(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cookieDir := filepath.Join(dir, "cookies")
+	if err := os.Mkdir(cookieDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cookieDir, "BT.json"), []byte(`{"session":"synthetic-cookie"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const session = `<div id="userinfo"><a href="logout.php?auth=fixture">Log out</a></div>`
+	const zeroCount = `<div class="submit ft_submit"><span>0 Resultados (Showing first 0 matches)</span></div>`
+	const noResults = `<div class="box pad"><h2>Sua pesquisa não retornou nenhum resultado.</h2></div>`
+	for _, tc := range []struct {
+		name string
+		page string
+		want bool
+	}{
+		{"explicit empty result", session + zeroCount + noResults, true},
+		{"no authenticated header", zeroCount + noResults, false},
+		{"missing result count", session + noResults, false},
+		{"missing empty result message", session + zeroCount, false},
+		{"next page links remain incomplete", session + zeroCount + noResults + `<a href="?page=2">Next</a>`, false},
+		{"unexpected result link remains incomplete", session + zeroCount + noResults + `<a href="torrents.php?id=42">Group</a>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(tc.page)),
+					Request:    req,
+				}, nil
+			})}
+			adapter := dupeSearcher{
+				cfg:  config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(dir, "upbrr.db")}},
+				http: client,
+			}
+			subject := api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 555002}}
+			evidence := adapter.Search(t.Context(), subject).SearchEvidence()
+			if got := evidence.EffectiveComplete(); got != tc.want {
+				t.Fatalf("effective completeness = %t, want %t (evidence: %+v)", got, tc.want, evidence)
+			}
+		})
+	}
+}

@@ -86,6 +86,14 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 
 	torrentTable := findBTNodeByID(node, "torrent_table")
 	if torrentTable == nil {
+		if btExplicitEmptySearch(node) {
+			return dupe.ResolvedWithSearch(nil, nil, dupe.SearchEvidence{
+				Complete:  true,
+				WorkScope: workScope,
+				Pages:     1,
+				Scope:     "provider_group",
+			})
+		}
 		return btResolved(nil, workScope)
 	}
 
@@ -216,6 +224,39 @@ func btResolved(entries []api.DupeEntry, workScope dupe.WorkScope) dupe.AdapterR
 		Scope:     "provider_group",
 		Warnings:  warnings,
 	})
+}
+
+// btExplicitEmptySearch requires the signed-in header and both empty-state
+// markers. An omitted results table alone also occurs on unexpected pages.
+func btExplicitEmptySearch(root *html.Node) bool {
+	userInfo := findBTNodeByID(root, "userinfo")
+	if userInfo == nil || findBTNode(userInfo, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "a" &&
+			strings.HasPrefix(strings.TrimPrefix(commonhttp.Attr(n, "href"), "/"), "logout.php?auth=")
+	}) == nil {
+		return false
+	}
+
+	var zeroCount, emptyMessage bool
+	contradiction := findBTNode(root, func(n *html.Node) bool {
+		if n.Type != html.ElementNode {
+			return false
+		}
+		switch n.Data {
+		case "span":
+			zeroCount = zeroCount || strings.Join(strings.Fields(extractBTText(n)), " ") == "0 Resultados (Showing first 0 matches)"
+		case "h2":
+			emptyMessage = emptyMessage || strings.Join(strings.Fields(extractBTText(n)), " ") == "Sua pesquisa não retornou nenhum resultado."
+		case "a":
+			link, err := url.Parse(commonhttp.Attr(n, "href"))
+			if err == nil && (link.Path == "" || strings.HasSuffix(link.Path, "/torrents.php") || link.Path == "torrents.php") {
+				query := link.Query()
+				return query.Has("page") || query.Has("id") || commonhttp.Attr(n, "rel") == "next"
+			}
+		}
+		return false
+	})
+	return contradiction == nil && zeroCount && emptyMessage
 }
 
 func resolveBTIMDbIDText(meta api.DuplicateSubject) string {
