@@ -122,7 +122,7 @@ func TestSearchUsesReviewedAnimeCriterion(t *testing.T) {
 	}
 }
 
-func TestSearchRejectsLoginFormWithHTTP200(t *testing.T) {
+func TestSearchFailsWhenAuthenticationIsRequired(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cookieDir := filepath.Join(dir, "cookies")
@@ -140,15 +140,23 @@ func TestSearchRejectsLoginFormWithHTTP200(t *testing.T) {
 	const matchingGroup = `<table><tr id="torrent42"><td><a onclick="gtoggle()">Synthetic Release</a></td></tr></table>
 <div id="files_42"><table class="filelist_table"><tr><td>Example.Movie.1080p-GRP.mkv</td></tr></table></div>`
 	for _, tc := range []struct {
-		name string
-		page string
-		want string
+		name     string
+		page     string
+		redirect bool
 	}{
-		{"results", login, dupe.NotRunAuthNotReady},
-		{"session expires during group search", results, dupe.FailureAuthentication},
+		{name: "login form on results page", page: login},
+		{name: "redirect from results page to login", redirect: true},
+		{name: "session expires during group search", page: results},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if tc.redirect && req.URL.Path == "/torrents.php" {
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": {"/login.php"}},
+						Body:       http.NoBody,
+					}, nil
+				}
 				page := tc.page
 				switch req.URL.Query().Get("id") {
 				case "42":
@@ -156,15 +164,19 @@ func TestSearchRejectsLoginFormWithHTTP200(t *testing.T) {
 				case "43":
 					page = login
 				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(page))}, nil
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(page)),
+					Request:    req,
+				}, nil
 			})}
 			adapter := dupeSearcher{
 				cfg:  config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(dir, "upbrr.db")}},
 				http: client,
 			}
 			meta := api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 555002}}
-			if got := adapter.Search(t.Context(), meta); got.Code() != tc.want {
-				t.Fatalf("search returned %q, want %q", got.Code(), tc.want)
+			if got := adapter.Search(t.Context(), meta); got.Code() != dupe.FailureAuthentication {
+				t.Fatalf("search returned %q, want %q", got.Code(), dupe.FailureAuthentication)
 			}
 		})
 	}

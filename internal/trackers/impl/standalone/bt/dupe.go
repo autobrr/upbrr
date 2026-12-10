@@ -76,7 +76,7 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 		return dupe.Failed(dupe.FailureRequest, "BT search request failed", err)
 	}
 	if strings.Contains(strings.ToLower(resp.FinalURL), "login") {
-		return dupe.NotRun(dupe.NotRunAuthNotReady, "BT authentication required", nil)
+		return dupe.Failed(dupe.FailureAuthentication, "BT authentication required", nil)
 	}
 
 	node, err := html.Parse(strings.NewReader(stringBody))
@@ -84,7 +84,7 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 		return dupe.Failed(dupe.FailureResponseParse, "BT search html parse failed", err)
 	}
 	if hasBTLoginForm(node) {
-		return dupe.NotRun(dupe.NotRunAuthNotReady, "BT authentication required", nil)
+		return dupe.Failed(dupe.FailureAuthentication, "BT authentication required", nil)
 	}
 
 	torrentTable := findBTNodeByID(node, "torrent_table")
