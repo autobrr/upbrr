@@ -565,7 +565,7 @@
   },
   "internal/trackers/impl/standalone/bt/profile.go:Profile": {
     "reason": "Registers stored-session validation. The provider-based naming and upload metadata selection callbacks are unchanged.",
-    "sha256": "16a6b1554973a7f19dfa148f7032737562a279f68870f3f8cd06b9ccb98b24d1"
+    "sha256": "27d001a5f8617f9696e17c58630f7c7980eeb5f676dc43fd9a23b9e56045a689"
   },
   "internal/trackers/impl/standalone/bt/questionnaire.go:buildQuestionnaire": {
     "reason": "Pure projection and upload schema prefer nonempty overview/tag answers to exact-subject localized/base provider defaults. Scoped episode overview and manual genres retain precedence; explicit blanks preserve fallback semantics without reading media files.",
