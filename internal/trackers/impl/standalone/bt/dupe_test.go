@@ -141,3 +141,120 @@ func TestProcessBTGroupPageKeepsFolderBasedPackName(t *testing.T) {
 		t.Fatalf("found items = %#v", found)
 	}
 }
+
+func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cookieDir := filepath.Join(dir, "cookies")
+	if err := os.Mkdir(cookieDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cookieDir, "BT.json"), []byte(`{"session":"synthetic-cookie"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const signedIn = `<div id="userinfo"><a href="logout.php?auth=fixture">Log out</a></div>`
+	const group42 = `<a href="torrents.php?id=42&amp;torrentid=100">Synthetic Group</a>`
+	const group43 = `<a href="torrents.php?id=43">Another Synthetic Group</a>`
+	const seasons = `<table>
+	<tr id="torrent100"><td><a onclick="gtoggle()">Season Pack</a></td></tr>
+	<tr id="torrent101"><td><a onclick="gtoggle()">Season Pack</a></td></tr>
+</table>
+<div id="files_100"><div class="filelist_path">/Example.Show.S02.1080p.WEB-DL-GRP/</div></div>
+<div id="files_101"><div class="filelist_path">/Example.Show.S03.1080p.WEB-DL-GRP/</div></div>`
+	const missingRow = `<table><tr id="torrent102"><td><a onclick="gtoggle()">Season Pack</a></td></tr></table>`
+
+	for _, tc := range []struct {
+		name      string
+		count     string
+		links     string
+		extraHTML string
+		groupBody string
+		complete  bool
+		blocks    bool
+		entries   int
+	}{
+		{
+			name: "only other seasons", count: "1 Resultados (Showing first 1 matches)", links: group42,
+			groupBody: seasons, complete: true, entries: 2,
+		},
+		{
+			name: "same season", count: "1 Resultados (Showing first 1 matches)", links: group42,
+			groupBody: strings.Replace(seasons, ".S02.", ".S01.", 1), complete: true, blocks: true, entries: 2,
+		},
+		{
+			name: "truncated count", count: "2 Resultados (Showing first 1 matches)", links: group42,
+			groupBody: seasons, entries: 2,
+		},
+		{
+			name: "aliased group IDs", count: "2 Resultados (Showing first 2 matches)",
+			links: group42 + `<a href="torrents.php?id=42&amp;action=view">Alias</a>`, groupBody: seasons, entries: 2,
+		},
+		{
+			name: "next page", count: "1 Resultados (Showing first 1 matches)", links: group42,
+			extraHTML: `<a href="?page=2">Next</a>`, groupBody: seasons, entries: 2,
+		},
+		{
+			name: "partial group response", count: "1 Resultados (Showing first 1 matches)", links: group42,
+			groupBody: seasons + missingRow, entries: 2,
+		},
+		{
+			name: "paginated group response", count: "1 Resultados (Showing first 1 matches)", links: group42,
+			groupBody: seasons + `<a href="torrents.php?id=42&amp;page=2">Next</a>`, entries: 2,
+		},
+		{
+			name: "group request fails", count: "2 Resultados (Showing first 2 matches)", links: group42 + group43,
+			groupBody: seasons, entries: 2,
+		},
+		{
+			name: "group returns a login page", count: "1 Resultados (Showing first 1 matches)", links: group42,
+			groupBody: `<form action="/login.php"><input type="password" name="password"></form>`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := signedIn + `<div class="submit ft_submit"><span>` + tc.count + `</span></div>` +
+				`<table id="torrent_table"><tr id="search_group_results"><td></td></tr><tr><td>` + tc.links +
+				`</td></tr></table>` + tc.extraHTML
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				page, status := results, http.StatusOK
+				switch req.URL.Query().Get("id") {
+				case "42":
+					page = signedIn + tc.groupBody
+				case "43":
+					page, status = "", http.StatusServiceUnavailable
+				}
+				return &http.Response{
+					StatusCode: status,
+					Body:       io.NopCloser(strings.NewReader(page)),
+					Request:    req,
+				}, nil
+			})}
+			searcher := dupeSearcher{
+				cfg:  config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(dir, "upbrr.db")}},
+				http: client,
+			}
+			result := searcher.Search(t.Context(), api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 555002}})
+			entries := result.Entries()
+			if len(entries) != tc.entries {
+				t.Fatalf("entries = %v, want %d", entries, tc.entries)
+			}
+			candidates := make([]dupe.TrackerCandidate, 0, len(entries))
+			for _, entry := range entries {
+				candidates = append(candidates, dupe.NormalizeCandidate(entry, "BT"))
+			}
+			evaluation := dupe.Evaluate(api.TrackerDuplicateTarget{
+				Names:    []string{"Example.Show.S01.1080p.WEB-DL-GRP"},
+				Category: "TV",
+				Season:   1,
+				Pack:     true,
+			}, candidates, *Profile().DupePolicy, result.SearchEvidence())
+			if evaluation.Complete != tc.complete || evaluation.Blocks != tc.blocks {
+				t.Fatalf("complete=%t blocks=%t, want complete=%t blocks=%t", evaluation.Complete, evaluation.Blocks, tc.complete, tc.blocks)
+			}
+			if tc.complete && !tc.blocks && evaluation.RequiresAction {
+				t.Fatal("other seasons cannot require duplicate review")
+			}
+		})
+	}
+}
