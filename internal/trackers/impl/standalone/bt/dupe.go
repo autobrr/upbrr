@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,24 +98,25 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 				Scope:     "provider_group",
 			})
 		}
-		return btResolved(nil, workScope)
+		return btResolved(nil, workScope, false)
 	}
 
-	groupLinks := make(map[string]struct{})
-	findBTGroupLinks(torrentTable, groupLinks)
+	groups := make(map[int]struct{})
+	findBTGroupIDs(torrentTable, groups)
 
-	if len(groupLinks) == 0 {
-		return btResolved(nil, workScope)
+	if len(groups) == 0 {
+		return btResolved(nil, workScope, false)
 	}
 
 	var foundItems []string
-	if len(groupLinks) > 0 {
+	var renderedGroups int
+	if len(groups) > 0 {
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		var needsLogin bool
 		sem := make(chan struct{}, 5)
 	linkLoop:
-		for groupLink := range groupLinks {
+		for groupID := range groups {
 			select {
 			case <-ctx.Done():
 				break linkLoop
@@ -122,10 +124,11 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 			}
 
 			wg.Add(1)
-			go func(link string) {
+			go func(id int) {
 				defer wg.Done()
 				defer func() { <-sem }()
 
+				link := "torrents.php?id=" + strconv.Itoa(id)
 				groupResp, groupBody, groupErr := doTextGet(ctx, h.http, baseURL+"/"+link, nil, nil, cookies)
 				if groupErr != nil {
 					if h.logger != nil {
@@ -154,15 +157,21 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 					return
 				}
 
-				var localFound []string
-				processBTGroupPage(groupNode, &localFound)
-
-				if len(localFound) > 0 {
-					mu.Lock()
-					foundItems = append(foundItems, localFound...)
-					mu.Unlock()
+				finalID := btGroupID(groupResp.FinalURL)
+				if groupResp.FinalURL != "" && finalID != id {
+					return
 				}
-			}(groupLink)
+				var localFound []string
+				rendered := processBTGroupPage(groupNode, &localFound) &&
+					finalID == id && btHasSignedInHeader(groupNode) && !btHasPageLinks(groupNode)
+
+				mu.Lock()
+				foundItems = append(foundItems, localFound...)
+				if rendered {
+					renderedGroups++
+				}
+				mu.Unlock()
+			}(groupID)
 		}
 		wg.Wait()
 		if needsLogin {
@@ -180,7 +189,8 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 	if err := ctx.Err(); err != nil {
 		return dupe.Failed(dupe.FailureRequest, "BT search canceled", err)
 	}
-	return btResolved(entries, workScope)
+	complete := renderedGroups == len(groups) && btSearchGroupCountMatches(node, len(groups))
+	return btResolved(entries, workScope, complete)
 }
 
 func animeSearchTitle(meta api.DuplicateSubject) string {
@@ -229,9 +239,13 @@ func animeSearchTitle(meta api.DuplicateSubject) string {
 	}
 }
 
-func btResolved(entries []api.DupeEntry, workScope dupe.WorkScope) dupe.AdapterResult {
-	warnings := []string{"BT search pagination completeness is not evidenced"}
+func btResolved(entries []api.DupeEntry, workScope dupe.WorkScope, complete bool) dupe.AdapterResult {
+	var warnings []string
+	if !complete {
+		warnings = []string{"BT search pagination completeness is not evidenced"}
+	}
 	return dupe.ResolvedWithSearch(entries, nil, dupe.SearchEvidence{
+		Complete:  complete,
 		WorkScope: workScope,
 		Pages:     1,
 		Scope:     "provider_group",
@@ -242,11 +256,7 @@ func btResolved(entries []api.DupeEntry, workScope dupe.WorkScope) dupe.AdapterR
 // btExplicitEmptySearch requires the signed-in header and both empty-state
 // markers. An omitted results table alone also occurs on unexpected pages.
 func btExplicitEmptySearch(root *html.Node) bool {
-	userInfo := findBTNodeByID(root, "userinfo")
-	if userInfo == nil || findBTNode(userInfo, func(n *html.Node) bool {
-		return n.Type == html.ElementNode && n.Data == "a" &&
-			strings.HasPrefix(strings.TrimPrefix(commonhttp.Attr(n, "href"), "/"), "logout.php?auth=")
-	}) == nil {
+	if !btHasSignedInHeader(root) {
 		return false
 	}
 
@@ -303,24 +313,94 @@ func findBTNodeByID(n *html.Node, id string) *html.Node {
 	return nil
 }
 
-func findBTGroupLinks(n *html.Node, links map[string]struct{}) {
+func findBTGroupIDs(n *html.Node, ids map[int]struct{}) {
 	if n.Type == html.ElementNode && n.Data == "a" {
-		href := ""
-		for _, a := range n.Attr {
-			if a.Key == "href" {
-				href = a.Val
-			}
-		}
-		if strings.Contains(href, "torrents.php?id=") && !strings.Contains(href, "torrentid") {
-			links[href] = struct{}{}
+		if id := btGroupID(commonhttp.Attr(n, "href")); id > 0 {
+			ids[id] = struct{}{}
 		}
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		findBTGroupLinks(c, links)
+		findBTGroupIDs(c, ids)
 	}
 }
 
-func processBTGroupPage(n *html.Node, foundItems *[]string) {
+// btGroupID treats a highlighted torrent link as a link to its parent group.
+func btGroupID(href string) int {
+	link, err := url.Parse(href)
+	if err != nil || strings.TrimPrefix(link.Path, "/") != "torrents.php" ||
+		(link.Host != "" && !strings.EqualFold(link.Host, strings.TrimPrefix(baseURL, "https://"))) || link.User != nil ||
+		(link.Scheme != "" && link.Scheme != "https") {
+		return 0
+	}
+	query := link.Query()
+	if action := query.Get("action"); action != "" && action != "view" {
+		return 0
+	}
+	if len(query["id"]) != 1 {
+		return 0
+	}
+	id, err := strconv.Atoi(query.Get("id"))
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+func btHasSignedInHeader(root *html.Node) bool {
+	userInfo := findBTNodeByID(root, "userinfo")
+	return userInfo != nil && findBTNode(userInfo, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "a" &&
+			strings.HasPrefix(strings.TrimPrefix(commonhttp.Attr(n, "href"), "/"), "logout.php?auth=")
+	}) != nil
+}
+
+func btHasPageLinks(root *html.Node) bool {
+	return findBTNode(root, func(n *html.Node) bool {
+		if n.Type != html.ElementNode || (n.Data != "a" && n.Data != "link") {
+			return false
+		}
+		href, err := url.Parse(commonhttp.Attr(n, "href"))
+		if err != nil || (href.Path != "" && strings.TrimPrefix(href.Path, "/") != "torrents.php") {
+			return false
+		}
+		return href.Query().Has("page") || commonhttp.Attr(n, "rel") == "next"
+	}) != nil
+}
+
+var btSearchGroupCountPattern = regexp.MustCompile(`^([0-9]+) Resultados \(Showing first ([0-9]+) matches\)$`)
+
+func btSearchGroupCountMatches(root *html.Node, groups int) bool {
+	if !btHasSignedInHeader(root) || btHasPageLinks(root) {
+		return false
+	}
+	matched := false
+	for _, count := range findBTAllNodes(root, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "span" && hasBTSearchCountContainer(n)
+	}) {
+		rendered := strings.Join(strings.Fields(extractBTText(count)), " ")
+		parts := btSearchGroupCountPattern.FindStringSubmatch(rendered)
+		if len(parts) == 0 {
+			continue
+		}
+		want := strconv.Itoa(groups)
+		if parts[1] != want || parts[2] != want {
+			return false
+		}
+		matched = true
+	}
+	return matched
+}
+
+func hasBTSearchCountContainer(n *html.Node) bool {
+	for parent := n.Parent; parent != nil; parent = parent.Parent {
+		if commonhttp.Attr(parent, "id") == "search_group_results" || hasBTClass(parent, "ft_submit") {
+			return true
+		}
+	}
+	return false
+}
+
+func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
 	trs := findBTAllNodes(n, func(node *html.Node) bool {
 		if node.Type == html.ElementNode && node.Data == "tr" {
 			for _, a := range node.Attr {
@@ -335,7 +415,14 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) {
 		return false
 	})
 
+	before := len(*foundItems)
+	seen := make(map[string]struct{}, len(trs))
 	for _, tr := range trs {
+		id := commonhttp.Attr(tr, "id")
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
 		descLink := findBTNode(tr, func(node *html.Node) bool {
 			if node.Type == html.ElementNode && node.Data == "a" {
 				for _, a := range node.Attr {
@@ -360,13 +447,7 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) {
 			}
 		}
 
-		idVal := ""
-		for _, a := range tr.Attr {
-			if a.Key == "id" {
-				idVal = a.Val
-			}
-		}
-		torrentID := strings.TrimPrefix(idVal, "torrent")
+		torrentID := strings.TrimPrefix(id, "torrent")
 
 		fileDiv := findBTNodeByID(n, "files_"+torrentID)
 		if fileDiv == nil {
@@ -409,6 +490,7 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) {
 			}
 		}
 	}
+	return len(trs) > 0 && len(*foundItems)-before == len(trs)
 }
 
 func findBTNode(n *html.Node, match func(*html.Node) bool) *html.Node {
