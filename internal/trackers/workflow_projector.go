@@ -450,7 +450,8 @@ func applyWorkflowProjectionRequirements(
 	}
 	projection.Artifacts.Description = descriptor.UploadContentMode.UsesDescription()
 	projection.Artifacts.AllowEmptyDescription = descriptor.UploadContentMode == UploadContentModeOptionalDescription
-	projection.Artifacts.ImageHosting = projection.Artifacts.ImageHosting || len(projection.Artifacts.AllowedImageHosts) > 0
+	projection.Artifacts.ImageHosting = projection.Artifacts.ImageHosting ||
+		(descriptor.ImageHost != nil && !projection.Artifacts.LocalScreenshotsOnly) || len(projection.Artifacts.AllowedImageHosts) > 0
 	projection.Artifacts.Torrent = true
 }
 

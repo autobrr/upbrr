@@ -565,7 +565,7 @@
   },
   "internal/trackers/impl/standalone/bt/profile.go:Profile": {
     "reason": "Adds compiled local description layout and sample capabilities. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
-    "sha256": "48269a344aba98ee3cd59fa30cc9ab5020255a52ecbfe1d836f973516ef01bff"
+    "sha256": "9761c19079d68816ef21f6b9867db516b5425c715602fa7c4b24c149dae73d67"
   },
   "internal/trackers/impl/standalone/bt/questionnaire.go:buildQuestionnaire": {
     "reason": "Pure projection and upload schema prefer nonempty overview/tag answers to exact-subject localized/base provider defaults. Scoped episode overview and manual genres retain precedence; explicit blanks preserve fallback semantics without reading media files.",
