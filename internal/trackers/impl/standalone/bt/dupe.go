@@ -245,7 +245,7 @@ func animeSearchTitle(meta api.DuplicateSubject) string {
 
 var btSeasonRangePattern = regexp.MustCompile(`(?i)\bS[0-9]{1,4}(?:` +
 	`[.\s+&–-]*S[0-9]{1,4}|` +
-	`(?:[.\s]*[-–+&][.\s]*|[.\s]+to[.\s]+)[0-9]{1,3})(?:\b|E[0-9])`)
+	`(?:[.\s]*[-–+&][.\s]*|[.\s]+(?:to|through)[.\s]+)[0-9]{1,3})(?:\b|E[0-9])`)
 
 var btSeasonCoordinatePattern = regexp.MustCompile(`(?i)\bS([0-9]{1,4})(?:\b|E[0-9])`)
 
@@ -501,7 +501,7 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
 			return node.Type == html.ElementNode && node.Data == "div" && hasBTClass(node, "filelist_path")
 		})
 		if pathDiv != nil {
-			folderName := strings.Trim(strings.TrimSpace(extractBTText(pathDiv)), "/")
+			folderName := strings.TrimSpace(strings.Trim(strings.TrimSpace(extractBTText(pathDiv)), "/"))
 			if folderName != "" {
 				*foundItems = append(*foundItems, folderName)
 				represented++
