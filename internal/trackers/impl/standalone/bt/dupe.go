@@ -218,7 +218,7 @@ func animeSearchTitle(meta api.DuplicateSubject) string {
 	}
 }
 
-var btSeasonRangePattern = regexp.MustCompile(`(?i)\bS[0-9]{1,4}(?:[.\s+&–-]*S[0-9]{1,4}|[.\s]*[-–+&][.\s]*[0-9]{1,3})(?:\b|E[0-9])`)
+var btSeasonRangePattern = regexp.MustCompile(`(?i)\bS[0-9]{1,4}(?:(?:[.\s+&–-]*|[.\s]+to[.\s]+)S[0-9]{1,4}|[.\s]*[-–+&][.\s]*[0-9]{1,3})(?:\b|E[0-9])`)
 
 func btResolved(entries []api.DupeEntry, workScope dupe.WorkScope, complete bool) dupe.AdapterResult {
 	var warnings []string
