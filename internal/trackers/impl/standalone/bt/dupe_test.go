@@ -313,6 +313,14 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 			entries:   2,
 		},
 		{
+			name:      "season range with to needs review",
+			count:     "1 Resultados (Showing first 1 matches)",
+			links:     group42,
+			groupBody: strings.Replace(seasons, ".S02.", ".S01.to.S03.", 1),
+			seasonTwo: true,
+			entries:   2,
+		},
+		{
 			name:            "otherwise readable results without sign-in",
 			count:           "1 Resultados (Showing first 1 matches)",
 			links:           group42,
