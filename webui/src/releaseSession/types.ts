@@ -113,7 +113,7 @@ export type PreparationIntent = Readonly<{
   playlist: Readonly<{ Set: boolean; Selected: readonly string[]; UseAll: boolean }>;
   /** Manual drafts; absent keys display resolved IDs, while empty values clear the input and are omitted on submission. */
   trackerSourceIDs: Readonly<Record<string, string>>;
-  policy: Readonly<{ keepFolder: boolean; keepImages: boolean; onlyID: boolean }>;
+  policy: Readonly<{ keepFolder: boolean; includeSRT?: boolean; keepImages: boolean; onlyID: boolean }>;
   search: Readonly<{ skip: boolean; client: string }>;
 }>;
 

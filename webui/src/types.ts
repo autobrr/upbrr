@@ -366,6 +366,7 @@ export type PrepareInput = {
   };
   Policy: {
     KeepFolder: boolean;
+    IncludeSRT?: boolean;
     KeepImages?: boolean;
     OnlyID: boolean;
   };

@@ -36,6 +36,9 @@ func normalizePrepareInput(input api.PrepareInput) (normalizedPrepareInput, erro
 		return normalizedPrepareInput{}, err
 	}
 	input.SourcePath = primary
+	if input.Policy.IncludeSRT && !input.Policy.KeepFolder {
+		return normalizedPrepareInput{}, fmt.Errorf("prepared release: including SRT subtitles requires keeping the source folder: %w", internalerrors.ErrInvalidInput)
+	}
 	input.Instructions.Bluray, err = input.Instructions.Bluray.Normalize()
 	if err != nil {
 		return normalizedPrepareInput{}, fmt.Errorf("prepared release: normalize Blu-ray selection: %w", err)

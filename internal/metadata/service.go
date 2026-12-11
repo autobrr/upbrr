@@ -506,7 +506,14 @@ func (s *Service) collectSourceEvidence(ctx context.Context, request preparation
 	release := ParseReleaseInfo(primary)
 	meta.Release = release
 
-	size, err := filesystem.SourceSize(ctx, primary, meta.DiscType, meta.FileList, meta.VideoPath)
+	packageFiles := meta.FileList
+	if request.Input.Policy.IncludeSRT {
+		packageFiles, err = filesWithSRT(request.Manifest, meta.FileList, discType != "" || meta.TVPack)
+		if err != nil {
+			return preparationstate.State{}, err
+		}
+	}
+	size, err := filesystem.SourceSize(ctx, primary, meta.DiscType, packageFiles, meta.VideoPath)
 	if err != nil {
 		return preparationstate.State{}, fmt.Errorf("metadata: source size: %w", err)
 	}
@@ -514,7 +521,7 @@ func (s *Service) collectSourceEvidence(ctx context.Context, request preparation
 	meta.PackageInventory, err = torrent.ResolvePackageInventory(api.TorrentSubject{
 		SourcePath: primary,
 		DiscType:   meta.DiscType,
-		FileList:   meta.FileList,
+		FileList:   packageFiles,
 		KeepFolder: request.Input.Policy.KeepFolder && !meta.TVPack,
 	})
 	if err != nil {

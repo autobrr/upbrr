@@ -405,6 +405,7 @@ func normalizeCompositeUploadRequest(
 		Instructions: instructions,
 		Policy: api.PreparationPolicy{
 			KeepFolder: optionalBool(request.Preparation.Policy.KeepFolder),
+			IncludeSRT: optionalBool(request.Preparation.Policy.IncludeSRT),
 			KeepImages: optionalBool(request.Preparation.Policy.KeepImages),
 			OnlyID:     optionalBool(request.Preparation.Policy.OnlyID),
 		},
@@ -2595,6 +2596,7 @@ func (m *Module) applyCompositeUploadFeedback(
 			state.Composite.Intent.Preparation.Instructions = instructions
 			state.Composite.Intent.Preparation.Policy = api.PreparationPolicy{
 				KeepFolder: optionalBool(command.Response.Preparation.Policy.KeepFolder),
+				IncludeSRT: optionalBool(command.Response.Preparation.Policy.IncludeSRT),
 				KeepImages: optionalBool(command.Response.Preparation.Policy.KeepImages),
 				OnlyID:     optionalBool(command.Response.Preparation.Policy.OnlyID),
 			}

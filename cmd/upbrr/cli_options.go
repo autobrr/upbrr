@@ -49,6 +49,7 @@ type cliOptions struct {
 	NoSeed                     bool
 	SkipAutoTorrent            bool
 	KeepFolder                 bool
+	IncludeSRT                 bool
 	OnlyID                     bool
 	UploadOnly                 bool
 	Category                   string
@@ -243,8 +244,9 @@ func bindUploadFlags(fs *pflag.FlagSet, opts *cliOptions) {
 	fs.BoolVar(&opts.NoSeed, "ns", false, "Do not inject torrent into clients")
 	fs.BoolVar(&opts.SkipAutoTorrent, "skip_auto_torrent", false, "Skip initial torrent-client discovery; BASE reuse still checks clients before hashing")
 	fs.BoolVar(&opts.SkipAutoTorrent, "sat", false, "Skip initial torrent-client discovery; BASE reuse still checks clients before hashing")
-	fs.BoolVar(&opts.KeepFolder, "keep-folder", false, "Keep the supplied folder around one movie or episode video, excluding sidecars")
-	fs.BoolVar(&opts.KeepFolder, "kf", false, "Keep the supplied folder around one movie or episode video, excluding sidecars")
+	fs.BoolVar(&opts.KeepFolder, "keep-folder", false, "Keep the supplied folder around one movie or episode video, excluding sidecars by default")
+	fs.BoolVar(&opts.KeepFolder, "kf", false, "Keep the supplied folder around one movie or episode video, excluding sidecars by default")
+	fs.BoolVar(&opts.IncludeSRT, "include-srt", false, "Include matching SRT subtitles next to the selected video (requires --keep-folder)")
 	fs.BoolVar(&opts.OnlyID, "onlyID", false, "Only grab tracker metadata IDs")
 	fs.BoolVar(&opts.UploadOnly, "upload-only", false, "Upload using prepared metadata cache only")
 	fs.StringVar(&opts.Category, "category", "", "Override category")
@@ -999,7 +1001,7 @@ func cliHelpSections(name string) []helpSection {
 			"desclink",
 		}},
 		{title: "Client and Torrent", names: []string{
-			"client", "qbit-tag", "qbit-cat", "force-recheck", "no-seed", "skip_auto_torrent", "keep-folder", "onlyID", "infohash",
+			"client", "qbit-tag", "qbit-cat", "force-recheck", "no-seed", "skip_auto_torrent", "keep-folder", "include-srt", "onlyID", "infohash",
 			"max-piece-size", "nohash", "rehash",
 		}},
 	}
@@ -1112,6 +1114,7 @@ func buildCLIRequest(opts cliOptions, visited map[string]bool, paths []string, d
 			NoSeed:                 opts.NoSeed,
 			SkipAutoTorrent:        opts.SkipAutoTorrent,
 			KeepFolder:             opts.KeepFolder,
+			IncludeSRT:             opts.IncludeSRT,
 			OnlyID:                 opts.OnlyID,
 			CaptureDVDMenus:        opts.GetDVDMenus,
 			HDRAnalysis:            cliHDRUploadRequest(opts),

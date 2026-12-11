@@ -783,6 +783,7 @@ func (m *Module) retainedClientEvidence(
 	defer m.mu.RUnlock()
 	current, ok := m.envelopes[canonicalSourceKey(input.SourcePath)]
 	if !ok || current.result.Release.Generation != generation || current.resources.policy.KeepFolder != input.Policy.KeepFolder ||
+		current.resources.policy.IncludeSRT != input.Policy.IncludeSRT ||
 		current.result.Release.Compatibility.SourceFingerprint != compatibility.SourceFingerprint ||
 		current.resources.playlist.Set != input.Instructions.Playlist.Set || current.resources.playlist.UseAll != input.Instructions.Playlist.UseAll ||
 		!slices.Equal(current.resources.playlist.Selected, input.Instructions.Playlist.Selected) ||

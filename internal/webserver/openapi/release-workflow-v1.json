@@ -7357,6 +7357,9 @@
       "PreparationPolicy": {
         "type": "object",
         "properties": {
+          "IncludeSRT": {
+            "type": "boolean"
+          },
           "KeepFolder": {
             "type": "boolean"
           },
@@ -9978,6 +9981,16 @@
       "ReleaseWorkflowUploadPolicy": {
         "type": "object",
         "properties": {
+          "includeSrt": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "keepFolder": {
             "anyOf": [
               {
@@ -14581,6 +14594,9 @@
                 "type": "null"
               }
             ]
+          },
+          "IncludeSRT": {
+            "type": "boolean"
           },
           "InteractionMode": {
             "$ref": "#/components/schemas/InteractionMode"

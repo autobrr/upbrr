@@ -40,6 +40,7 @@ func MapPreparationRequest(request Request, intent PreparationIntent) (PrepareIn
 		},
 		Policy: PreparationPolicy{
 			KeepFolder: request.Options.KeepFolder,
+			IncludeSRT: request.Options.IncludeSRT,
 			KeepImages: request.Options.KeepImages,
 			OnlyID:     request.Options.OnlyID,
 		},

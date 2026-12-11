@@ -37,12 +37,16 @@ func (m *Module) ResolveUploadSubject(ctx context.Context, input api.UploadSubje
 	if len(fileList) == 0 {
 		fileList = manifestFiles(release.Source)
 	}
+	if resources.policy.IncludeSRT {
+		fileList = append([]string(nil), release.Source.PackageInventory.Files...)
+	}
 	selectedPlaylists := clonePreparedPlaylists(resources.selectedBDMVPlaylists)
 	if len(selectedPlaylists) == 0 {
 		selectedPlaylists = clonePreparedPlaylists(release.Source.SelectedPlaylists)
 	}
 	options := input.Options
 	options.KeepFolder = resources.policy.KeepFolder
+	options.IncludeSRT = resources.policy.IncludeSRT
 	subject := api.UploadSubject{
 		PackageInventory:            release.Source.PackageInventory.Clone(),
 		MediaFileFacts:              release.Media.MediaFileFacts.Clone(),
@@ -184,6 +188,9 @@ func canKeepSourceFolder(owned envelope) bool {
 	files := owned.resources.fileList
 	if len(files) == 0 {
 		files = manifestFiles(release.Source)
+		if owned.resources.policy.IncludeSRT {
+			files = []string{owned.resources.videoPath}
+		}
 	}
 	if len(files) != 1 || !filesystem.IsVideoFile(files[0]) || !pathutil.SamePath(filepath.Dir(files[0]), release.Source.SourcePath) {
 		return false

@@ -115,6 +115,8 @@ type PlaylistInstruction struct {
 // canonical fact derivation and therefore participates in compatibility.
 type PreparationPolicy struct {
 	KeepFolder bool
+	// IncludeSRT includes matching SRT files beside the single video retained in its folder.
+	IncludeSRT bool `json:",omitempty"`
 	// KeepImages preserves tracker-sourced images while collecting metadata evidence.
 	KeepImages bool
 	OnlyID     bool

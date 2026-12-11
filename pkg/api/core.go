@@ -51,6 +51,7 @@ type UploadOptions struct {
 	SkipAutoTorrent bool
 	OnlyID          bool
 	KeepFolder      bool
+	IncludeSRT      bool `json:",omitempty"`
 	KeepImages      bool
 	// CaptureDVDMenus requests automatic menu capture for DVD inputs before review or upload.
 	CaptureDVDMenus bool

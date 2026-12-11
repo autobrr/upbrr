@@ -23,7 +23,11 @@ func (s *Service) collectClientEvidence(
 	state preparationstate.State,
 ) (preparationstate.State, error) {
 	step := progress.Begin(ctx, "Search configured torrent clients")
-	evidence, err := s.discoverClientEvidence(ctx, input, state.SourcePath, state.FileList, state.DiscType)
+	files := state.FileList
+	if input.Policy.IncludeSRT {
+		files = state.PackageInventory.Files
+	}
+	evidence, err := s.discoverClientEvidence(ctx, input, state.SourcePath, files, state.DiscType)
 	unavailable := err != nil || evidence.Disposition == clientdiscovery.DispositionUnavailable
 	message := "Client discovery complete."
 	if err != nil {
@@ -168,6 +172,13 @@ func (s *Service) HydrateClientEvidence(
 			if entry.Type == api.SourceEntryTypeFile || entry.Type == api.SourceEntryTypePlaylist {
 				files = append(files, entry.Path)
 			}
+		}
+	}
+	if request.Input.Policy.IncludeSRT {
+		var err error
+		files, err = filesWithSRT(request.Manifest, files, discType != "")
+		if err != nil {
+			return preparationstate.ClientEvidenceSnapshot{}, err
 		}
 	}
 	evidence, err := s.discoverClientEvidence(ctx, request.Input, request.Manifest.SourcePath, files, discType)

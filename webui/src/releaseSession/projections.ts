@@ -122,6 +122,7 @@ export const workflowPrepareInput = (input: PrepareInput): WorkflowPrepareInput 
   Instructions: workflowFactInstructions(input.Instructions),
   Policy: {
     KeepFolder: input.Policy.KeepFolder,
+    ...(input.Policy.IncludeSRT ? { IncludeSRT: true } : {}),
     KeepImages: input.Policy.KeepImages ?? false,
     OnlyID: input.Policy.OnlyID,
   },
@@ -361,6 +362,7 @@ export const preparationInputForWorkflow = (
   },
   Policy: {
     KeepFolder: intent.policy.keepFolder,
+    ...(intent.policy.keepFolder && intent.policy.includeSRT ? { IncludeSRT: true } : {}),
     KeepImages: intent.policy.keepImages,
     OnlyID: intent.policy.onlyID,
   },
@@ -390,6 +392,7 @@ export const preparationIntentFromInput = (input: PrepareInput): PreparationInte
   trackerSourceIDs: { ...(input.Instructions.TrackerIDs || {}) },
   policy: {
     keepFolder: input.Policy.KeepFolder,
+    ...(input.Policy.IncludeSRT ? { includeSRT: true } : {}),
     keepImages: input.Policy.KeepImages ?? false,
     onlyID: input.Policy.OnlyID,
   },

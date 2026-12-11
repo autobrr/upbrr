@@ -845,8 +845,8 @@ func TestBuildCLIRequestCaptureDVDMenus(t *testing.T) {
 	}
 }
 
-func TestBuildCLIRequestKeepFolder(t *testing.T) {
-	opts, visited, paths, err := parseCLIOptions([]string{"-kf", "movie-folder"})
+func TestBuildCLIRequestKeepFolderWithSRT(t *testing.T) {
+	opts, visited, paths, err := parseCLIOptions([]string{"-kf", "--include-srt", "movie-folder"})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -857,8 +857,8 @@ func TestBuildCLIRequestKeepFolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build request: %v", err)
 	}
-	if !req.Options.KeepFolder {
-		t.Fatalf("expected keep-folder to propagate, got %#v", req.Options)
+	if !req.Options.KeepFolder || !req.Options.IncludeSRT {
+		t.Fatalf("expected keep-folder and include-srt to propagate, got %#v", req.Options)
 	}
 }
 

@@ -1413,6 +1413,7 @@ func compositeCLINumericID(value *int) *api.ReleaseWorkflowUploadNumericID {
 func compositeCLIPolicy(policy api.PreparationPolicy) api.ReleaseWorkflowUploadPolicy {
 	return api.ReleaseWorkflowUploadPolicy{
 		KeepFolder: new(policy.KeepFolder),
+		IncludeSRT: new(policy.IncludeSRT),
 		KeepImages: new(policy.KeepImages),
 		OnlyID:     new(policy.OnlyID),
 	}

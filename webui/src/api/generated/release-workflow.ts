@@ -1884,6 +1884,7 @@ export type PreparationDiagnostic = Readonly<{
 export type PreparationIntent = string;
 
 export type PreparationPolicy = Readonly<{
+  IncludeSRT?: boolean;
   KeepFolder: boolean;
   KeepImages: boolean;
   OnlyID: boolean;
@@ -2423,6 +2424,7 @@ export type ReleaseWorkflowUploadPlaylistSelection = Readonly<{
 }>;
 
 export type ReleaseWorkflowUploadPolicy = Readonly<{
+  includeSrt?: boolean | null;
   keepFolder?: boolean | null;
   keepImages?: boolean | null;
   onlyId?: boolean | null;
@@ -3578,6 +3580,7 @@ export type UploadOptions = Readonly<{
   CaptureDVDMenus: boolean;
   HDRAnalysis?: HDRAnalysisRequest | null;
   HDRComparisonSelection?: HDRComparisonSelection | null;
+  IncludeSRT?: boolean;
   InteractionMode: InteractionMode;
   KeepFolder: boolean;
   KeepImages: boolean;

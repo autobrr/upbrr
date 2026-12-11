@@ -289,7 +289,9 @@ Client and Torrent:
   -skip_auto_torrent, --skip_auto_torrent, -sat
       Skip initial torrent-client discovery; BASE reuse still checks clients before hashing
   -keep-folder, --keep-folder, -kf
-      Keep the supplied folder around one movie or episode video, excluding sidecars
+      Keep the supplied folder around one movie or episode video, excluding sidecars by default
+  -include-srt, --include-srt
+      Include matching SRT subtitles next to the selected video (requires --keep-folder)
   -onlyID, --onlyID
       Only grab tracker metadata IDs
   -infohash, --infohash string

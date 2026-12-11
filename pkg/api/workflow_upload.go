@@ -204,6 +204,7 @@ type ReleaseWorkflowUploadPlaylist struct {
 // ReleaseWorkflowUploadPolicy controls canonical preparation compatibility.
 type ReleaseWorkflowUploadPolicy struct {
 	KeepFolder *bool `json:"keepFolder,omitempty"`
+	IncludeSRT *bool `json:"includeSrt,omitempty"`
 	KeepImages *bool `json:"keepImages,omitempty"`
 	OnlyID     *bool `json:"onlyId,omitempty"`
 }
