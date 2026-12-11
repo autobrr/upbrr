@@ -4,9 +4,12 @@
 package bt
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"strings"
+
+	"golang.org/x/net/html"
 
 	"github.com/autobrr/upbrr/internal/connectiontest"
 	"github.com/autobrr/upbrr/internal/trackers"
@@ -23,10 +26,7 @@ func testConnection(ctx context.Context, input trackers.ConnectionProbeInput, cl
 	readClient.Jar = nil
 	var loginRedirect bool
 	readClient.CheckRedirect = func(next *http.Request, _ []*http.Request) error {
-		target := next.URL
-		port := target.Port()
-		loginRedirect = target.Scheme == "https" && strings.EqualFold(target.Hostname(), siteHost) &&
-			target.User == nil && (port == "" || port == "443") && target.EscapedPath() == "/login.php"
+		loginRedirect = isBTLoginURL(next.URL.String())
 		return http.ErrUseLastResponse
 	}
 	headers := connectiontest.CookieHeaders(input.Cookies)
@@ -39,13 +39,17 @@ func testConnection(ctx context.Context, input trackers.ConnectionProbeInput, cl
 		return failure
 	}
 	lower := strings.ToLower(string(body))
-	match := authPattern.FindSubmatch(body)
 	if strings.Contains(lower, "cf-chl-") || strings.Contains(lower, "challenge-platform") {
 		return connectiontest.UnexpectedResponse()
 	}
-	if strings.Contains(lower, `name="password"`) || strings.Contains(lower, "name='password'") {
+	node, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return connectiontest.UnexpectedResponse()
+	}
+	if hasBTLoginForm(node) {
 		return btAuthenticationRequired()
 	}
+	match := authPattern.FindSubmatch(body)
 	if len(match) < 2 || strings.TrimSpace(string(match[1])) == "" {
 		return connectiontest.UnexpectedResponse()
 	}

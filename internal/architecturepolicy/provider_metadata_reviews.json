@@ -553,7 +553,7 @@
   },
   "internal/trackers/impl/standalone/bt/dupe.go:dupeSearcher.Search": {
     "reason": "Detects signed-out and explicit empty search responses without changing the provider-value helpers, manual metadata precedence, or search filters.",
-    "sha256": "dcd7fc62374126a65b167d6c68283a7d3fde4cc457f59eb4e86ac720c4cd8c2c"
+    "sha256": "81e49d68e9026b06b1a72b6f4da0c44f1c3eb50a87634234191787108d4337a2"
   },
   "internal/trackers/impl/standalone/bt/media.go:resolveRuntime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",

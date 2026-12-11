@@ -73,11 +73,11 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 	baseURL := trackerBaseURL(h.cfg, "BT", "https://brasiltracker.org")
 
 	resp, stringBody, err := doTextGet(ctx, h.http, baseURL+"/torrents.php", url.Values{"searchstr": {searchStr}}, nil, cookies)
+	if isBTLoginURL(resp.FinalURL) {
+		return dupe.Failed(dupe.FailureAuthentication, "BT authentication required", nil)
+	}
 	if err != nil || !resp.ok() {
 		return dupe.Failed(dupe.FailureRequest, "BT search request failed", err)
-	}
-	if strings.Contains(strings.ToLower(resp.FinalURL), "login") {
-		return dupe.Failed(dupe.FailureAuthentication, "BT authentication required", nil)
 	}
 
 	node, err := html.Parse(strings.NewReader(stringBody))
@@ -88,17 +88,13 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 		return dupe.Failed(dupe.FailureAuthentication, "BT authentication required", nil)
 	}
 
+	query, validURL := btResponseQuery(resp.FinalURL, "/torrents.php")
+	matchesSearch := validURL && !query.Has("page") &&
+		len(query["searchstr"]) == 1 && query.Get("searchstr") == searchStr
+
 	torrentTable := findBTNodeByID(node, "torrent_table")
 	if torrentTable == nil {
-		if btExplicitEmptySearch(node) {
-			return dupe.ResolvedWithSearch(nil, nil, dupe.SearchEvidence{
-				Complete:  true,
-				WorkScope: workScope,
-				Pages:     1,
-				Scope:     "provider_group",
-			})
-		}
-		return btResolved(nil, workScope, false)
+		return btResolved(nil, workScope, matchesSearch && btExplicitEmptySearch(node))
 	}
 
 	groups := make(map[int]struct{})
@@ -130,6 +126,12 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 
 				link := "torrents.php?id=" + strconv.Itoa(id)
 				groupResp, groupBody, groupErr := doTextGet(ctx, h.http, baseURL+"/"+link, nil, nil, cookies)
+				if isBTLoginURL(groupResp.FinalURL) {
+					mu.Lock()
+					needsLogin = true
+					mu.Unlock()
+					return
+				}
 				if groupErr != nil {
 					if h.logger != nil {
 						h.logger.Debugf("BT group link request failed for %s: %v", link, groupErr)
@@ -150,7 +152,7 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 					}
 					return
 				}
-				if strings.Contains(strings.ToLower(groupResp.FinalURL), "login") || hasBTLoginForm(groupNode) {
+				if hasBTLoginForm(groupNode) {
 					mu.Lock()
 					needsLogin = true
 					mu.Unlock()
@@ -161,8 +163,10 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 				if groupResp.FinalURL != "" && finalID != id {
 					return
 				}
+				groupQuery, validURL := btResponseQuery(groupResp.FinalURL, "/torrents.php")
 				var localFound []string
 				rendered := processBTGroupPage(groupNode, &localFound) &&
+					validURL && !groupQuery.Has("page") &&
 					finalID == id && btHasSignedInHeader(groupNode) && !btHasPageLinks(groupNode)
 
 				mu.Lock()
@@ -189,7 +193,7 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 	if err := ctx.Err(); err != nil {
 		return dupe.Failed(dupe.FailureRequest, "BT search canceled", err)
 	}
-	complete := renderedGroups == len(groups) && btSearchGroupCountMatches(node, len(groups))
+	complete := matchesSearch && renderedGroups == len(groups) && btSearchGroupCountMatches(node, len(groups))
 	return btResolved(entries, workScope, complete)
 }
 
@@ -239,15 +243,31 @@ func animeSearchTitle(meta api.DuplicateSubject) string {
 	}
 }
 
-var btSeasonRangePattern = regexp.MustCompile(`(?i)\bS[0-9]{1,4}(?:(?:[.\s+&–-]*|[.\s]+to[.\s]+)S[0-9]{1,4}|[.\s]*[-–+&][.\s]*[0-9]{1,3})(?:\b|E[0-9])`)
+var btSeasonRangePattern = regexp.MustCompile(`(?i)\bS[0-9]{1,4}(?:` +
+	`[.\s+&–-]*S[0-9]{1,4}|` +
+	`(?:[.\s]*[-–+&][.\s]*|[.\s]+to[.\s]+)[0-9]{1,3})(?:\b|E[0-9])`)
+
+var btSeasonCoordinatePattern = regexp.MustCompile(`(?i)\bS([0-9]{1,4})(?:\b|E[0-9])`)
+
+func btHasAmbiguousSeasonCoverage(entry api.DupeEntry) bool {
+	name := strings.ReplaceAll(entry.Name, "_", ".")
+	if btSeasonRangePattern.MatchString(name) {
+		return true
+	}
+	coordinates := btSeasonCoordinatePattern.FindAllStringSubmatch(name, -1)
+	for i := 1; i < len(coordinates); i++ {
+		if strings.TrimLeft(coordinates[i][1], "0") != strings.TrimLeft(coordinates[0][1], "0") {
+			return true
+		}
+	}
+	return false
+}
 
 func btResolved(entries []api.DupeEntry, workScope dupe.WorkScope, complete bool) dupe.AdapterResult {
 	var warnings []string
 	if !complete {
 		warnings = []string{"BT search pagination completeness is not evidenced"}
-	} else if slices.ContainsFunc(entries, func(entry api.DupeEntry) bool {
-		return btSeasonRangePattern.MatchString(strings.ReplaceAll(entry.Name, "_", "."))
-	}) {
+	} else if slices.ContainsFunc(entries, btHasAmbiguousSeasonCoverage) {
 		// The evaluator cannot prove that a range's later seasons are disjoint.
 		complete = false
 		warnings = []string{"BT search includes a torrent with ambiguous multi-season coverage"}
@@ -264,30 +284,44 @@ func btResolved(entries []api.DupeEntry, workScope dupe.WorkScope, complete bool
 // btExplicitEmptySearch requires the signed-in header and both empty-state
 // markers. An omitted results table alone also occurs on unexpected pages.
 func btExplicitEmptySearch(root *html.Node) bool {
-	if !btHasSignedInHeader(root) {
+	if !btSearchGroupCountMatches(root, 0) {
 		return false
 	}
-
-	var zeroCount, emptyMessage bool
-	contradiction := findBTNode(root, func(n *html.Node) bool {
-		if n.Type != html.ElementNode {
+	emptyMessage := findBTNode(root, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "h2" &&
+			strings.Join(strings.Fields(extractBTText(n)), " ") == "Sua pesquisa não retornou nenhum resultado."
+	})
+	unexpectedGroup := findBTNode(root, func(n *html.Node) bool {
+		if n.Type != html.ElementNode || n.Data != "a" {
 			return false
 		}
-		switch n.Data {
-		case "span":
-			zeroCount = zeroCount || strings.Join(strings.Fields(extractBTText(n)), " ") == "0 Resultados (Showing first 0 matches)"
-		case "h2":
-			emptyMessage = emptyMessage || strings.Join(strings.Fields(extractBTText(n)), " ") == "Sua pesquisa não retornou nenhum resultado."
-		case "a":
-			link, err := url.Parse(commonhttp.Attr(n, "href"))
-			if err == nil && (link.Path == "" || strings.HasSuffix(link.Path, "/torrents.php") || link.Path == "torrents.php") {
-				query := link.Query()
-				return query.Has("page") || query.Has("id") || commonhttp.Attr(n, "rel") == "next"
-			}
-		}
-		return false
+		link, err := url.Parse(commonhttp.Attr(n, "href"))
+		return err == nil && (link.Path == "" || strings.TrimPrefix(link.Path, "/") == "torrents.php") &&
+			link.Query().Has("id")
 	})
-	return contradiction == nil && zeroCount && emptyMessage
+	return emptyMessage != nil && unexpectedGroup == nil
+}
+
+func isBTLoginURL(raw string) bool {
+	return btResponseEndpoint(raw, "/login.php") != nil
+}
+
+func btResponseQuery(raw, path string) (url.Values, bool) {
+	u := btResponseEndpoint(raw, path)
+	if u == nil {
+		return nil, false
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	return query, err == nil
+}
+
+func btResponseEndpoint(raw, path string) *url.URL {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), siteHost) ||
+		(u.Port() != "" && u.Port() != "443") || u.User != nil || u.EscapedPath() != path {
+		return nil
+	}
+	return u
 }
 
 func resolveBTIMDbIDText(meta api.DuplicateSubject) string {
@@ -336,7 +370,8 @@ func findBTGroupIDs(n *html.Node, ids map[int]struct{}) {
 func btGroupID(href string) int {
 	link, err := url.Parse(href)
 	if err != nil || strings.TrimPrefix(link.Path, "/") != "torrents.php" ||
-		(link.Host != "" && !strings.EqualFold(link.Host, strings.TrimPrefix(baseURL, "https://"))) || link.User != nil ||
+		(link.Host != "" && !strings.EqualFold(link.Hostname(), siteHost)) ||
+		(link.Port() != "" && link.Port() != "443") || link.User != nil ||
 		(link.Scheme != "" && link.Scheme != "https") {
 		return 0
 	}
@@ -423,7 +458,7 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
 		return false
 	})
 
-	before := len(*foundItems)
+	represented := 0
 	seen := make(map[string]struct{}, len(trs))
 	for _, tr := range trs {
 		id := commonhttp.Attr(tr, "id")
@@ -469,6 +504,7 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
 			folderName := strings.Trim(strings.TrimSpace(extractBTText(pathDiv)), "/")
 			if folderName != "" {
 				*foundItems = append(*foundItems, folderName)
+				represented++
 				continue
 			}
 		}
@@ -477,6 +513,7 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
 				return node.Type == html.ElementNode && node.Data == "table" && hasBTClass(node, "filelist_table")
 			})
 			if fileTable != nil {
+				before := len(*foundItems)
 				rows := findBTAllNodes(fileTable, func(node *html.Node) bool {
 					return node.Type == html.ElementNode && node.Data == "tr"
 				})
@@ -491,14 +528,17 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
 						filename := strings.TrimSpace(extractBTText(cell))
 						if filename != "" {
 							*foundItems = append(*foundItems, filename)
-							break
 						}
 					}
+				}
+				// Multiple flat filenames do not establish the release identity.
+				if len(*foundItems)-before == 1 {
+					represented++
 				}
 			}
 		}
 	}
-	return len(trs) > 0 && len(*foundItems)-before == len(trs)
+	return len(trs) > 0 && represented == len(trs)
 }
 
 func findBTNode(n *html.Node, match func(*html.Node) bool) *html.Node {
@@ -598,13 +638,13 @@ func doTextGet(
 		return responseInfo{}, "", fmt.Errorf("bt: GET request: %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return responseInfo{StatusCode: resp.StatusCode}, "", fmt.Errorf("bt: read response: %w", err)
-	}
 	info := responseInfo{StatusCode: resp.StatusCode}
 	if resp.Request != nil && resp.Request.URL != nil {
 		info.FinalURL = resp.Request.URL.String()
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return info, "", fmt.Errorf("bt: read response: %w", err)
 	}
 	return info, string(body), nil
 }

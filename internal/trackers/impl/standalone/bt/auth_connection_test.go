@@ -52,7 +52,8 @@ func TestBTValidatesStoredSession(t *testing.T) {
 	}{
 		{"protected form", "", `<input name="auth" value="synthetic">`, "success", http.StatusOK},
 		{"login redirect", "/login.php?return=upload.php", "", "authentication_required", http.StatusFound},
-		{"login form", "", `<input name="password" type="password">`, "authentication_required", http.StatusOK},
+		{"login form", "", `<input TYPE=password NAME = 'Password'>`, "authentication_required", http.StatusOK},
+		{"protected form with password field in comment", "", `<!-- <input name="password" type="password"> --><input name="auth" value="synthetic">`, "success", http.StatusOK},
 		{"unrelated redirect", "/maintenance.php?next=login.php", "", "unexpected_response", http.StatusFound},
 		{"foreign redirect", "https://example.invalid/login.php", "", "unexpected_response", http.StatusFound},
 		{"unavailable", "", "", "unavailable", http.StatusServiceUnavailable},

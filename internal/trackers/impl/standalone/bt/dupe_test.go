@@ -71,6 +71,12 @@ func TestSearchUsesReviewedAnimeCriterion(t *testing.T) {
 			want:  "Canonical Alias",
 		},
 		{
+			name:      "anime title containing Login",
+			anime:     true,
+			effective: api.EffectiveMetadata{Title: "Login", TitleProvenance: api.FactProvenanceManual},
+			want:      "Login",
+		},
+		{
 			name:      "non-anime IMDb search",
 			projected: true,
 			want:      "tt0555002",
@@ -108,7 +114,11 @@ func TestSearchUsesReviewedAnimeCriterion(t *testing.T) {
 				if req.Method != http.MethodGet || req.URL.Path != "/torrents.php" || req.URL.Query().Get("searchstr") != test.want {
 					t.Errorf("unexpected BT search %s %s searchstr=%q", req.Method, req.URL.Path, req.URL.Query().Get("searchstr"))
 				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("<html></html>"))}, nil
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("<html></html>")),
+					Request:    req,
+				}, nil
 			})}
 			adapter := dupeSearcher{cfg: config.Config{MainSettings: config.MainSettingsConfig{DBPath: dbPath}}, http: client}
 			result := adapter.Search(t.Context(), meta)
@@ -116,8 +126,8 @@ func TestSearchUsesReviewedAnimeCriterion(t *testing.T) {
 				if requested || result.Code() != dupe.NotRunMissingMetadata {
 					t.Fatalf("blank criterion requested=%t, code=%v", requested, result.Code())
 				}
-			} else if !requested || result.Cause() != nil {
-				t.Fatalf("search requested=%t, error=%v", requested, result.Cause())
+			} else if !requested || result.Code() != "" {
+				t.Fatalf("search requested=%t, code=%v", requested, result.Code())
 			}
 		})
 	}
@@ -218,19 +228,29 @@ func TestSearchCompletenessRequiresExplicitAuthenticatedEmptyResults(t *testing.
 	const zeroCount = `<div class="submit ft_submit"><span>0 Resultados (Showing first 0 matches)</span></div>`
 	const noResults = `<div class="box pad"><h2>Sua pesquisa não retornou nenhum resultado.</h2></div>`
 	for _, tc := range []struct {
-		name string
-		page string
-		want bool
+		name       string
+		page       string
+		want       bool
+		finalQuery string
 	}{
-		{"explicit empty result", session + zeroCount + noResults, true},
-		{"no authenticated header", zeroCount + noResults, false},
-		{"missing result count", session + noResults, false},
-		{"missing empty result message", session + zeroCount, false},
-		{"next page links remain incomplete", session + zeroCount + noResults + `<a href="?page=2">Next</a>`, false},
-		{"unexpected result link remains incomplete", session + zeroCount + noResults + `<a href="torrents.php?id=42">Group</a>`, false},
+		{"explicit empty result", session + zeroCount + noResults, true, ""},
+		{"escaped equivalent query", session + zeroCount + noResults, true, "sort=time&searchstr=%74t0555002"},
+		{"missing requested query", session + zeroCount + noResults, false, "sort=time"},
+		{"changed requested query", session + zeroCount + noResults, false, "searchstr=tt0555003"},
+		{"conflicting counts", session + zeroCount + noResults + `<div class="ft_submit"><span>1 Resultados (Showing first 1 matches)</span></div>`, false, ""},
+		{"next-page link element", session + zeroCount + noResults + `<link rel="next" href="torrents.php?page=2">`, false, ""},
+		{"no authenticated header", zeroCount + noResults, false, ""},
+		{"missing result count", session + noResults, false, ""},
+		{"missing empty result message", session + zeroCount, false, ""},
+		{"next page links remain incomplete", session + zeroCount + noResults + `<a href="?page=2">Next</a>`, false, ""},
+		{"unexpected result link remains incomplete", session + zeroCount + noResults + `<a href="torrents.php?id=42">Group</a>`, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if tc.finalQuery != "" {
+					req = req.Clone(req.Context())
+					req.URL.RawQuery = tc.finalQuery
+				}
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Body:       io.NopCloser(strings.NewReader(tc.page)),
@@ -274,26 +294,30 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 	const missingRow = `<table><tr id="torrent102"><td><a onclick="gtoggle()">Season Pack</a></td></tr></table>`
 
 	for _, tc := range []struct {
-		name            string
-		count           string
-		links           string
-		extraHTML       string
-		groupBody       string
-		resultSignedOut bool
-		groupSignedOut  bool
-		finalGroupURL   string
-		seasonTwo       bool
-		complete        bool
-		blocks          bool
-		entries         int
+		name             string
+		count            string
+		links            string
+		extraHTML        string
+		groupBody        string
+		resultSignedOut  bool
+		groupSignedOut   bool
+		finalGroupURL    string
+		finalSearchQuery string
+		groupStatus      int
+		wantCode         string
+		seasonTwo        bool
+		complete         bool
+		blocks           bool
+		entries          int
 	}{
 		{
-			name:      "only other seasons",
-			count:     "1 Resultados (Showing first 1 matches)",
-			links:     group42,
-			groupBody: seasons,
-			complete:  true,
-			entries:   2,
+			name:          "only other seasons",
+			count:         "1 Resultados (Showing first 1 matches)",
+			links:         group42,
+			groupBody:     seasons,
+			complete:      true,
+			entries:       2,
+			finalGroupURL: "https://brasiltracker.org:443/torrents.php?id=42",
 		},
 		{
 			name:      "same season",
@@ -349,6 +373,30 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 			links:         group42,
 			groupBody:     seasons,
 			finalGroupURL: "/login.php",
+		},
+		{
+			name:             "nonempty search drops requested term",
+			count:            "1 Resultados (Showing first 1 matches)",
+			links:            group42,
+			groupBody:        seasons,
+			finalSearchQuery: "sort=time",
+			entries:          2,
+		},
+		{
+			name:          "redirected group page is not the full group",
+			count:         "1 Resultados (Showing first 1 matches)",
+			links:         group42,
+			groupBody:     seasons,
+			finalGroupURL: "/torrents.php?id=42&page=2",
+			entries:       2,
+		},
+		{
+			name:          "forbidden login redirect fails authentication",
+			count:         "1 Resultados (Showing first 1 matches)",
+			links:         group42,
+			finalGroupURL: "/login.php",
+			groupStatus:   http.StatusForbidden,
+			wantCode:      dupe.FailureAuthentication,
 		},
 		{
 			name:      "truncated count",
@@ -412,6 +460,9 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 				page, status := results, http.StatusOK
 				switch req.URL.Query().Get("id") {
 				case "42":
+					if tc.groupStatus != 0 {
+						status = tc.groupStatus
+					}
 					page = tc.groupBody
 					if !tc.groupSignedOut {
 						page = signedIn + page
@@ -426,6 +477,11 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 					}
 				case "43":
 					page, status = "", http.StatusServiceUnavailable
+				default:
+					if tc.finalSearchQuery != "" {
+						req = req.Clone(req.Context())
+						req.URL.RawQuery = tc.finalSearchQuery
+					}
 				}
 				return &http.Response{
 					StatusCode: status,
@@ -438,6 +494,9 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 				http: client,
 			}
 			result := searcher.Search(t.Context(), api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 555002}})
+			if tc.wantCode != "" && result.Code() != tc.wantCode {
+				t.Fatalf("result code = %q, want %q", result.Code(), tc.wantCode)
+			}
 			entries := result.Entries()
 			if len(entries) != tc.entries {
 				t.Fatalf("entries = %v, want %d", entries, tc.entries)
