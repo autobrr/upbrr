@@ -263,6 +263,7 @@ func TestBuildDescriptionStripsFontWrappers(t *testing.T) {
 	const comparisonBlock = "[comparison=Source, Encode]\n[font=Courier New][img]https://img.onlyimage.org/Compare.png[/img][/font]\n[/comparison]"
 	tests := []struct {
 		name  string
+		final bool
 		input string
 		want  string
 	}{
@@ -290,6 +291,9 @@ func TestBuildDescriptionStripsFontWrappers(t *testing.T) {
 				"[quote]&#91;font=Arial&#93;EncodedQuoted&#91;/font&#93;[/quote]",
 				"[code]&#91;font=Courier&#93;LiteralCode&#91;/font&#93;[/code]",
 				"&#91;code&#93;&#91;font=Arial&#93;Example&#91;/font&#93;&#91;/code&#93;",
+				"&#91;pre&#93;&#91;font=Arial&#93;PreExample&#91;/font&#93;&#91;/pre&#93;",
+				"[code]&amp;#91;/code] [font=Arial]AfterEncodedCodeClose[/font][/code]",
+				"[pre]&amp;#91;/pre] [font=Georgia]AfterEncodedPreClose[/font][/pre]",
 				"Intro [font=Arial&#93;Keep me[/font]",
 				"Keep",
 				"&#91;font=Verdana&#93;Escaped&#91;/font&#93;",
@@ -299,6 +303,9 @@ func TestBuildDescriptionStripsFontWrappers(t *testing.T) {
 				"[code]EncodedQuoted[/code]",
 				"[code][font=Courier]LiteralCode[/font][/code]",
 				"[code][font=Arial]Example[/font][/code]",
+				"[pre][font=Arial]PreExample[/font][/pre]",
+				"[code]&#91;/code] [font=Arial]AfterEncodedCodeClose[/font][/code]",
+				"[pre]&#91;/pre] [font=Georgia]AfterEncodedPreClose[/font][/pre]",
 				"Intro Keep me",
 				"Keep",
 				"Escaped",
@@ -340,6 +347,28 @@ func TestBuildDescriptionStripsFontWrappers(t *testing.T) {
 			want:  "Notes\n\n[hide=Audio Plots]\n[b]Audio track 1[/b]\n[code][font=monospace]Peak: -1 dB[/font][/code]\n[/hide]",
 		},
 		{
+			name:  "final descriptions do not close raw literal blocks on encoded closers while keeping encoded blocks",
+			final: true,
+			input: strings.Join([]string{
+				`[code]&#91;/code] [font=Arial]literal[/font][/code] [font=Verdana]outside[/font]`,
+				`[code=bbcode][/code&#93; [font=Arial]mixed[/font][/code]`,
+				`[pre]&#91;/pre] [font=Georgia]literal pre[/font][/pre]`,
+				`&#91;code&#93; [font=Arial]before[/font] [code]&#91;/code] [font=Courier]inside[/font][/code]`,
+				`&#91;code&#93;[pre]x[/pre][font=Arial]sample[/font]&#91;/code&#93;`,
+				`&#91;code&#93;&#91;font=Arial&#93;encoded code&#91;/font&#93;&#91;/code&#93;`,
+				`&#91;pre&#93;&#91;font=Arial&#93;encoded pre&#91;/font&#93;&#91;/pre&#93;`,
+			}, "\n"),
+			want: strings.Join([]string{
+				`[code]&#91;/code] [font=Arial]literal[/font][/code] outside`,
+				`[code=bbcode][/code&#93; [font=Arial]mixed[/font][/code]`,
+				`[pre]&#91;/pre] [font=Georgia]literal pre[/font][/pre]`,
+				`&#91;code&#93; before [code]&#91;/code] [font=Courier]inside[/font][/code]`,
+				`&#91;code&#93;[pre]x[/pre][font=Arial]sample[/font]&#91;/code&#93;`,
+				`&#91;code&#93;&#91;font=Arial&#93;encoded code&#91;/font&#93;&#91;/code&#93;`,
+				`&#91;pre&#93;&#91;font=Arial&#93;encoded pre&#91;/font&#93;&#91;/pre&#93;`,
+			}, "\n"),
+		},
+		{
 			name:  "drops empty font-only description",
 			input: "[font=Arial]   [/font]",
 			want:  "",
@@ -351,6 +380,7 @@ func TestBuildDescriptionStripsFontWrappers(t *testing.T) {
 			t.Parallel()
 			if got := mustBuildDescription(t, api.UploadSubject{}, config.TrackerConfig{}, trackers.DescriptionAssets{
 				Description: test.input,
+				Final:       test.final,
 			}); got != test.want {
 				t.Fatalf("description = %q, want %q", got, test.want)
 			}
