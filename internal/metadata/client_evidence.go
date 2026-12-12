@@ -24,10 +24,12 @@ func (s *Service) collectClientEvidence(
 ) (preparationstate.State, error) {
 	step := progress.Begin(ctx, "Search configured torrent clients")
 	files := state.FileList
+	var duplicateVideo string
 	if input.Policy.IncludeSRT {
 		files = state.PackageInventory.Files
+		duplicateVideo = state.VideoPath
 	}
-	evidence, err := s.discoverClientEvidence(ctx, input, state.SourcePath, files, state.DiscType)
+	evidence, err := s.discoverClientEvidence(ctx, input, state.SourcePath, files, state.DiscType, duplicateVideo)
 	unavailable := err != nil || evidence.Disposition == clientdiscovery.DispositionUnavailable
 	message := "Client discovery complete."
 	if err != nil {
@@ -49,6 +51,7 @@ func (s *Service) discoverClientEvidence(
 	sourcePath string,
 	fileList []string,
 	discType string,
+	duplicateVideo string,
 ) (clientdiscovery.Evidence, error) {
 	discovery := s.clients
 	if discovery == nil {
@@ -62,6 +65,7 @@ func (s *Service) discoverClientEvidence(
 		Policy:             input.Search,
 		ForceRecheck:       input.Controls.ForceRecheck,
 		CompareSourceSizes: true,
+		DuplicateVideoPath: duplicateVideo,
 	})
 	if err != nil {
 		return clientdiscovery.Evidence{}, fmt.Errorf("metadata: discover client evidence: %w", err)
@@ -161,6 +165,7 @@ func (s *Service) HydrateClientEvidence(
 		discType = request.Manifest.Classification.DiscType
 	}
 	var files []string
+	var duplicateVideo string
 	if discType == "" {
 		_, videos, err := filesystem.CollectVideoFiles(ctx, request.Manifest.SourcePath, false)
 		if err != nil {
@@ -179,9 +184,10 @@ func (s *Service) HydrateClientEvidence(
 		if err != nil {
 			return preparationstate.ClientEvidenceSnapshot{}, err
 		}
+		duplicateVideo = files[0]
 		files = selection.files
 	}
-	evidence, err := s.discoverClientEvidence(ctx, request.Input, request.Manifest.SourcePath, files, discType)
+	evidence, err := s.discoverClientEvidence(ctx, request.Input, request.Manifest.SourcePath, files, discType, duplicateVideo)
 	if err != nil {
 		return preparationstate.ClientEvidenceSnapshot{}, fmt.Errorf("metadata: hydrate client evidence: %w", err)
 	}

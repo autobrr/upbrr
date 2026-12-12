@@ -89,6 +89,7 @@ type validatedTorrentSelection struct {
 	torrentDataVerified bool
 	foundPreferred      string
 	matches             []api.TorrentMatch
+	metadataMatches     []api.TorrentMatch
 	candidates          []api.ClientTorrentCandidate
 	sizes               []api.TorrentSourceSizeEvidence
 }
@@ -107,8 +108,10 @@ type torrentDataValidation struct {
 	reason      string
 }
 
+const primaryVideoOnly = "primary_video_only"
+
 func (v torrentDataValidation) matchesSourceContent() bool {
-	return v.reusable || v.reason == "single_file_extraction" || v.reason == "single_file_alternative"
+	return v.reusable || v.reason == "single_file_extraction" || v.reason == "single_file_alternative" || v.reason == primaryVideoOnly
 }
 
 // SearchPathedTorrents searches selected qBittorrent or Qui clients in
@@ -282,7 +285,7 @@ func (s *Service) SearchPathedTorrents(ctx context.Context, meta api.ClientSubje
 			})
 		}
 		if pinned == "" {
-			for _, match := range matches {
+			for _, match := range clientResult.TorrentComments {
 				if !slices.ContainsFunc(clientResult.TorrentSourceSizes, func(item api.TorrentSourceSizeEvidence) bool {
 					return strings.EqualFold(item.InfoHash, match.Hash) && item.Status == api.TorrentSourceSizeMismatched
 				}) {
@@ -820,17 +823,22 @@ func (s *Service) searchQbitClient(
 		}
 	}
 	sortMatchingTorrents(selection.matches, priorityOrder)
+	sortMatchingTorrents(selection.metadataMatches, priorityOrder)
 	s.logger.Tracef("clients: %s validated %d of %d matched torrents", name, len(selection.matches), len(matches))
 
-	trackerIDs := collectTrackerIDs(selection.matches, priorityOrder)
-	matchedTrackers := collectMatchedTrackers(selection.matches, s.trackerPatterns)
-	matchedTrackers = ensureMatchedTrackersForKnownIDs(matchedTrackers, trackerIDs, s.trackerPatterns)
+	trackerIDs := collectTrackerIDs(selection.metadataMatches, priorityOrder)
+	metadataMatchedTrackers := ensureMatchedTrackersForKnownIDs(
+		collectMatchedTrackers(selection.metadataMatches, s.trackerPatterns), trackerIDs, s.trackerPatterns,
+	)
+	matchedTrackers := ensureMatchedTrackersForKnownIDs(
+		collectMatchedTrackers(selection.matches, s.trackerPatterns), collectTrackerIDs(selection.matches, priorityOrder), s.trackerPatterns,
+	)
 
 	result := api.ClientSearchResult{
 		InfoHash:                   selection.infoHash,
 		TrackerIDs:                 trackerIDs,
-		FoundTrackerMatch:          hasTrackerIDMatch(selection.matches) || len(matchedTrackers) > 0,
-		TorrentComments:            selection.matches,
+		FoundTrackerMatch:          hasTrackerIDMatch(selection.metadataMatches) || len(metadataMatchedTrackers) > 0,
+		TorrentComments:            selection.metadataMatches,
 		PieceSizeConstraint:        "16MiB",
 		FoundPreferredPiece:        selection.foundPreferred,
 		MatchedTrackers:            matchedTrackers,
@@ -862,7 +870,7 @@ func buildSearchTerms(meta api.ClientSubject) []string {
 	}
 
 	sourceBase := pathutil.Base(meta.SourcePath)
-	fileBase := ""
+	fileBase := pathutil.Base(meta.DuplicateVideoPath)
 	singleFile := meta.DiscType == "" && len(meta.FileList) == 1
 	if singleFile {
 		fileBase = pathutil.Base(meta.FileList[0])
@@ -870,7 +878,7 @@ func buildSearchTerms(meta api.ClientSubject) []string {
 
 	allowSourceExtensionless := meta.DiscType == "" && (!singleFile || strings.EqualFold(sourceBase, fileBase))
 	add(sourceBase, allowSourceExtensionless)
-	if singleFile && !strings.EqualFold(sourceBase, fileBase) {
+	if fileBase != "" && !strings.EqualFold(sourceBase, fileBase) {
 		add(fileBase, true)
 	}
 	add(topSubfolderSearchBase(meta.SourcePath), false)
@@ -980,6 +988,10 @@ func torrentMatchesMeta(torrent qbittorrent.Torrent, meta api.ClientSubject) boo
 	if contentBase != "" && torrentNameMatches(contentBase, meta) {
 		return true
 	}
+	if video := pathutil.Base(meta.DuplicateVideoPath); video != "" &&
+		(torrentFileNameMatches(torrent.Name, video) || torrentFileNameMatches(contentBase, video)) {
+		return true
+	}
 	folder := topSubfolderSearchBase(meta.SourcePath)
 	return folder != "" && (torrentNameEquals(torrent.Name, folder) || torrentNameEquals(contentBase, folder))
 }
@@ -1058,16 +1070,16 @@ func torrentNameMatches(name string, meta api.ClientSubject) bool {
 	}
 	base := pathutil.Base(meta.SourcePath)
 	if meta.DiscType == "" && len(meta.FileList) == 1 {
-		fileBase := pathutil.Base(meta.FileList[0])
-		return torrentNameEquals(name, fileBase) ||
-			torrentNameEquals(name, base) ||
-			torrentNameEqualsExtensionless(name, fileBase) ||
-			torrentNameEqualsExtensionless(name, base)
+		return torrentFileNameMatches(name, pathutil.Base(meta.FileList[0])) || torrentFileNameMatches(name, base)
 	}
 	if meta.DiscType == "" && len(meta.FileList) == 0 {
 		return torrentNameEquals(name, base) || torrentNameEqualsExtensionless(name, base)
 	}
 	return torrentNameEquals(name, base)
+}
+
+func torrentFileNameMatches(name, fileBase string) bool {
+	return torrentNameEquals(name, fileBase) || torrentNameEqualsExtensionless(name, fileBase)
 }
 
 func torrentNameEquals(left string, right string) bool {
@@ -1689,14 +1701,17 @@ func (s *Service) selectValidTorrent(
 		selection.sizes = append(selection.sizes, evidence)
 		return evidence.Status
 	}
-	considerClientMatch := func(match api.TorrentMatch, contentValidated bool) bool {
+	considerClientMatch := func(match api.TorrentMatch, validation torrentDataValidation) bool {
 		// Folder-only hints identify a container, not the selected file. They
 		// must establish usable content before contributing tracker metadata.
-		if !contentValidated && meta.InfoHash == "" && !torrentNameMatches(match.Name, meta) &&
+		if !validation.matchesSourceContent() && meta.InfoHash == "" && !torrentNameMatches(match.Name, meta) &&
 			!torrentNameMatches(pathutil.Base(match.ContentPath), meta) {
 			return false
 		}
 		selection.matches = append(selection.matches, match)
+		if validation.reason != primaryVideoOnly {
+			selection.metadataMatches = append(selection.metadataMatches, match)
+		}
 		return true
 	}
 	collectClientMatches := func(remaining []api.TorrentMatch, validatedHash string) error {
@@ -1704,7 +1719,7 @@ func (s *Service) selectValidTorrent(
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("clients: folder candidate lookup canceled: %w", err)
 			}
-			if considerClientMatch(match, validatedHash != "" && strings.EqualFold(match.Hash, validatedHash)) {
+			if considerClientMatch(match, torrentDataValidation{reusable: validatedHash != "" && strings.EqualFold(match.Hash, validatedHash)}) {
 				continue
 			}
 			// A preferred artifact can finish piece selection, but folder-only
@@ -1723,7 +1738,7 @@ func (s *Service) selectValidTorrent(
 			}
 			validation := validateTorrentData(meta, hash, data)
 			if strings.EqualFold(validation.infoHash, hash) && validation.matchesSourceContent() {
-				considerClientMatch(match, true)
+				considerClientMatch(match, validation)
 			}
 		}
 		return nil
@@ -1874,7 +1889,7 @@ func (s *Service) selectValidTorrent(
 			if err == nil {
 				validation := validateTorrentData(meta, normalizedHash, data)
 				if validation.clientMatch && strings.EqualFold(validation.infoHash, normalizedHash) {
-					if !considerClientMatch(match, validation.matchesSourceContent()) {
+					if !considerClientMatch(match, validation) || validation.reason == primaryVideoOnly {
 						continue
 					}
 					if err := forceRecheckValidated(normalizedHash); err != nil {
@@ -1912,19 +1927,24 @@ func (s *Service) selectValidTorrent(
 		if err != nil {
 			recordSizes(match, normalizedHash, nil, false)
 			s.logger.Debugf("clients: export torrent failed for %s: %v", normalizedHash, safeClientError(err, clientEndpoint))
-			considerClientMatch(match, false)
+			considerClientMatch(match, torrentDataValidation{})
 			continue
 		}
 		if len(data) == 0 {
 			recordSizes(match, normalizedHash, nil, false)
 			s.logger.Debugf("clients: empty torrent export for %s", normalizedHash)
-			considerClientMatch(match, false)
+			considerClientMatch(match, torrentDataValidation{})
 			continue
 		}
 
 		// A size mismatch still records existing-client duplicate evidence,
 		// but the export can never become a reuse candidate.
 		validation := validateTorrentData(meta, normalizedHash, data)
+		if validation.reason == primaryVideoOnly {
+			// The export proves a duplicate, but is outside the package size comparison.
+			considerClientMatch(match, validation)
+			continue
+		}
 		sizes := recordSizes(match, normalizedHash, data, validation.reusable || validation.reason == "single_file_extraction")
 		if !validation.clientMatch {
 			if validation.reason != "" {
@@ -1937,7 +1957,7 @@ func (s *Service) selectValidTorrent(
 			s.logger.Tracef("clients: exported torrent infohash mismatch for %s", normalizedHash)
 			continue
 		}
-		if !considerClientMatch(match, validation.matchesSourceContent()) || sizes != api.TorrentSourceSizeMatched {
+		if !considerClientMatch(match, validation) || sizes != api.TorrentSourceSizeMatched {
 			continue
 		}
 		if err := forceRecheckValidated(normalizedHash); err != nil {
@@ -2191,6 +2211,20 @@ func validateTorrentData(meta api.ClientSubject, hash string, data []byte) torre
 		extractable, needsTailHash = torrent.SingleFileExtraction(metaInfo.InfoBytes, subject)
 	}
 	if !valid && !wrongFile && !extractable {
+		// A complete video-only export can identify a duplicate, but cannot supply
+		// pieces or metadata for the larger package. A pinned hash stays strict.
+		if meta.InfoHash == "" && meta.DiscType == "" && meta.DuplicateVideoPath != "" && len(meta.FileList) > 1 &&
+			slices.Contains(meta.FileList, meta.DuplicateVideoPath) {
+			subject.FileList = []string{meta.DuplicateVideoPath}
+			subject.KeepFolder = len(info.Files) != 0
+			if torrent.ValidateTorrentLayout(info, subject) == nil {
+				return torrentDataValidation{
+					clientMatch: true,
+					infoHash:    infoHash,
+					reason:      primaryVideoOnly,
+				}
+			}
+		}
 		return torrentDataValidation{infoHash: infoHash, reason: "path_mismatch"}
 	}
 

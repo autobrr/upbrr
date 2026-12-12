@@ -25,6 +25,7 @@ import (
 	"github.com/autobrr/upbrr/internal/sourcelayout"
 	"github.com/autobrr/upbrr/internal/torrentclient"
 	trackerdata "github.com/autobrr/upbrr/internal/trackers/data"
+	"github.com/autobrr/upbrr/internal/trackers/dupe"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -147,6 +148,103 @@ func TestRequestedInfoHashHydrationPreservesAnnounceOnlyTrackerMatch(t *testing.
 				t.Fatalf("infohash changed metadata policy: state=%+v lookups=%+v", state.Policy, lookup.policies)
 			}
 		})
+	}
+}
+
+func TestIncludeSRTKeepsVideoOnlyClientDuplicate(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	video := filepath.Join(root, "Example.Release.2026.mkv")
+	srt := filepath.Join(root, "Example.Release.2026.en.srt")
+	for _, path := range []string{video, srt} {
+		if err := os.WriteFile(path, []byte("synthetic file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifact := filepath.Join(t.TempDir(), "video-only.torrent")
+	created, err := mkbrr.Create(mkbrr.CreateOptions{Path: video, OutputPath: artifact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/torrents/info", "/api/v2/torrents/search":
+			_ = json.NewEncoder(w).Encode([]qbittorrent.Torrent{{
+				Hash:        created.InfoHash,
+				Name:        filepath.Base(video),
+				ContentPath: video,
+				SavePath:    root,
+				Tracker:     "https://blutopia.cc/announce/redacted",
+			}})
+		case "/api/v2/torrents/properties":
+			_ = json.NewEncoder(w).Encode(qbittorrent.TorrentProperties{})
+		case "/api/v2/torrents/trackers":
+			_ = json.NewEncoder(w).Encode([]qbittorrent.TorrentTracker{})
+		case "/api/v2/torrents/export":
+			_, _ = w.Write(data)
+		default:
+			t.Errorf("unexpected mock client endpoint %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.Config{
+		MainSettings:   config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "db.sqlite")},
+		ClientSetup:    config.ClientSetupConfig{DefaultClient: "qui", SearchClients: config.CSVList{"qui"}},
+		TorrentClients: map[string]config.TorrentClientConfig{"qui": {Type: "qui", QuiProxyURL: server.URL}},
+	}
+	registry := trackerDataTestRegistry(t)
+	clients := torrentclient.NewServiceWithRegistry(cfg, api.NopLogger{}, registry)
+	service := newTestService(t, &stubRepo{},
+		WithConfig(cfg),
+		WithMediaInfoExporter(stubMediaInfo{}),
+		WithSceneDetector(stubSceneDetector{}),
+		WithClientDiscovery(clientdiscovery.New(clients, api.NopLogger{})),
+	)
+	request := testCollectionRequest(t, api.Request{
+		SourcePath: root,
+		Options:    api.UploadOptions{KeepFolder: true, IncludeSRT: true},
+	})
+	request.Manifest = api.SourceManifest{
+		SourcePath: root,
+		Entries: []api.SourceManifestEntry{
+			{Path: video, Type: api.SourceEntryTypeFile},
+			{Path: srt, Type: api.SourceEntryTypeFile},
+		},
+	}
+	state, err := service.HydratePrivateResources(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := state.ClientEvidence.Result
+	summary, _, err := dupe.NewServiceWithRegistry(cfg, api.NopLogger{}, registry).CheckWithAssessment(
+		t.Context(),
+		api.DuplicateSubject{SourcePath: root, MatchedTrackers: evidence.MatchedTrackers},
+		[]string{"BLU"},
+		dupe.CheckOptions{SkipRemote: true},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Results) != 1 || !summary.Results[0].HasDupes || len(summary.Results[0].Evaluations) != 1 ||
+		len(summary.Results[0].Evaluations[0].Reasons) != 1 || summary.Results[0].Evaluations[0].Reasons[0].Code != "in_client" {
+		t.Fatalf("video-only client torrent did not hard-block duplicates: %+v", summary.Results)
+	}
+	if evidence.InfoHash != "" || evidence.TorrentPath != "" || len(evidence.TorrentCandidates) != 0 ||
+		len(evidence.MetadataMatchedTrackers) != 0 || len(evidence.TorrentSourceSizes) != 0 || evidence.SourceSizeSearchIncomplete {
+		t.Fatalf("video-only export leaked beyond duplicate evidence: source=%t candidates=%d metadata trackers=%d size comparisons=%d incomplete=%t",
+			evidence.InfoHash != "" || evidence.TorrentPath != "", len(evidence.TorrentCandidates),
+			len(evidence.MetadataMatchedTrackers), len(evidence.TorrentSourceSizes), evidence.SourceSizeSearchIncomplete)
+	}
+	request.Input.Search.InfoHash = created.InfoHash
+	if _, err := service.HydratePrivateResources(t.Context(), request); !errors.As(err, new(*api.ClientTorrentPinError)) {
+		t.Fatalf("video-only export should still fail if requested as the package's source by hash: %v", err)
 	}
 }
 

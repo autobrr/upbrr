@@ -2134,6 +2134,8 @@ type ClientSubject struct {
 	FindAllCandidates bool
 	// CompareSourceSizes checks all matching exports, including those rejected for reuse.
 	CompareSourceSizes bool
+	// DuplicateVideoPath allows a video-only match for duplicate evidence when the package also contains subtitles.
+	DuplicateVideoPath string
 }
 
 // RuleDisposition identifies how a failed tracker rule affects live upload.

@@ -25,6 +25,8 @@ type SearchInput struct {
 	SourcePath string
 	// FileList contains source-relative or local file evidence used for matching.
 	FileList []string
+	// DuplicateVideoPath is the selected video for duplicate-only matches against a package with subtitles.
+	DuplicateVideoPath string
 	// DiscType identifies disc layouts whose files require client-specific matching.
 	DiscType string
 	// KeepFolder preserves a supplied directory in the requested torrent layout.
@@ -135,6 +137,7 @@ func (m *Module) Discover(ctx context.Context, input SearchInput) (Evidence, err
 		KeepFolder:         input.KeepFolder,
 		FindAllCandidates:  input.FindAllCandidates,
 		CompareSourceSizes: input.CompareSourceSizes,
+		DuplicateVideoPath: input.DuplicateVideoPath,
 		ClientOverrides: api.ClientOverrides{
 			Client:       cloneString(input.Policy.Client),
 			ForceRecheck: cloneBool(input.ForceRecheck),
