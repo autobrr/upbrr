@@ -569,7 +569,14 @@ func TestResolveExternalIdentityConflictingManualTMDBAndTVmazeLeavesFinaleUncert
 					},
 				},
 			}
-			svc := newTestService(t, &fakeRepo{}, WithTMDBClient(tmdbClient), WithTVmazeClient(tvmazeClient))
+			svc := newTestService(
+				t,
+				&fakeRepo{},
+				WithTMDBClient(tmdbClient),
+				WithIMDBClient(&stubIMDB{}),
+				WithTVDBClient(&stubTVDB{}),
+				WithTVmazeClient(tvmazeClient),
+			)
 			sourcePath := filepath.Join(t.TempDir(), "Example.Series.S01E03.1080p-GRP.mkv")
 			got, err := svc.resolveExternalIdentity(t.Context(), preparationstate.State{
 				SourcePath:        sourcePath,
