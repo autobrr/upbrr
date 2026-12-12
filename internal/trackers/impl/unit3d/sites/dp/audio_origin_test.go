@@ -27,7 +27,7 @@ func TestNordicDubNameRequiresConfirmedOrigin(t *testing.T) {
 				AudioOrigin: origin,
 			}},
 		})
-		label, _, err := audioLabelForFacts(api.UploadSubject{LanguageFacts: facts})
+		label, _, err := audioLabelForFacts(api.TrackerValidationSubject{LanguageFacts: facts})
 		if err != nil {
 			t.Fatal(err)
 		}

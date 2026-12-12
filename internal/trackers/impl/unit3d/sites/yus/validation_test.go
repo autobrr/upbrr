@@ -4,6 +4,8 @@
 package yus
 
 import (
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -228,5 +230,61 @@ func TestYUSNamingEvidenceRetainsConstructibility(t *testing.T) {
 	blocking, err := trackers.FirstBlockingRuleFailure("YUS", yusNamingEvidenceFailures(t, meta), api.WorkflowExecutionModeDebug, nil)
 	if err != nil || blocking == nil || blocking.Rule != "unsupported_category" {
 		t.Fatalf("language debug bypass masked mandatory constructibility: blocking=%+v err=%v", blocking, err)
+	}
+}
+
+func TestYUSSelectedPackSingleLanguageValidationAndNaming(t *testing.T) {
+	t.Parallel()
+	newPack := func(languages ...string) api.UploadSubject {
+		meta, media := yusNamingEvidenceSubject(t, languages...)
+		dir := t.TempDir()
+		meta.SourcePath = dir
+		meta.Identity.SourcePath = dir
+		meta.ProviderMetadata.SourcePath = dir
+		meta.VideoPath = filepath.Join(dir, "Example.S01E01.mkv")
+		meta.FileList = []string{meta.VideoPath, filepath.Join(dir, "Example.S01E02.mkv")}
+		media.TrackCoverageComplete = false
+		media.PrimaryAudioTrackID = "audio-0"
+		for index := range media.Tracks {
+			media.Tracks[index].ResourceID = "selected-resource"
+			media.Tracks[index].ManifestFingerprint = "selected-report"
+		}
+		meta.LanguageFacts = mediafacts.ResolveLanguages(media)
+		return meta
+	}
+
+	single := newPack("German")
+	before := single.LanguageFacts.Clone()
+	if failures := yusNamingEvidenceFailures(t, single); len(failures) != 0 {
+		t.Fatalf("selected single-language pack blocked: %+v", failures)
+	}
+	if got := yusName(t, single, nil); strings.Contains(got, "Dual-Audio") || strings.Contains(got, "Multi-Audio") {
+		t.Fatalf("selected single-language pack added marker: %q", got)
+	}
+	if !reflect.DeepEqual(single.LanguageFacts, before) || single.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial || single.LanguageFacts.TrackCoverageComplete {
+		t.Fatal("selected-pack YUS validation mutated canonical facts")
+	}
+
+	dual := newPack("German", "French")
+	if failures := yusNamingEvidenceFailures(t, dual); len(failures) != 0 {
+		t.Fatalf("selected dual-language pack blocked: %+v", failures)
+	}
+	if got := yusName(t, dual, nil); !strings.Contains(got, "Dual-Audio") {
+		t.Fatalf("selected dual-language pack missing Dual-Audio: %q", got)
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*api.UploadSubject)
+	}{
+		{"missing VideoPath", func(m *api.UploadSubject) { m.VideoPath = "" }},
+		{"mismatched ResourceID", func(m *api.UploadSubject) { m.LanguageFacts.Tracks[0].ResourceID = "" }},
+		{"missing role", func(m *api.UploadSubject) { m.LanguageFacts.Tracks[0].Role = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := newPack("German")
+			tc.edit(&meta)
+			requireYUSNamingEvidenceFailure(t, yusNamingEvidenceFailures(t, meta))
+		})
 	}
 }

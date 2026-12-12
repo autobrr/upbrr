@@ -61,7 +61,7 @@ func languageAssessment(subject api.TrackerValidationSubject) []api.RuleFailure 
 	}
 	animated := subject.Anime || slices.ContainsFunc(subject.EffectiveMetadata.Genres, func(genre string) bool { return strings.EqualFold(genre, "Animation") })
 	if animated && trackers.ForeignLanguageContent(facts) &&
-		facts.ProgrammeStatus == api.MetadataEvidenceStatusComplete &&
+		trackers.ProgrammeLanguageStatus(subject) == api.MetadataEvidenceStatusComplete &&
 		facts.HasOriginalAudio() &&
 		!facts.HasEnglishDub() && !facts.HasEnglishOriginalAudio() {
 		failures = append(failures, trackers.LanguageRuleFailure(

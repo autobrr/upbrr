@@ -5,6 +5,8 @@ package ptp
 
 import (
 	"context"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -229,4 +231,55 @@ func TestPTPMultilingualPrimaryDoesNotGateSubtitleGuidance(t *testing.T) {
 			}
 		}
 	}
+}
+
+func ptpSelectedPackSubject(t *testing.T, original string, programme ...string) api.TrackerValidationSubject {
+	t.Helper()
+	subject := ptpLanguageSubject(original, programme...)
+	dir := t.TempDir()
+	subject.SourcePath = dir
+	subject.VideoPath = filepath.Join(dir, "Example.Part1.mkv")
+	subject.FileList = []string{subject.VideoPath, filepath.Join(dir, "Example.Part2.mkv")}
+	subject.LanguageFacts.TrackCoverageComplete = false
+	subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
+	subject.LanguageFacts.AudioStatus = api.MetadataEvidenceStatusPartial
+	for index := range subject.LanguageFacts.Tracks {
+		subject.LanguageFacts.Tracks[index].ResourceID = "selected-resource"
+		subject.LanguageFacts.Tracks[index].ManifestFingerprint = "selected-report"
+	}
+	return subject
+}
+
+func TestPTPSelectedPackPrimaryLanguageZXXAndRemuxGate(t *testing.T) {
+	// 1. Selected foreign primary with no English subtitles yields specific english_subtitles advisory, not generic primary_evidence.
+	foreign := ptpSelectedPackSubject(t, "Japanese", "Japanese")
+	before := foreign.LanguageFacts.Clone()
+	failures := languageFailures(foreign)
+	requirePTPLanguageFailure(t, failures, "language_english_subtitles", api.RuleDispositionAdvisory)
+	if slices.ContainsFunc(failures, func(f api.RuleFailure) bool { return f.Rule == "language_primary_evidence" }) {
+		t.Fatalf("selected foreign primary fell back to generic primary_evidence: %+v", failures)
+	}
+	if !reflect.DeepEqual(foreign.LanguageFacts, before) || foreign.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial {
+		t.Fatal("selected-pack PTP evaluation mutated canonical facts")
+	}
+
+	// 2. Selected English primary with no English subtitles produces neither primary_evidence nor english_subtitles.
+	english := ptpSelectedPackSubject(t, "English", "English")
+	if failures := languageFailures(english); len(failures) != 0 {
+		t.Fatalf("selected English primary produced unexpected findings: %+v", failures)
+	}
+
+	// 3. Selected ZXX-only audio is recognized as no programme dialogue; missing VideoPath still blocks on language_evidence.
+	zxx := ptpSelectedPackSubject(t, "Japanese", "ZXX")
+	if failures := languageFailures(zxx); len(failures) != 0 {
+		t.Fatalf("selected ZXX-only pack produced unexpected findings: %+v", failures)
+	}
+	zxx.VideoPath = ""
+	requirePTPLanguageFailure(t, languageFailures(zxx), "language_evidence", api.RuleDispositionStrict)
+
+	// 4. Independent full-manifest remux gate remains strict for partial packs.
+	remux := ptpSelectedPackSubject(t, "Japanese", "Japanese", "English")
+	remux.Type = "REMUX"
+	remux.Anime = true
+	requirePTPLanguageFailure(t, ptpNonAdvisoryFailures(remux), "language_remux_main_default", api.RuleDispositionStrict)
 }

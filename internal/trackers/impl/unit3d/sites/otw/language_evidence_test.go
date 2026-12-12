@@ -5,7 +5,10 @@ package otw
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,13 +71,13 @@ func TestOTWLanguageNamingEvidence(t *testing.T) {
 		{name: "one non English without original", languages: []string{"French"}},
 		{name: "two non English without original", languages: []string{"French", "German"}},
 		{
-			name:       "English without original",
-			languages:  []string{"English"},
-			marker:     "Dubbed ",
+			name:      "English without original",
+			languages: []string{"English"},
+			marker:    "Dubbed ",
 		},
 		{
-			name:       "English and other without original",
-			languages:  []string{"English", "Japanese"},
+			name:      "English and other without original",
+			languages: []string{"English", "Japanese"},
 		},
 		{
 			name:       "incomplete programme coverage",
@@ -127,11 +130,11 @@ func TestOTWLanguageNamingEvidence(t *testing.T) {
 			},
 		},
 		{
-			name:       "cleared original correction",
-			original:   "Japanese",
-			languages:  []string{"English"},
-			marker:     "Dubbed ",
-			mutate:     func(media *api.MediaFacts) { media.OriginalLanguage = "" },
+			name:      "cleared original correction",
+			original:  "Japanese",
+			languages: []string{"English"},
+			marker:    "Dubbed ",
+			mutate:    func(media *api.MediaFacts) { media.OriginalLanguage = "" },
 		},
 		{
 			name:      "partial multi without original",
@@ -316,4 +319,164 @@ func otwLanguageValidation(t *testing.T, subject api.TrackerValidationSubject) [
 		t.Fatal(err)
 	}
 	return failures
+}
+
+func otwSelectedPackSubject(t *testing.T, original string, languages ...string) api.TrackerValidationSubject {
+	t.Helper()
+	media := otwLanguageMedia(original, languages...)
+	media.TrackCoverageComplete = false
+	media.PrimaryAudioTrackID = "audio-0"
+	for index := range media.Tracks {
+		media.Tracks[index].ID = "audio-" + strconv.Itoa(index)
+		media.Tracks[index].ResourceID = "selected-resource"
+		media.Tracks[index].ManifestFingerprint = "selected-report"
+	}
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Example.Series.S01E01.mkv")
+	subject := otwPassingSubject()
+	subject.Tracker = "OTW"
+	subject.SourcePath = dir
+	subject.Identity.SourcePath = dir
+	subject.Identity.Category = api.CanonicalCategoryTV
+	subject.ProviderMetadata.SourcePath = dir
+	subject.VideoPath = videoPath
+	subject.FileList = []string{videoPath, filepath.Join(dir, "Example.Series.S01E02.mkv")}
+	subject.SeasonInt = 1
+	subject.SeasonStr = "S01"
+	subject.TVPack = true
+	subject.Audio = "DD+ 5.1"
+	subject.VideoCodec = "H.265"
+	subject.Tag = "-GRP"
+	subject.PackageFacts.KnownFileCount = 2
+	subject.PackageFacts.MediaFileCount = 2
+	subject.PackageFacts.DetectedSeasons = []int{1}
+	subject.LanguageFacts = mediafacts.ResolveLanguages(media)
+	return subject
+}
+
+func TestOTWSelectedPackLanguageValidationAndNaming(t *testing.T) {
+	t.Parallel()
+	registry := trackers.NewRegistry()
+	if err := registry.Register(unit3d.NewWithProfile(Profile())); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name       string
+		original   string
+		languages  []string
+		mutate     func(*api.TrackerValidationSubject)
+		unresolved bool
+		wantMarker string
+		wantRule   string
+	}{
+		{
+			name:       "dual audio selected pack",
+			original:   "Japanese",
+			languages:  []string{"Japanese", "English"},
+			wantMarker: "Dual Audio DD+ 5.1",
+		},
+		{
+			name:       "single language selected pack",
+			original:   "Japanese",
+			languages:  []string{"Japanese"},
+			wantMarker: "DD+ 5.1",
+		},
+		{
+			name:       "dubbed selected pack",
+			original:   "Japanese",
+			languages:  []string{"English"},
+			wantMarker: "Dubbed DD+ 5.1",
+		},
+		{
+			name:       "three languages keep MULTI even without selection",
+			original:   "Japanese",
+			languages:  []string{"Japanese", "English", "German"},
+			mutate:     func(s *api.TrackerValidationSubject) { s.VideoPath = "" },
+			wantMarker: "MULTI DD+ 5.1",
+		},
+		{
+			name:       "manual NoDual override removes marker",
+			original:   "Japanese",
+			languages:  []string{"Japanese", "English"},
+			mutate:     func(s *api.TrackerValidationSubject) { s.ReleaseNameOverrides.NoDual = new(true) },
+			wantMarker: "DD+ 5.1",
+		},
+		{
+			name:       "missing VideoPath stays blocked",
+			original:   "Japanese",
+			languages:  []string{"Japanese", "English"},
+			mutate:     func(s *api.TrackerValidationSubject) { s.VideoPath = "" },
+			unresolved: true,
+			wantMarker: "DD+ 5.1",
+		},
+		{
+			name:      "mismatched ResourceID stays blocked",
+			original:  "Japanese",
+			languages: []string{"Japanese", "English"},
+			mutate: func(s *api.TrackerValidationSubject) {
+				s.LanguageFacts.Tracks[1].ResourceID = "other-resource"
+			},
+			unresolved: true,
+			wantMarker: "DD+ 5.1",
+		},
+		{
+			name:      "full disc bypass preserved",
+			original:  "Japanese",
+			languages: []string{"Japanese", "English"},
+			mutate: func(s *api.TrackerValidationSubject) {
+				s.Type, s.DiscType, s.VideoPath = "DISC", "BDMV", ""
+			},
+			wantMarker: "DD+ 5.1",
+		},
+		{
+			name:      "independent genre rule stays active",
+			original:  "Japanese",
+			languages: []string{"Japanese", "English"},
+			mutate: func(s *api.TrackerValidationSubject) {
+				s.Release.Genre = "Drama"
+				s.ProviderMetadata.TMDB.Genres = "Drama"
+			},
+			wantMarker: "Dual Audio DD+ 5.1",
+			wantRule:   "genre",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			subject := otwSelectedPackSubject(t, test.original, test.languages...)
+			if test.mutate != nil {
+				test.mutate(&subject)
+			}
+			meta := otwUploadSubject(subject)
+			meta.ReleaseNameOverrides = subject.ReleaseNameOverrides
+			projection, failure := registry.ProjectRelease(t.Context(), trackers.PreparationInput{
+				Tracker: "OTW",
+				Meta:    meta,
+				Logger:  api.NopLogger{},
+			}, "input", "catalog", "config")
+			if failure != nil {
+				t.Fatalf("projection failed: %v", failure)
+			}
+			if !strings.Contains(projection.UploadReleaseName, test.wantMarker) {
+				t.Fatalf("projected name = %q, want substring %q", projection.UploadReleaseName, test.wantMarker)
+			}
+			if test.wantMarker == "DD+ 5.1" && (strings.Contains(projection.UploadReleaseName, "Dual Audio") ||
+				strings.Contains(projection.UploadReleaseName, "Dubbed") || strings.Contains(projection.UploadReleaseName, "MULTI")) {
+				t.Fatalf("unexpected marker in projected name %q", projection.UploadReleaseName)
+			}
+			if got := slices.ContainsFunc(projection.PolicyDecisions, func(d api.TrackerPolicyDecision) bool {
+				return d.Code == "language_naming_evidence" && d.Blocking
+			}); got != test.unresolved {
+				t.Fatalf("projection language_naming_evidence = %t, want %t: %+v", got, test.unresolved, projection.PolicyDecisions)
+			}
+			if test.wantRule != "" && !slices.ContainsFunc(projection.PolicyDecisions, func(d api.TrackerPolicyDecision) bool {
+				return d.Code == test.wantRule
+			}) {
+				t.Fatalf("missing independent rule %q: %+v", test.wantRule, projection.PolicyDecisions)
+			}
+			if !reflect.DeepEqual(meta.LanguageFacts, subject.LanguageFacts) || subject.LanguageFacts.TrackCoverageComplete ||
+				subject.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial {
+				t.Fatal("selected-pack OTW evaluation mutated canonical language facts or coverage")
+			}
+		})
+	}
 }

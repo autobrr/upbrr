@@ -14,9 +14,11 @@ import (
 )
 
 // btnPrimaryProgrammeLanguage resolves the inspected primary track, not the
-// title's original language or the first aggregate language.
-func btnPrimaryProgrammeLanguage(facts api.LanguageFacts) string {
-	if facts.ProgrammeStatus != api.MetadataEvidenceStatusComplete || facts.PrimaryAudioTrackID == "" {
+// title's original language or the first aggregate language. Pack status comes
+// from the MediaInfo-selected resource, matching the language assessment gate.
+func btnPrimaryProgrammeLanguage(subject api.TrackerValidationSubject) string {
+	facts := subject.LanguageFacts
+	if trackers.ProgrammeLanguageStatus(subject) != api.MetadataEvidenceStatusComplete || facts.PrimaryAudioTrackID == "" {
 		return ""
 	}
 	for _, track := range facts.Tracks {
@@ -44,7 +46,7 @@ func btnPrimaryCountryID(subject api.TrackerValidationSubject) string {
 // an identified original-language primary track, never to locate a dub.
 func btnOriginalAudioCountryID(subject api.TrackerValidationSubject) string {
 	facts := subject.LanguageFacts
-	language := btnPrimaryProgrammeLanguage(facts)
+	language := btnPrimaryProgrammeLanguage(subject)
 	metadata := subject.ProviderMetadata
 	if language == "" || !facts.OriginalLanguagesKnown || len(facts.OriginalLanguages) != 1 ||
 		!languageutil.SameLanguage(language, facts.OriginalLanguages[0]) ||
@@ -141,11 +143,12 @@ func btnLanguagePayload(meta api.UploadSubject) (bool, string) {
 		language := resolveBTNOriginalLanguage(meta)
 		return language != "" && !isBTNEnglishLanguage(language), resolveCountryID(meta)
 	}
-	language := btnPrimaryProgrammeLanguage(meta.LanguageFacts)
+	subject := api.NewTrackerValidationSubject(meta, "BTN")
+	language := btnPrimaryProgrammeLanguage(subject)
 	if language == "" || isBTNEnglishLanguage(language) {
 		return false, ""
 	}
-	return true, btnPrimaryCountryID(api.NewTrackerValidationSubject(meta, "BTN"))
+	return true, btnPrimaryCountryID(subject)
 }
 
 var (

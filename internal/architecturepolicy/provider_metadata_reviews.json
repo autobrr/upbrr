@@ -400,12 +400,12 @@
     "sha256": "a3a253e713c56061d807e9817dccd95848e589043e058ad0d2e02c4751570fac"
   },
   "internal/trackers/impl/standalone/bhd/rules.go:languageAssessment": {
-    "reason": "Issue 905 uses canonical title-dialogue evidence and preserves manual genre selection. Owner confirmation of BHD sections 2.5.5 and 5.3.4 exempts an established English-only original soundtrack from extra English-dub guidance while retaining foreign-dialogue subtitle guidance and multilingual-original handling. Provider genre selectors and manual corrections are unchanged.",
-    "sha256": "6acbdab67fb4cfa7d81d6f4a0a26bde6d9ab52a971fe9e9893f72a5426cc4f99"
+    "reason": "Issue 905 uses canonical title-dialogue evidence and preserves manual genre selection. Owner confirmation of BHD sections 2.5.5 and 5.3.4 exempts an established English-only original soundtrack from extra English-dub guidance while retaining foreign-dialogue subtitle guidance and multilingual-original handling. Animated dual-audio advisory uses the effective selected-resource status for non-disc packs while foreign-dialogue guidance keeps canonical status; provider genre selectors and manual corrections are unchanged.",
+    "sha256": "3ff29b763229963da9f48b706641be3d6416415ef841aa0f65c8bcb2d8d77186"
   },
   "internal/trackers/impl/standalone/bhd/validation.go:validationPolicy": {
-    "reason": "Advances the validation policy for advisory foreign-dialogue guidance across release types. Existing finalized/manual metadata precedence, provider selectors and independent eligibility checks remain unchanged.",
-    "sha256": "a9946e8e11561649435a52fc1309bc143ce891b8999e5585fed62c8ff9da08b9"
+    "reason": "Advances the validation policy to v8 for selected-resource pack animated-audio advisory handling. Existing finalized/manual metadata precedence, provider selectors and independent eligibility checks remain unchanged.",
+    "sha256": "d5998cec11f7f32dfa0a34de3ba76d768dc63c81cb90a66f072eaf9a3368fd3a"
   },
   "internal/trackers/impl/standalone/bhdtv/upload.go:prepareUploadState": {
     "reason": "Passes presentation defaults to the tracker description composer. Existing upload subject construction and manual provider authority are unchanged.",
@@ -732,36 +732,36 @@
     "sha256": "f6a684d3bd8883105ae94d56caa9a1294784a3ad8bc5d12f184ae294799f43e7"
   },
   "internal/trackers/impl/standalone/btn/questionnaire.go:languageQuestionnaire": {
-    "reason": "Reviewed with primary-country resolution: current agreeing origin evidence suppresses only an unanswered original-audio country question; explicit answers, including invalid or empty values, retain review precedence.",
-    "sha256": "4f28f2bb7db460b918bdc55682b0a9d289800e06d51d3d811459844220a708e8"
+    "reason": "Reviewed with primary-country resolution: current agreeing origin evidence suppresses only an unanswered original-audio country question; explicit answers, including invalid or empty values, retain review precedence. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "c16295e795f4022f4c953f43e014bdd6b4e7d0ef1f1e76c61b85ae066387745b"
   },
   "internal/trackers/impl/standalone/btn/rules.go:englishOriginalShow": {
     "reason": "Owner-confirmed definitive-language precedence: verified title corrections govern staff applicability before soundtrack evidence, without rewriting track origins. Identified confirmed original-source language still outranks automatic title inference. When source evidence cannot identify the original-show language, a single spoken language or original/spoken agreement resolves the title; listed English alone cannot make an agreed Japanese title English-original. Unranked multilingual evidence remains unresolved. Regression coverage retains conflicting manual corrections, explicit source origins, unidentified-language gaps, Auto/reset, clears and track-order independence.",
     "sha256": "aafd2e19b3a2d4c1755483c567baaf9713174ab75160e61749740a62368e6f2d"
   },
   "internal/trackers/impl/standalone/btn/rules.go:languageAssessment": {
-    "reason": "Issue 905 preserves known title-dialogue evidence for soundtrack review and country derivation independently of original-show uncertainty. Owner-confirmed staff applicability uses verified title corrections, otherwise affirmative source language before Auto; missing/cleared title evidence keeps the unknown-comparison exemption. Mixed-reference unclassified tracks still require source-bound review even after the country answer. No provider genre selection or primary-country precedence changed.",
-    "sha256": "7bee9da73e8d0ab616eaab10f83a1b98a63545fec663ae42ccabce894e5007bc"
+    "reason": "Issue 905 preserves known title-dialogue evidence for soundtrack review and country derivation independently of original-show uncertainty. Owner-confirmed staff applicability uses verified title corrections, otherwise affirmative source language before Auto; missing/cleared title evidence keeps the unknown-comparison exemption. Mixed-reference unclassified tracks still require source-bound review even after the country answer. No provider genre selection or primary-country precedence changed. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "71b52e8bbf7d43b13353de5574ab7dbf767c32740335d3e6410fe69c352069ea"
   },
   "internal/trackers/impl/standalone/btn/rules.go:languageValidationPolicy": {
     "reason": "Issue 606 source-review audit: source questions and eligibility consume finalized language/source/genre facts and evidence-bound answers; existing current-provider title/year selection and manual metadata/name precedence remain unchanged.",
     "sha256": "047cc7af7218e0858ec79e51c401837ffcd539b6bfd263104ea2fc34046972fc"
   },
   "internal/trackers/impl/standalone/btn/rules.go:needsRetailEnglishDubReview": {
-    "reason": "Language-identity review: finalized language comparisons preserve manual values and explicit clears; existing provider priority, source guards, work-origin country taxonomy and naming overrides remain unchanged. Existing precedence and source-bound language tests cover these boundaries.",
-    "sha256": "d40d390433bf87d7a8ffa652af278aa7acf86b5f4e6bcf44da12976e74ccbcba"
+    "reason": "Language-identity review: finalized language comparisons preserve manual values and explicit clears; retail English-dub advisory uses the effective selected-resource status for non-disc packs without changing canonical coverage, provider priority, source guards, work-origin country taxonomy or naming overrides.",
+    "sha256": "aaa869a111b725a4ab3abcbc406eb3344ca99a7982c7a7af91bade9b19df328e"
   },
   "internal/trackers/impl/standalone/btn/rules.go:sourceLanguageFailures": {
     "reason": "Audio-order policy review: only order eligibility, its retired questionnaire/call arguments, or the validation policy version changed. Existing finalized/manual metadata precedence and provider selectors remain unchanged; HDB animation uses finalized Anime/Genres, including explicit manual clears.",
     "sha256": "fd1223bd95a910c9441d2bc825567cc7d78c3dadbd4152d221bd847870810e17"
   },
   "internal/trackers/impl/standalone/btn/taxonomy.go:btnLanguagePayload": {
-    "reason": "Non-disc Foreign and country values come only from finalized primary programme evidence and its facts-bound country answer. Full discs retain resolveBTNOriginalLanguage manual precedence and existing provider country selection; conflicting provider, changed-primary and full-disc regression cases verify both paths.",
-    "sha256": "c167e166843a683aa3c0717c800e0950df4e6552f013a0af1a551debe13f8463"
+    "reason": "Non-disc Foreign and country values come only from finalized primary programme evidence and its facts-bound country answer. Full discs retain resolveBTNOriginalLanguage manual precedence and existing provider country selection; conflicting provider, changed-primary and full-disc regression cases verify both paths. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "2730ba8561c07519696d1ccdd150ceb043232808a35ef01b7f9898b3885b1468"
   },
   "internal/trackers/impl/standalone/btn/taxonomy.go:btnOriginalAudioCountryID": {
-    "reason": "BTN co-production majority review: canonical original-language corrections/clears, original-primary-audio evidence, source/generation and provider-ID guards remain authoritative. Every provider with supported origin evidence counts toward the majority total, including co-productions and partly supported lists, while only unambiguous origins cast one country vote. MAL-ID-matched AniList origin participates only for finalized anime. btnPrimaryCountryID still applies explicit answers/clears first; full-disc behavior is unchanged. Regression cases cover both multi-country providers, partial evidence and preserved two-of-three majorities.",
-    "sha256": "f0fa65fc7c35d2e7546a946c74160b841407e23bd73ed75d21f3a5789ba816b6"
+    "reason": "BTN co-production majority review: canonical original-language corrections/clears, original-primary-audio evidence, source/generation and provider-ID guards remain authoritative. Every provider with supported origin evidence counts toward the majority total, including co-productions and partly supported lists, while only unambiguous origins cast one country vote. MAL-ID-matched AniList origin participates only for finalized anime. btnPrimaryCountryID still applies explicit answers/clears first; full-disc behavior is unchanged. Regression cases cover both multi-country providers, partial evidence and preserved two-of-three majorities. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
+    "sha256": "b0163c888182c4d428d9044e7c96df44ac3ce45eccb68c603c6ef1d69a8fd63f"
   },
   "internal/trackers/impl/standalone/btn/taxonomy.go:btnPrimaryCountryID": {
     "reason": "Explicit evidence-bound country answers take precedence over the reviewed original-audio provider fallback; blank or invalid answers are not silently replaced.",
@@ -816,8 +816,8 @@
     "sha256": "66b2caee30f282136c2528aaac181412fc0a1bde9c9010652478205df686780e"
   },
   "internal/trackers/impl/standalone/btn/validation.go:validationPolicy": {
-    "reason": "Advances the BTN validation policy to v10 for explicit single-episode specials. The binding continues to delegate to checkRequirements.",
-    "sha256": "6d413f22253063c9089f77c37fc887120eccf3871e4c29b820083e307f5f2390"
+    "reason": "Advances the BTN validation policy to v12 so retained projections reflect selected-resource language handling for retail English-dub guidance. The binding continues to delegate to checkRequirements and manual metadata precedence is unchanged.",
+    "sha256": "95cd17df4e81e4da6d6c9f09df81dc6515803bc43c034085a7144a76ae5c7f1c"
   },
   "internal/trackers/impl/standalone/czt/dupe.go:cztHandler.Search": {
     "reason": "TRACE request logging review: cztSearchQuery continues to apply manual title authority before the unchanged text request.",
@@ -1204,8 +1204,8 @@
     "sha256": "7bd4ac69060f3f1776c27d2c7bf052c8cd314816f601a65828f710c75b560a66"
   },
   "internal/trackers/impl/standalone/ptp/validation.go:validationPolicy": {
-    "reason": "Advances the owned validation version for confirmed original multilingual soundtrack eligibility. Only the version literal changes in this binding; provider/manual metadata selectors, full-DVD constructibility, callback ownership and taxonomy remain unchanged.",
-    "sha256": "a5a4581c9335c15fe9c871d53ace4ad99e2a067b5b9adb7604b567f2ed409573"
+    "reason": "Advances the owned validation version to v13 for selected-resource pack primary-language and ZXX handling while retaining complete-manifest remux gates. Only the version literal changes in this binding; provider/manual metadata selectors, full-DVD constructibility, callback ownership and taxonomy remain unchanged.",
+    "sha256": "296359d4827074082af1df5ddf7cbda43344fa43d3d1f11541796ea3f10b9388"
   },
   "internal/trackers/impl/standalone/rtf/description.go:resolvePoster": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
@@ -1552,16 +1552,16 @@
     "sha256": "31f03c020b50ac67eecc6fa7d688fb167cb03619651bb0d8b4992339e46e7450"
   },
   "internal/trackers/impl/unit3d/sites/otw/name.go:releaseNamePolicy": {
-    "reason": "Partial-season review-fix audit: provider/manual title and year precedence and currentness guards remain unchanged; part placement and versioned naming omissions preserve canonical coverage.",
-    "sha256": "51a705e5e473e7c47466cdb9b0dc924baddbeb1021c51303971091e122021158"
+    "reason": "Advances OTW release-name policy to v18 for selected-resource pack audio markers; provider/manual title and year precedence and currentness guards remain unchanged, and canonical coverage is preserved.",
+    "sha256": "440c5f5d5a33d41e0108d5f273ce02d5bb885285b4e11d7f4f179be6ee1849c8"
   },
   "internal/trackers/impl/unit3d/sites/otw/profile.go:Profile": {
     "reason": "Wires the OTW v7 release-name policy that preserves explicit upload names and finalized manual title, year and edition corrections. Existing TMDB selection, required metadata, language validation, season-zero behavior and duplicate policy remain unchanged.",
     "sha256": "fbd0fecbceb671c4a492e27adc1a4b13a58a7c8ec23469bf4ad3c2627642abf9"
   },
   "internal/trackers/impl/unit3d/sites/otw/rules.go:ValidationPolicy": {
-    "reason": "Issue 904 advances the validation fingerprint after removing the unknown-original naming blocker. Provider callbacks, finalized metadata and manual precedence are unchanged; existing constructibility checks and language naming controls remain.",
-    "sha256": "aadf272eff8859195430fd05f19ac1b3ad0b9b526567300c17388e48c9296865"
+    "reason": "Advances the validation fingerprint to v8 for selected-resource pack language naming validation. Provider callbacks, finalized metadata and manual precedence are unchanged; existing constructibility checks and language naming controls remain.",
+    "sha256": "9ebc69a289118aafb6ddafc98071bf2225bf73397d74029c237b9b07dbc3ff3f"
   },
   "internal/trackers/impl/unit3d/sites/otw/validation.go:checkRequirements": {
     "reason": "Language-identity review: finalized language comparisons preserve manual values and explicit clears; existing provider priority, source guards, work-origin country taxonomy and naming overrides remain unchanged. Existing precedence and source-bound language tests cover these boundaries.",
@@ -1572,8 +1572,8 @@
     "sha256": "475eea37592d81862bb2d64e218cf1d0c5eb060000f19f38d72d7212f01d3559"
   },
   "internal/trackers/impl/unit3d/sites/otw/validation.go:otwUploadSubject": {
-    "reason": "Clones finalized LanguageFacts into the naming-validation subject while preserving EffectiveMetadata values and provenance beside the existing provider snapshot. Manual title/year corrections and clears remain authoritative in the mapping callers; no provider fallback is added.",
-    "sha256": "e56a7872028fd33e28b8aab83f17253d54caf0d3da3cf411a89c3d2be9248458"
+    "reason": "Clones finalized LanguageFacts and preserves VideoPath into the naming-validation subject while preserving EffectiveMetadata values and provenance beside the existing provider snapshot. Manual title/year corrections and clears remain authoritative in the mapping callers; no provider fallback is added.",
+    "sha256": "b01de86d0c700c0ca552cebf5b6c7de9787f4be9d5b60027b6b2f4b1758b9048"
   },
   "internal/trackers/impl/unit3d/sites/r4e/profile.go:Profile": {
     "reason": "Adds a provider-independent catalog covering both documentary and ordinary categories. The existing upload category resolver retains TMDB genre-ID precedence; preview/search regressions cover both mappings for movies and TV.",
@@ -1664,8 +1664,8 @@
     "sha256": "c749e22235850b73d39f33dc467bc3acfdf832bc4f646db4de3e80730d775af9"
   },
   "internal/trackers/impl/unit3d/sites/ulcx/validation.go:validationPolicy": {
-    "reason": "Advances the validation fingerprint for season-zero support without changing provider consumers, callback wiring, finalized metadata authority, manual precedence, or independent eligibility checks.",
-    "sha256": "da3d2041714ae2f6d7d1297627922cbeae31c8540fd2ce4fbd7eb5fbfad33baa"
+    "reason": "Advances the validation fingerprint to v13 for selected-resource pack original-audio recommendation handling without changing provider consumers, callback wiring, finalized metadata authority, manual precedence, or independent eligibility checks.",
+    "sha256": "4c34392b103aff099443b9eba651bc6b0c9bd0a82af1f5fbb9d253f58bf0829c"
   },
   "internal/trackers/impl/unit3d/sites/yus/name.go:applyYUSTVDBDisambiguation": {
     "reason": "Provider-title projection review: site qualifier decisions use exact current source/generation and positive matching TVDB identity independently of title wording; manual title and year authority and site-local ordering remain protected. Shared evidence helper and calling defaults reviewed together.",

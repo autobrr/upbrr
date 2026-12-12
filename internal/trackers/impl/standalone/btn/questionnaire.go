@@ -14,7 +14,7 @@ func languageQuestionnaire(input trackers.PreparationInput) *api.TrackerQuestion
 		return nil
 	}
 	subject := api.NewTrackerValidationSubject(meta, "BTN")
-	language := btnPrimaryProgrammeLanguage(meta.LanguageFacts)
+	language := btnPrimaryProgrammeLanguage(subject)
 	if language == "" || isBTNEnglishLanguage(language) {
 		return nil
 	}

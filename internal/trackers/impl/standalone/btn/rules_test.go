@@ -4,6 +4,8 @@
 package btn
 
 import (
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -167,5 +169,56 @@ func TestBTNUnresolvedProgrammeAndClearsStayBlocking(t *testing.T) {
 	subject.Type, subject.DiscType = "REMUX", "BDMV"
 	if failures := languageAssessment(subject); len(failures) == 0 {
 		t.Fatal("disc-sourced remux bypassed evidence assessment")
+	}
+}
+
+func TestBTNSelectedPackRetailEnglishDubAdvisory(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Example.S01E01.mkv")
+	newPack := func(audio ...string) api.TrackerValidationSubject {
+		subject := api.TrackerValidationSubject{
+			Tracker:       "BTN",
+			Type:          "WEBDL",
+			Anime:         true,
+			SourcePath:    dir,
+			VideoPath:     videoPath,
+			FileList:      []string{videoPath, filepath.Join(dir, "Example.S01E02.mkv")},
+			LanguageFacts: btnLanguageFacts("Japanese", audio...),
+		}
+		subject.LanguageFacts.TrackCoverageComplete = false
+		subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
+		subject.LanguageFacts.AudioStatus = api.MetadataEvidenceStatusPartial
+		for index := range subject.LanguageFacts.Tracks {
+			subject.LanguageFacts.Tracks[index].ResourceID = "selected-resource"
+			subject.LanguageFacts.Tracks[index].ManifestFingerprint = "selected-report"
+		}
+		return subject
+	}
+
+	jpOnly := newPack("Japanese")
+	before := jpOnly.LanguageFacts.Clone()
+	failures := languageAssessment(jpOnly)
+	if !slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_retail_english_dub" && f.Disposition == api.RuleDispositionAdvisory
+	}) {
+		t.Fatalf("selected animated Japanese-only pack missed retail English dub advisory: %+v", failures)
+	}
+	if !reflect.DeepEqual(jpOnly.LanguageFacts, before) || jpOnly.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial {
+		t.Fatal("selected-pack BTN assessment mutated canonical facts")
+	}
+
+	dual := newPack("Japanese", "English")
+	if failures := languageAssessment(dual); slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_retail_english_dub"
+	}) {
+		t.Fatalf("selected animated dual-audio pack emitted retail English dub advisory: %+v", failures)
+	}
+
+	unselected := newPack("Japanese")
+	unselected.VideoPath = ""
+	if failures := languageAssessment(unselected); slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_retail_english_dub"
+	}) {
+		t.Fatalf("unselected partial pack emitted retail English dub advisory: %+v", failures)
 	}
 }

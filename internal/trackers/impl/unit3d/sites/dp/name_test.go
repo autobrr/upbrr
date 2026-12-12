@@ -74,7 +74,7 @@ func TestDPStructuredReleaseNamePolicyUsesTVDBRoles(t *testing.T) {
 		t.Fatalf("opaque override = %q, want %q", got, override)
 	}
 	policy := unit3d.NewWithProfile(Profile()).ReleaseNamePolicy()
-	if policy.ID != "unit3d/dp/v19" || policy.Structured == nil || policy.Resolver != nil {
+	if policy.ID != "unit3d/dp/v20" || policy.Structured == nil || policy.Resolver != nil {
 		t.Fatalf("DP policy = %#v", policy)
 	}
 }
@@ -346,17 +346,17 @@ func TestDPApprovedAudioCompositionRows(t *testing.T) {
 			}
 			for _, languages := range [][]string{test.languages, reversedDPLanguages(test.languages)} {
 				subject.LanguageFacts.ProgrammeLanguages = languages
-				label, established, err := audioLabelForFacts(subject)
+				label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP"))
 				if err != nil || label != test.want || !established {
 					t.Fatalf("languages %v: got %q/%v (error %v), want %q/true", languages, label, established, err, test.want)
 				}
 			}
 			subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
-			if label, established, err := audioLabelForFacts(subject); err != nil || label != "" || !established {
+			if label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP")); err != nil || label != "" || !established {
 				t.Fatalf("partial facts created label or legacy fallback: %q/%v", label, established)
 			}
 			subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusContradictory
-			if label, _, err := audioLabelForFacts(subject); err != nil || label != "" {
+			if label, _, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP")); err != nil || label != "" {
 				t.Fatalf("contradictory facts created %q", label)
 			}
 		})
@@ -421,7 +421,7 @@ func TestDPEnglishOriginalRowRequiresEnglishProgrammeAudio(t *testing.T) {
 		ProgrammeLanguages:     []string{"French", "German"},
 		ProgrammeStatus:        api.MetadataEvidenceStatusComplete,
 	}}
-	if label, established, err := audioLabelForFacts(subject); err != nil || established || label != "" {
+	if label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP")); err != nil || established || label != "" {
 		t.Fatalf("absent English programme audio selected English-original row: %q/%v", label, established)
 	}
 }
@@ -451,7 +451,7 @@ func TestDPUnknownOriginalPreservesEstablishedMarkers(t *testing.T) {
 		}
 		meta.LanguageFacts.OriginalLanguagesKnown = false
 		meta.LanguageFacts.OriginalLanguages = nil
-		label, established, err := audioLabelForFacts(meta)
+		label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(meta, "DP"))
 		if err != nil || !established || label != tc.want {
 			t.Fatalf("languages=%v label=%q established=%t err=%v", tc.languages, label, established, err)
 		}
