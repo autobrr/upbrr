@@ -4,6 +4,7 @@
 package releaseworkflow
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -97,12 +98,45 @@ func markStaleTrackerProjections(
 	next.Failures = filterConfigImpactFailures(next.Failures, stale)
 	state.Projections[next.ID] = next
 	state.Workflow.TrackerProjections = &api.TrackerReleaseProjectionSetRef{ID: next.ID, Revision: revision}
-	state.Workflow.TrackerPreflight = nil
 	state.Workflow.RequiredActions = filterConfigImpactActions(state.Workflow.RequiredActions, stale)
 	if invalidateDownstream {
-		invalidateDupeAndDownstream(&state.Workflow)
+		invalidatePreflightAndDownstream(&state.Workflow)
 	}
 	return &next
+}
+
+func isExpiredRuleFailure(failure api.WorkflowFailure) bool {
+	return failure.Failure.Code == api.OperationFailureConfirmationRequired &&
+		failure.Failure.Recovery == api.OperationRecoveryReviewAgain
+}
+
+func isExpiredRuleError(err error) bool {
+	if !errors.Is(err, ErrInvalidTransition) {
+		return false
+	}
+	failure, ok := api.AsOperationFailure(err)
+	return ok && failure.Code == api.OperationFailureConfirmationRequired &&
+		failure.Recovery == api.OperationRecoveryReviewAgain
+}
+
+func dryRunHasExpiredRuleFailure(snapshot api.UploadDryRunResult) bool {
+	return slices.ContainsFunc(snapshot.Reports, func(report api.TrackerDryRunReport) bool {
+		return slices.ContainsFunc(report.Failures, isExpiredRuleFailure)
+	})
+}
+
+func expiredRuleFailureForTracker(trackers []api.UploadPlanTracker, trackerID api.TrackerID) (api.OperationFailure, bool) {
+	for _, tracker := range trackers {
+		if tracker.TrackerID != trackerID {
+			continue
+		}
+		for _, failure := range tracker.Failures {
+			if isExpiredRuleFailure(failure) {
+				return failure.Failure, true
+			}
+		}
+	}
+	return api.OperationFailure{}, false
 }
 
 func appendExpiredRuleFailures(
@@ -112,8 +146,7 @@ func appendExpiredRuleFailures(
 	candidate []api.WorkflowFailure,
 ) ([]api.TrackerID, []api.WorkflowFailure) {
 	for _, failure := range candidate {
-		if failure.Failure.Code != api.OperationFailureConfirmationRequired ||
-			failure.Failure.Recovery != api.OperationRecoveryReviewAgain {
+		if !isExpiredRuleFailure(failure) {
 			continue
 		}
 		failures = append(failures, failure)

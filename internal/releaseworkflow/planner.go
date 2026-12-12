@@ -577,7 +577,12 @@ func (m *Module) resolveContinuationAnswer(
 	for _, answer := range request.Answers {
 		_, nameReview := releaseNameConfirmationAction(current.Projections, answer.ActionID)
 		_, ruleAction, ruleReview := projectionRuleAuthorizationAction(current.Projections, answer.ActionID)
-		if !nameReview && (!ruleReview || ruleAction.Status != api.RequiredActionStatusResolved) {
+		// A client reconciliation is independent of another tracker's unanswered decision.
+		clientReconciliation := slices.ContainsFunc(current.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+			return action.ID == answer.ActionID && action.Kind == api.RequiredActionReconcileSubmission &&
+				action.EffectKind == api.WorkflowExternalEffectClientInjection && action.Status == api.RequiredActionStatusPending
+		})
+		if !nameReview && !clientReconciliation && (!ruleReview || ruleAction.Status != api.RequiredActionStatusResolved) {
 			continue
 		}
 		result, err := m.Execute(ctx, ownerID, ResolveActionCommand{

@@ -8926,6 +8926,16 @@
               }
             ]
           },
+          "clientRetryResult": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UploadResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "continuation": {
             "$ref": "#/components/schemas/WorkflowContinuation"
           },

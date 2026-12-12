@@ -382,6 +382,102 @@ describe("App shell", () => {
     expect(sourceInput).toHaveValue("");
   });
 
+  it.each(["active", "recovering"] as const)(
+    "limits Upload navigation to an earlier client retry while the input is %s",
+    async (state) => {
+      const sourcePath = "C:\\media\\Example.Release.2026.mkv";
+      const reason = "Prepare at least one eligible tracker description first.";
+      const retry = vi.fn();
+      const current = {
+        continuation: {
+          lifecycle: "waiting",
+          disposition: "none",
+          refs: {},
+          availableGoals: [
+            {
+              goal: "upload_reviewed",
+              available: false,
+              reasonCode: "descriptions_required",
+              reason,
+            },
+          ],
+          trackerOutcomes: [{ trackerId: "BLU", uploadEligibility: "eligible" }],
+        },
+        workflow: {
+          id: "workflow-client-retry",
+          revision: 7,
+          status: "blocked",
+          factInstructions: { id: "facts-client-retry", revision: 1 },
+          createdAt: "2026-08-05T00:00:00Z",
+          updatedAt: "2026-08-05T00:00:00Z",
+        },
+        clientRetryResult: {
+          id: "earlier-result",
+          revision: 5,
+          status: "partial",
+          results: [
+            {
+              trackerId: "AITHER",
+              status: "partial",
+              submissionStatus: "completed",
+              clientInjectionStatus: "failed",
+              clientFailureCode: "client_injection_failed",
+            },
+          ],
+        },
+      } as unknown as ReleaseWorkflowCurrent;
+      setAppRequestHandlerForTests(async (method, body) => {
+        if (method === "GetActiveInput")
+          return {
+            state,
+            revision: 1,
+            inputId: "input-client-retry",
+            sourceVersion: "source-one",
+            sourcePath,
+            current,
+          };
+        if (method === "GetApplicationInfo") return applicationInfo();
+        if (method === "GetConfig" || method === "GetDefaultConfig") return "{}";
+        if (method === "ListTrackerCatalog") return trackerCatalog();
+        if (method === "RetryReleaseWorkflowClientInjection") {
+          retry(body);
+          return current;
+        }
+        throw new Error(`unexpected app request: ${method}`);
+      });
+      render(createElement(App));
+      const upload = await screen.findByRole("button", { name: "Upload" });
+      if (state === "recovering") {
+        await waitFor(() =>
+          expect(upload).toHaveAttribute("title", "Resolve recovery actions first."),
+        );
+        expect(upload).toBeDisabled();
+        return;
+      }
+      await waitFor(() => expect(upload).toBeEnabled());
+      fireEvent.click(upload);
+
+      const retryButton = await screen.findByRole("button", { name: "Retry client injection" });
+      expect(screen.getByText(reason)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Run dry run" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Start upload" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Retry failed uploads" })).toBeNull();
+      await waitFor(() => expect(retryButton).toBeEnabled());
+      fireEvent.click(retryButton);
+      await waitFor(() =>
+        expect(retry).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            workflowId: "workflow-client-retry",
+            retry: {
+              result: { id: "earlier-result", revision: 5 },
+              trackerIds: ["AITHER"],
+            },
+          }),
+        ),
+      );
+    },
+  );
+
   it("selects configured default trackers for each fresh release session", async () => {
     let workflowSequence = 0;
     let sourcePath = "";
