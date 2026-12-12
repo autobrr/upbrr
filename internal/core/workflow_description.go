@@ -21,7 +21,7 @@ import (
 )
 
 // workflowDescriptionRendererVersion invalidates generated output when composition or preview rendering changes.
-const workflowDescriptionRendererVersion = "description-renderer-v21-dp-thumbnails"
+const workflowDescriptionRendererVersion = "description-renderer-v23-lume-full-size-images"
 
 type workflowDescriptionSubjectResolver interface {
 	ResolveUploadSubject(context.Context, api.UploadSubjectInput) (api.UploadSubject, error)
