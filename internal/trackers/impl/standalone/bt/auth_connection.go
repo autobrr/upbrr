@@ -4,9 +4,12 @@
 package bt
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"strings"
+
+	"golang.org/x/net/html"
 
 	"github.com/autobrr/upbrr/internal/connectiontest"
 	"github.com/autobrr/upbrr/internal/trackers"
@@ -19,18 +22,46 @@ func testConnection(ctx context.Context, input trackers.ConnectionProbeInput, cl
 	if len(input.Cookies) == 0 {
 		return api.ConnectionTestResult{Code: "missing_configuration", Message: "Import this tracker's browser cookies before testing its session."}
 	}
-	body, failure := connectiontest.Request(ctx, client, http.MethodGet, uploadURL, nil, connectiontest.CookieHeaders(input.Cookies))
+	readClient := *client
+	readClient.Jar = nil
+	var loginRedirect bool
+	readClient.CheckRedirect = func(next *http.Request, _ []*http.Request) error {
+		loginRedirect = isBTLoginURL(next.URL.String())
+		return http.ErrUseLastResponse
+	}
+	headers := connectiontest.CookieHeaders(input.Cookies)
+	headers.Set("Accept", "text/html")
+	body, failure := connectiontest.Request(ctx, &readClient, http.MethodGet, uploadURL, nil, headers)
+	if loginRedirect {
+		return btAuthenticationRequired()
+	}
 	if failure.Code != "" {
 		return failure
 	}
 	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "cf-chl-") || strings.Contains(lower, "challenge-platform") {
+		return connectiontest.UnexpectedResponse()
+	}
+	node, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return connectiontest.UnexpectedResponse()
+	}
+	if hasBTLoginForm(node) {
+		return btAuthenticationRequired()
+	}
 	match := authPattern.FindSubmatch(body)
-	if strings.Contains(lower, `name="password"`) || strings.Contains(lower, "cf-chl-") || strings.Contains(lower, "challenge-platform") || len(match) < 2 ||
-		strings.TrimSpace(string(match[1])) == "" {
+	if len(match) < 2 || strings.TrimSpace(string(match[1])) == "" {
 		return connectiontest.UnexpectedResponse()
 	}
 	return api.ConnectionTestResult{
 		Code:    "success",
 		Message: "The tracker returned its protected upload form using the stored browser session. No upload was attempted; announce credentials were not tested.",
+	}
+}
+
+func btAuthenticationRequired() api.ConnectionTestResult {
+	return api.ConnectionTestResult{
+		Code:    "authentication_required",
+		Message: "BrasilTracker requires authentication. Import a current browser session.",
 	}
 }

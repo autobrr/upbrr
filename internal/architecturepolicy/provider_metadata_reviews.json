@@ -552,8 +552,8 @@
     "sha256": "9fd7c220b81e390707354a4e53eac98ea9588652552567c445c88422bbc7539f"
   },
   "internal/trackers/impl/standalone/bt/dupe.go:dupeSearcher.Search": {
-    "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers. Operation-local logger binding leaves these selectors and search filters unchanged.",
-    "sha256": "ffd015cf41fb93b98d3eb9e21b2d34d8bbf10a571dca920decf67324402d6058"
+    "reason": "Detects signed-out and explicit empty search responses without changing the provider-value helpers, manual metadata precedence, or search filters.",
+    "sha256": "81e49d68e9026b06b1a72b6f4da0c44f1c3eb50a87634234191787108d4337a2"
   },
   "internal/trackers/impl/standalone/bt/media.go:resolveRuntime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
@@ -564,8 +564,8 @@
     "sha256": "9ebde20f95fddb2631371c8ab3aa2109a4069581536a201bd56056a2d1ae71b1"
   },
   "internal/trackers/impl/standalone/bt/profile.go:Profile": {
-    "reason": "Adds compiled local description layout and sample capabilities. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
-    "sha256": "48269a344aba98ee3cd59fa30cc9ab5020255a52ecbfe1d836f973516ef01bff"
+    "reason": "Registers stored-session validation. The provider-based naming and upload metadata selection callbacks are unchanged.",
+    "sha256": "27d001a5f8617f9696e17c58630f7c7980eeb5f676dc43fd9a23b9e56045a689"
   },
   "internal/trackers/impl/standalone/bt/questionnaire.go:buildQuestionnaire": {
     "reason": "Pure projection and upload schema prefer nonempty overview/tag answers to exact-subject localized/base provider defaults. Scoped episode overview and manual genres retain precedence; explicit blanks preserve fallback semantics without reading media files.",
