@@ -535,6 +535,7 @@ type UploadSubject struct {
 	EpisodeInt                  int
 	MultipleEpisodes            bool
 	EpisodeCoverage             EpisodeCoverage
+	SeasonFinale                SeasonFinaleEvidence
 	SeasonStr                   string
 	EpisodeStr                  string
 	TVDBAiredDate               string
@@ -663,6 +664,12 @@ type RuleSubject struct {
 	ProviderMetadata           SourceScopedMetadata
 	AudioLanguages             []string
 	SubtitleLanguages          []string
+	SeasonInt                  int
+	EpisodeInt                 int
+	MultipleEpisodes           bool
+	EpisodeCoverage            EpisodeCoverage
+	SeasonFinale               SeasonFinaleEvidence
+	EvaluatedAt                time.Time
 	TVPack                     bool
 	Type                       string
 	Source                     string
@@ -919,6 +926,9 @@ type TrackerValidationSubject struct {
 	SeasonInt                  int
 	EpisodeInt                 int
 	MultipleEpisodes           bool
+	EpisodeCoverage            EpisodeCoverage
+	SeasonFinale               SeasonFinaleEvidence
+	EvaluatedAt                time.Time
 	SeasonStr                  string
 	EpisodeStr                 string
 	TVPack                     bool
@@ -1055,6 +1065,8 @@ func NewTrackerValidationSubject(subject UploadSubject, tracker string) TrackerV
 		SeasonInt:                   subject.SeasonInt,
 		EpisodeInt:                  subject.EpisodeInt,
 		MultipleEpisodes:            subject.MultipleEpisodes,
+		EpisodeCoverage:             cloneTrackerValidationValue(subject.EpisodeCoverage),
+		SeasonFinale:                subject.SeasonFinale,
 		SeasonStr:                   subject.SeasonStr,
 		EpisodeStr:                  subject.EpisodeStr,
 		TVPack:                      subject.TVPack,
@@ -1815,6 +1827,12 @@ func NewTrackerValidationSubjectFromRuleSubject(subject RuleSubject, tracker str
 		ProviderMetadata:           cloneTrackerValidationValue(subject.ProviderMetadata),
 		AudioLanguages:             slices.Clone(subject.AudioLanguages),
 		SubtitleLanguages:          slices.Clone(subject.SubtitleLanguages),
+		SeasonInt:                  subject.SeasonInt,
+		EpisodeInt:                 subject.EpisodeInt,
+		MultipleEpisodes:           subject.MultipleEpisodes,
+		EpisodeCoverage:            cloneTrackerValidationValue(subject.EpisodeCoverage),
+		SeasonFinale:               subject.SeasonFinale,
+		EvaluatedAt:                subject.EvaluatedAt,
 		TVPack:                     subject.TVPack,
 		Type:                       subject.Type,
 		Source:                     subject.Source,

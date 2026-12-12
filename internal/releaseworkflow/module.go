@@ -3979,6 +3979,9 @@ func (m *Module) apply(
 	now time.Time,
 	command mutation,
 ) (CommandResult, error) {
+	if m.clock != nil {
+		ctx = api.WithEvaluationClock(ctx, m.clock.Now)
+	}
 	switch typed := command.(type) {
 	case ProjectTrackersCommand, PreflightTrackersCommand, CheckDuplicatesCommand,
 		ResolveActionCommand, resolveTrackerPreparationCommand, EvaluateInputReadinessCommand:
@@ -9113,6 +9116,13 @@ func validateUploadExecutionTrackerIDs(
 		}
 	}
 	if len(eligible) == 0 && (len(trackers) == 0 || len(skipped) != len(trackers)) {
+		for _, tracker := range trackers {
+			for _, failure := range tracker.Failures {
+				if failure.Failure.Code == api.OperationFailureConfirmationRequired {
+					return nil, api.NewOperationError(failure.Failure, ErrInvalidTransition)
+				}
+			}
+		}
 		return nil, fmt.Errorf("%w: retained upload plan has no eligible trackers", ErrInvalidTransition)
 	}
 	if len(requested) == 0 {

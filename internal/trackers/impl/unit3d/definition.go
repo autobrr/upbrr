@@ -201,13 +201,17 @@ func cloneMetadataPolicy(policy *trackers.TrackerMetadataPolicy) *trackers.Track
 }
 
 // Rules returns a shallow copy of the site rules with valid MediaInfo settings
-// required for every Unit3D upload.
+// and post-finale single-episode eligibility required for every Unit3D upload.
 func (d *Definition) Rules() *trackers.RuleSet {
 	if d.profile.Rules == nil {
-		return &trackers.RuleSet{RequireValidMISetting: true}
+		return &trackers.RuleSet{
+			RequireValidMISetting:   true,
+			BlockPostFinaleEpisodes: true,
+		}
 	}
 	rules := *d.profile.Rules
 	rules.RequireValidMISetting = true
+	rules.BlockPostFinaleEpisodes = true
 	return &rules
 }
 
@@ -348,6 +352,14 @@ func (d *Definition) prepareUpload(ctx context.Context, req trackers.Preparation
 			if schema := d.ProjectionQuestionnaire(req); schema != nil {
 				return trackers.PreparedOperation{}, trackers.NewQuestionnairePreparationFailure(req.Tracker, blockingFailure.Reason, schema)
 			}
+		}
+		if blockingFailure.Rule == trackers.SeasonEpisodeIneligibleRule {
+			return trackers.PreparedOperation{}, trackers.NewPreparationFailure(
+				req.Tracker,
+				trackers.SubmissionFailureCodeRuleExpired,
+				blockingFailure.Reason,
+				nil,
+			)
 		}
 		return trackers.PreparedOperation{}, fmt.Errorf("%s: %s", blockingFailure.Rule, blockingFailure.Reason)
 	}

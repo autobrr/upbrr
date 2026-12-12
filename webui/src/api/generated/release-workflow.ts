@@ -859,6 +859,7 @@ export type EpisodeFacts = Readonly<{
   Overview: string;
   Pack: boolean;
   Season: number;
+  SeasonFinale: SeasonFinaleEvidence;
   SeasonLabel: string;
   Title: string;
   Year: number;
@@ -2690,6 +2691,16 @@ export type ScreenshotSelection = Readonly<{
   Index: number;
   Source: string;
   TimestampSeconds: number;
+}>;
+
+export type SeasonFinaleEvidence = Readonly<{
+  AirDate: string;
+  AiredAt: string;
+  Episode: number;
+  Reason: string;
+  Season: number;
+  Source: string;
+  Status: MetadataEvidenceStatus;
 }>;
 
 export type SelectReleaseWorkflowHDRComparisonRequest = Readonly<{

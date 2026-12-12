@@ -2393,6 +2393,7 @@ func TestResolveExternalIDsUsesExplicitTMDBForDownstreamMetadata(t *testing.T) {
 			dailyDate:          "2026-09-08",
 			wantDailyCalls:     1,
 			wantEpisodeCalls:   1,
+			wantSeasonCalls:    1,
 			wantLocalizedCalls: 3,
 			wantSeason:         2,
 			wantEpisode:        7,
@@ -2404,6 +2405,7 @@ func TestResolveExternalIDsUsesExplicitTMDBForDownstreamMetadata(t *testing.T) {
 			dailyDate:          "2026-09-08",
 			wantDailyCalls:     1,
 			wantEpisodeCalls:   1,
+			wantSeasonCalls:    1,
 			wantLocalizedCalls: 3,
 			wantSeason:         2,
 			wantEpisode:        7,
@@ -2619,7 +2621,7 @@ func TestResolveExternalIDsUsesStaleStoredExplicitPinBeforeProviderFacts(t *test
 	if result.ProviderMetadata.TMDB == nil {
 		t.Fatalf("explicit TMDB metadata discarded: %#v", result.ProviderMetadata.TMDB)
 	}
-	if tmdbClient.dailyCalls != 1 || tmdbClient.episodeCalls != 1 || tmdbClient.seasonCalls != 0 || len(tmdbClient.localizedInputs) != 3 {
+	if tmdbClient.dailyCalls != 1 || tmdbClient.episodeCalls != 1 || tmdbClient.seasonCalls != 1 || len(tmdbClient.localizedInputs) != 3 {
 		t.Fatalf("explicit TMDB downstream calls: daily=%d episode=%d season=%d localized=%d", tmdbClient.dailyCalls, tmdbClient.episodeCalls, tmdbClient.seasonCalls, len(tmdbClient.localizedInputs))
 	}
 	if result.SeasonInt != 2 || result.EpisodeInt != 7 || result.EpisodeTitle != "Conflicting Episode" {

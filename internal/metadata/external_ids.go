@@ -3922,6 +3922,7 @@ func (s *Service) applyTVEpisodeMetadata(
 	if ids == nil {
 		return meta
 	}
+	meta.SeasonFinale = api.SeasonFinaleEvidence{}
 	overrideMAL := meta.ExternalIDOverrides.MALID != nil
 	if external != nil && external.TMDB != nil {
 		meta.Anime = external.TMDB.Anime
@@ -4218,6 +4219,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
+	var matchedTVmazeEpisode *tvmaze.EpisodeData
 	if !explicitZero && episodeScoped && ids.TVmazeID != 0 {
 		var epData *tvmaze.EpisodeData
 		var err error
@@ -4233,6 +4235,7 @@ func (s *Service) applyTVEpisodeMetadata(
 			logger.Debugf("metadata: tvmaze episode lookup failed: %v", err)
 		}
 		if epData != nil {
+			matchedTVmazeEpisode = epData
 			tvmazeEpisodeTitle = strings.TrimSpace(epData.EpisodeName)
 			tvmazeEpisodeOverview = strings.TrimSpace(epData.Overview)
 			if epData.SeasonNumber > 0 {
@@ -4310,6 +4313,24 @@ func (s *Service) applyTVEpisodeMetadata(
 		metautil.FirstNonEmptyTrimmed(episodeTitle, tvdbEpisodeTitle, tvmazeEpisodeTitle, tmdbEpisodeTitle, imdbEpisodeTitle),
 	)
 	meta.EpisodeOverview = metautil.FirstNonEmptyTrimmed(episodeOverview, tvdbEpisodeOverview, tvmazeEpisodeOverview, tmdbEpisodeOverview)
+
+	if episodeScoped && !explicitZero && season > 0 && episode > 0 && tmdbClient != nil && ids.TMDBID != 0 {
+		if details, err := tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, season); err == nil {
+			var tvdbEpisodes []api.TVDBEpisodeMetadata
+			if external != nil && external.TVDB != nil {
+				tvdbEpisodes = external.TVDB.Episodes
+			}
+			var lookupTVmazeFinale func(int) (*tvmaze.EpisodeData, error)
+			if tvmazeClient != nil && ids.TVmazeID != 0 {
+				lookupTVmazeFinale = func(finaleEpisode int) (*tvmaze.EpisodeData, error) {
+					return tvmazeClient.GetEpisodeByNumber(ctx, ids.TVmazeID, season, finaleEpisode, tvmaze.EpisodeLookupContext{})
+				}
+			}
+			meta.SeasonFinale = resolveSeasonFinaleEvidence(season, episode, &details, tvdbEpisodes, matchedTVmazeEpisode, lookupTVmazeFinale)
+		} else {
+			logger.Debugf("metadata: tmdb season finale lookup failed season=%d err=%s", season, redaction.RedactValue(err.Error(), nil))
+		}
+	}
 
 	if initialSeason != season || initialEpisode != episode || initialSeasonStr != meta.SeasonStr || initialEpisodeStr != meta.EpisodeStr {
 		logger.Debugf(
@@ -4585,4 +4606,145 @@ func isLikelyTV(meta preparationstate.State) bool {
 		return true
 	}
 	return sourceHasTVCategory(meta.SourcePath)
+}
+
+// resolveSeasonFinaleEvidence derives confirmed per-season finale air evidence
+// without inferring a finale from the latest known episode or inventing exact
+// air times from date-only fields or series-level schedules.
+func resolveSeasonFinaleEvidence(
+	season int,
+	selectedEpisode int,
+	tmdbSeason *tmdb.SeasonDetails,
+	tvdbEpisodes []api.TVDBEpisodeMetadata,
+	observedTVmaze *tvmaze.EpisodeData,
+	lookupTVmazeFinale func(finaleEpisode int) (*tvmaze.EpisodeData, error),
+) api.SeasonFinaleEvidence {
+	if season <= 0 || tmdbSeason == nil || len(tmdbSeason.Episodes) == 0 {
+		return api.SeasonFinaleEvidence{}
+	}
+	var finaleEp int
+	var finaleDate string
+	result := func(status api.MetadataEvidenceStatus, source, reason string) api.SeasonFinaleEvidence {
+		return api.SeasonFinaleEvidence{
+			Status:  status,
+			Season:  season,
+			Episode: finaleEp,
+			AirDate: finaleDate,
+			Source:  source,
+			Reason:  reason,
+		}
+	}
+	if tmdbSeason.SeasonNumber != season {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "TMDB season details do not match the selected season")
+	}
+	var finales []tmdb.SeasonEpisode
+	for _, ep := range tmdbSeason.Episodes {
+		if ep.SeasonNumber != 0 && ep.SeasonNumber != season {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb", "TMDB season details include episodes from another season")
+		}
+		if strings.EqualFold(strings.TrimSpace(ep.EpisodeType), "finale") {
+			finales = append(finales, ep)
+		}
+	}
+	if len(finales) == 0 {
+		return result(api.MetadataEvidenceStatusPartial, "tmdb", "no confirmed season finale marker in TMDB season metadata")
+	}
+	if len(finales) > 1 {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "multiple episodes are marked as season finale")
+	}
+	finale := finales[0]
+	if finale.EpisodeNumber <= 0 {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "confirmed season finale has an invalid episode number")
+	}
+	finaleEp = finale.EpisodeNumber
+	parsedFinaleDate, err := time.Parse("2006-01-02", strings.TrimSpace(finale.AirDate))
+	if err != nil {
+		return result(api.MetadataEvidenceStatusPartial, "tmdb", "confirmed season finale has no valid air date")
+	}
+	finaleDate = strings.TrimSpace(finale.AirDate)
+	if selectedEpisode > finaleEp {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "selected episode is numbered after the TMDB-marked season finale")
+	}
+	for _, ep := range tmdbSeason.Episodes {
+		if ep.EpisodeNumber > finaleEp {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb", "season lists episodes after the marked finale")
+		}
+		if epDate, epErr := time.Parse("2006-01-02", strings.TrimSpace(ep.AirDate)); epErr == nil && epDate.After(parsedFinaleDate) {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb", "another episode in the season airs after the marked finale")
+		}
+	}
+	for _, ep := range tvdbEpisodes {
+		if ep.SeasonNumber != season {
+			continue
+		}
+		if ep.EpisodeNumber > finaleEp {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvdb", "TVDB lists episodes after the TMDB-marked season finale")
+		}
+		if tvdbDate := strings.TrimSpace(ep.EpisodeAired); tvdbDate != "" {
+			if parsedTVDBDate, tvdbErr := time.Parse("2006-01-02", tvdbDate); tvdbErr == nil {
+				if ep.EpisodeNumber == finaleEp && tvdbDate != finaleDate {
+					return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvdb", "TMDB and TVDB disagree on the season finale air date")
+				}
+				if parsedTVDBDate.After(parsedFinaleDate) {
+					return result(
+						api.MetadataEvidenceStatusContradictory,
+						"tmdb+tvdb",
+						"TVDB lists an episode in the season airing after the TMDB-marked season finale",
+					)
+				}
+			}
+		}
+	}
+	var tvmazeEp *tvmaze.EpisodeData
+	if observedTVmaze != nil && observedTVmaze.SeasonNumber == season {
+		if observedTVmaze.EpisodeNumber > finaleEp {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "TVmaze lists an episode after the TMDB-marked season finale")
+		}
+		if obsDate, obsErr := time.Parse("2006-01-02", strings.TrimSpace(observedTVmaze.AirDate)); obsErr == nil && obsDate.After(parsedFinaleDate) {
+			return result(
+				api.MetadataEvidenceStatusContradictory,
+				"tmdb+tvmaze",
+				"TVmaze lists an episode in the season airing after the TMDB-marked season finale",
+			)
+		}
+		if observedTVmaze.EpisodeNumber == finaleEp {
+			tvmazeEp = observedTVmaze
+		}
+	}
+	if tvmazeEp == nil {
+		if lookupTVmazeFinale == nil {
+			return result(api.MetadataEvidenceStatusPartial, "tmdb", "date-only TMDB finale evidence lacks an exact provider air timestamp")
+		}
+		tvmazeEp, err = lookupTVmazeFinale(finaleEp)
+		if err != nil || tvmazeEp == nil {
+			return result(api.MetadataEvidenceStatusPartial, "tmdb", "exact provider air timestamp for the season finale is unavailable")
+		}
+	}
+	if tvmazeEp.SeasonNumber != season || tvmazeEp.EpisodeNumber != finaleEp {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "TVmaze episode coordinates do not match the confirmed season finale")
+	}
+	if tvmazeDate := strings.TrimSpace(tvmazeEp.AirDate); tvmazeDate != "" && tvmazeDate != finaleDate {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "TMDB and TVmaze disagree on the season finale air date")
+	}
+	airedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(tvmazeEp.AirStamp))
+	if err != nil {
+		return result(api.MetadataEvidenceStatusPartial, "tmdb+tvmaze", "confirmed season finale has no exact provider air timestamp")
+	}
+	// Any local time on finaleDate in UTC-12..UTC+14 falls within [-14h, +36h] of finaleDate 00:00:00Z.
+	airedUTC := airedAt.UTC()
+	if airedUTC.Before(parsedFinaleDate.Add(-14*time.Hour)) || airedUTC.After(parsedFinaleDate.Add(36*time.Hour)) {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "provider air timestamp conflicts with the confirmed season finale air date")
+	}
+	if observedTVmaze != nil && observedTVmaze.SeasonNumber == season {
+		if obsAiredAt, obsErr := time.Parse(time.RFC3339, strings.TrimSpace(observedTVmaze.AirStamp)); obsErr == nil && obsAiredAt.After(airedUTC) {
+			return result(
+				api.MetadataEvidenceStatusContradictory,
+				"tmdb+tvmaze",
+				"TVmaze lists an episode in the season airing after the TMDB-marked season finale",
+			)
+		}
+	}
+	complete := result(api.MetadataEvidenceStatusComplete, "tmdb+tvmaze", "")
+	complete.AiredAt = airedUTC.Format(time.RFC3339)
+	return complete
 }

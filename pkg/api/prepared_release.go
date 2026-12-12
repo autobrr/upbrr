@@ -192,6 +192,19 @@ func (c EpisodeCoverage) NamingPart(omitSeasonEpisode bool) string {
 	return part
 }
 
+// SeasonFinaleEvidence retains confirmed season-finale air evidence collected
+// from metadata providers without inferring finales or inventing air times.
+type SeasonFinaleEvidence struct {
+	Status  MetadataEvidenceStatus
+	Season  int
+	Episode int
+	AirDate string
+	// AiredAt is the exact provider-supplied RFC3339 UTC timestamp when confirmed.
+	AiredAt string
+	Source  string
+	Reason  string
+}
+
 // EpisodeFacts contains canonical reusable episodic identity and schedule
 // facts, independent of tracker policy.
 type EpisodeFacts struct {
@@ -213,6 +226,7 @@ type EpisodeFacts struct {
 	AirTimezone       string
 	AirTimezoneSource string
 	DateMatched       bool
+	SeasonFinale      SeasonFinaleEvidence
 }
 
 // SubtitleCoverage records explicitly supplied dialogue coverage; empty retains

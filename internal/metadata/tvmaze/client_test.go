@@ -245,6 +245,50 @@ func TestSearchStrictIDOnlySkipsNameFallback(t *testing.T) {
 	}
 }
 
+func TestGetEpisodeByNumberParsesAirStamp(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/shows/77/episodebynumber", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("number") {
+		case "10":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":     "Season Finale",
+				"season":   1,
+				"number":   10,
+				"airdate":  "2026-05-19",
+				"airstamp": "2026-05-20T01:00:00+00:00",
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":    "Date Only",
+				"season":  1,
+				"number":  9,
+				"airdate": "2026-05-12",
+			})
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := NewClient(server.Client(), api.NopLogger{})
+	client.baseURL = server.URL
+
+	withStamp, err := client.GetEpisodeByNumber(t.Context(), 77, 1, 10, EpisodeLookupContext{})
+	if err != nil {
+		t.Fatalf("episode with airstamp: %v", err)
+	}
+	if withStamp.AirDate != "2026-05-19" || withStamp.AirStamp != "2026-05-20T01:00:00+00:00" {
+		t.Fatalf("parsed episode = %#v", withStamp)
+	}
+
+	withoutStamp, err := client.GetEpisodeByNumber(t.Context(), 77, 1, 9, EpisodeLookupContext{})
+	if err != nil {
+		t.Fatalf("episode without airstamp: %v", err)
+	}
+	if withoutStamp.AirDate != "2026-05-12" || withoutStamp.AirStamp != "" {
+		t.Fatalf("date-only episode = %#v", withoutStamp)
+	}
+}
+
 func muxURL(r *http.Request, path string) string {
 	return "http://" + r.Host + path
 }

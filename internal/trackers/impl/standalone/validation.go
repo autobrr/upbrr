@@ -63,6 +63,8 @@ func UploadSubjectForValidation(subject api.TrackerValidationSubject) api.Upload
 		SeasonInt:                   subject.SeasonInt,
 		EpisodeInt:                  subject.EpisodeInt,
 		MultipleEpisodes:            subject.MultipleEpisodes,
+		EpisodeCoverage:             subject.EpisodeCoverage,
+		SeasonFinale:                subject.SeasonFinale,
 		SeasonStr:                   subject.SeasonStr,
 		EpisodeStr:                  subject.EpisodeStr,
 		TVPack:                      subject.TVPack,
@@ -169,6 +171,9 @@ func ValidatePreparation(
 			strings.TrimSpace(blockingFailure.Rule),
 			strings.TrimSpace(blockingFailure.Reason),
 		)
+	}
+	if blockingFailure.Rule == trackers.SeasonEpisodeIneligibleRule {
+		return trackers.NewPreparationFailure(input.Tracker, trackers.SubmissionFailureCodeRuleExpired, blockingFailure.Reason, nil)
 	}
 	return fmt.Errorf(
 		"trackers: %s constructibility %s: %s",

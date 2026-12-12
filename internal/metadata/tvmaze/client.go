@@ -265,6 +265,7 @@ func (c *Client) buildEpisodeData(ctx context.Context, episode episodeResponse) 
 		SeasonNumber:      episode.Season,
 		EpisodeNumber:     episode.Number,
 		AirDate:           episode.Airdate,
+		AirStamp:          strings.TrimSpace(episode.Airstamp),
 		Runtime:           episode.Runtime,
 		SeriesName:        seriesName,
 		SeriesOverview:    cleanSummary(show.Summary),
@@ -561,13 +562,14 @@ type channelResponse struct {
 }
 
 type episodeResponse struct {
-	Name    string `json:"name"`
-	Summary string `json:"summary"`
-	Season  int    `json:"season"`
-	Number  int    `json:"number"`
-	Airdate string `json:"airdate"`
-	Runtime int    `json:"runtime"`
-	Image   struct {
+	Name     string `json:"name"`
+	Summary  string `json:"summary"`
+	Season   int    `json:"season"`
+	Number   int    `json:"number"`
+	Airdate  string `json:"airdate"`
+	Airstamp string `json:"airstamp"`
+	Runtime  int    `json:"runtime"`
+	Image    struct {
 		Original string `json:"original"`
 		Medium   string `json:"medium"`
 	} `json:"image"`

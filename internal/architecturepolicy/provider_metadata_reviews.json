@@ -728,8 +728,8 @@
     "sha256": "56cd49ee261b8b16ecbaaa90b35eb6ec592e225d503304ffacf6eddddaeb5315"
   },
   "internal/trackers/impl/standalone/btn/profile.go:Profile": {
-    "reason": "Wires the pure language assessment and primary-audio country questionnaire. Existing manual-aware name, title, tag and full-disc original-language selectors remain unchanged; payload regressions verify that corrected primary programme facts override conflicting provider language. External-ID cache refresh opt-in only; finalized provider/manual naming and payload selectors are unchanged. Settings connection checks add only an isolated probe binding and draft-credential selector; provider/manual metadata selectors and prepared-upload callbacks remain unchanged.",
-    "sha256": "f6a684d3bd8883105ae94d56caa9a1294784a3ad8bc5d12f184ae294799f43e7"
+    "reason": "Wires the pure language assessment and primary-audio country questionnaire. Existing manual-aware name, title, tag and full-disc original-language selectors remain unchanged; payload regressions verify that corrected primary programme facts override conflicting provider language. External-ID cache refresh opt-in only; finalized provider/manual naming and payload selectors are unchanged. Settings connection checks add only an isolated probe binding and draft-credential selector; provider/manual metadata selectors and prepared-upload callbacks remain unchanged. Enables declarative BlockPostFinaleEpisodes rule without changing provider/manual metadata selection.",
+    "sha256": "ebc0492c9d1ba9c698d6df35964cbdcbc8fffd42fbd7ea32106e21acc2245a68"
   },
   "internal/trackers/impl/standalone/btn/questionnaire.go:languageQuestionnaire": {
     "reason": "Reviewed with primary-country resolution: current agreeing origin evidence suppresses only an unanswered original-audio country question; explicit answers, including invalid or empty values, retain review precedence. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
@@ -948,8 +948,8 @@
     "sha256": "33e7abef28bb531b724f8207a18b2319c99787ff1e64b2b5a4a36343fcd4aa92"
   },
   "internal/trackers/impl/standalone/hdb/profile.go:Profile": {
-    "reason": "Adds compiled local description layout and sample capabilities. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
-    "sha256": "2a1986ad8e7ba11efb14f20613a6a6fe62cfd5c62b4c15519caac0d25bdb6a8e"
+    "reason": "Adds compiled local description layout and sample capabilities and enables declarative BlockPostFinaleEpisodes rule. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
+    "sha256": "cd8e5c29150bc3398fb02622d148a5180bde03ae34fe40dd1c8c02fed4870e6f"
   },
   "internal/trackers/impl/standalone/hdb/rules.go:languageAssessment": {
     "reason": "Checks forced English subtitle defaults on original English programme audio using finalized language facts after manual precedence. Respects explicit subtitle clears and binds waivable findings to the source, prepared generation and language evidence.",
@@ -1372,8 +1372,8 @@
     "sha256": "311bb6f5fc438c49eb4a89a03a2c95f60a740ed1242e644ab37f134ed8ca6413"
   },
   "internal/trackers/impl/standalone/validation.go:UploadSubjectForValidation": {
-    "reason": "Annotation-display review: copies canonical ReleaseFeatures and the ordered display-only projection into detached slices. Existing provider snapshot, identity, manual provenance and validation mappings remain unchanged; display text is not semantic evidence.",
-    "sha256": "023691c82e1f8100d466f63284941359063d54b55982a13bfcee13eb4d764d81"
+    "reason": "Annotation-display review: copies canonical ReleaseFeatures, EpisodeCoverage, SeasonFinale, and the ordered display-only projection into detached fields. Existing provider snapshot, identity, manual provenance and validation mappings remain unchanged; display text is not semantic evidence.",
+    "sha256": "7766540cd05226491f3169b0bf331564c4eb14389dc7487c073707ee85c50128"
   },
   "internal/trackers/impl/unit3d/additional_rules.go:Anime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
