@@ -51,6 +51,9 @@ type StructuredNamePolicy struct {
 	Mandatory func(*NameEditor, api.UploadSubject, config.TrackerConfig) error
 	Authority []NameAuthority
 	Opaque    OpaqueNameMode
+	// MandatoryWhen optionally scopes mandatory naming. Before replacing an opaque
+	// name, it receives the provider-resolved document and primary title when available.
+	MandatoryWhen func(api.UploadSubject, string) bool
 	// Separator is empty for spaces, or "." for dotted tracker names.
 	Separator string
 	// ExactName selects an existing authoritative name, such as a questionnaire
@@ -373,6 +376,9 @@ func validateStructuredNamePolicy(policy *StructuredNamePolicy) error {
 	if (policy.Mandatory == nil) != (len(policy.Authority) == 0) {
 		return errors.New("mandatory callback and authority must be declared together")
 	}
+	if policy.MandatoryWhen != nil && policy.Mandatory == nil {
+		return errors.New("mandatory predicate requires a mandatory callback")
+	}
 	seen := make(map[NameAuthority]bool)
 	for _, authority := range policy.Authority {
 		if !authority.Role.Valid() || (authority.Aspect != NamePresence && authority.Aspect != NameValue && authority.Aspect != NameOrder) || seen[authority] {
@@ -413,8 +419,20 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 		}
 		opaque = opaque || strings.TrimSpace(subject.ReleaseName) != document.Render().Name
 	}
+	mandatory := policy.Mandatory != nil && (policy.MandatoryWhen == nil || policy.MandatoryWhen(subject, ""))
+	if opaque && policy.MandatoryWhen != nil && policy.Opaque == OpaqueNameRebuild && document != nil {
+		probe := &NameEditor{document: document.Clone(), rule: binding.ID}
+		if err := applyTitleProvider(probe, subject, binding.TitleProvider); err == nil {
+			title, _ := probe.Component(api.NameRoleTitle)
+			probeSubject := subject
+			probeSubject.GeneratedName = probe.document
+			mandatory = policy.MandatoryWhen(probeSubject, title.Value)
+		} else if mandatory {
+			return ResolvedReleaseNames{}, err
+		}
+	}
 	if opaque {
-		if policy.Mandatory == nil {
+		if !mandatory {
 			name := canonicalProjectionName(subject)
 			if exactName != "" {
 				name = exactName
@@ -496,7 +514,7 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 		return ResolvedReleaseNames{}, err
 	}
 	editor.mandatory = true
-	if policy.Mandatory != nil {
+	if mandatory {
 		if err := policy.Mandatory(editor, subject, input.TrackerConfig); err != nil {
 			return ResolvedReleaseNames{}, err
 		}
