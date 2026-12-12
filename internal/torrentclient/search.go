@@ -647,12 +647,15 @@ func (s *Service) searchQbitClient(
 		}
 	}
 
-	// Renamed copies of the selected files, such as hardlinked cross-seeds, are
-	// found by exact total size alongside the name search when sizes are compared.
-	var sourceBytes int64
+	// Size comparison also finds renamed packages and video-only duplicates.
+	// The export must still establish the selected content.
+	var sourceBytes, primaryVideoBytes int64
 	if inventory != nil {
 		for _, file := range inventory.Files {
 			sourceBytes += file.Size
+			if file.LocalPath == meta.DuplicateVideoPath {
+				primaryVideoBytes = file.Size
+			}
 		}
 	}
 	sizeMatches := func(torrent qbittorrent.Torrent) bool {
@@ -660,7 +663,7 @@ func (s *Service) searchQbitClient(
 		if total <= 0 {
 			total = torrent.Size
 		}
-		return sourceBytes > 0 && total == sourceBytes
+		return total > 0 && (total == sourceBytes || total == primaryVideoBytes)
 	}
 
 	var torrents []qbittorrent.Torrent
@@ -2214,15 +2217,11 @@ func validateTorrentData(meta api.ClientSubject, hash string, data []byte) torre
 		// A complete video-only export can identify a duplicate, but cannot supply
 		// pieces or metadata for the larger package. A pinned hash stays strict.
 		if meta.InfoHash == "" && meta.DiscType == "" && meta.DuplicateVideoPath != "" && len(meta.FileList) > 1 &&
-			slices.Contains(meta.FileList, meta.DuplicateVideoPath) {
-			subject.FileList = []string{meta.DuplicateVideoPath}
-			subject.KeepFolder = len(info.Files) != 0
-			if torrent.ValidateTorrentLayout(info, subject) == nil {
-				return torrentDataValidation{
-					clientMatch: true,
-					infoHash:    infoHash,
-					reason:      primaryVideoOnly,
-				}
+			slices.Contains(meta.FileList, meta.DuplicateVideoPath) && matchesPrimaryVideo(info, meta.DuplicateVideoPath) {
+			return torrentDataValidation{
+				clientMatch: true,
+				infoHash:    infoHash,
+				reason:      primaryVideoOnly,
 			}
 		}
 		return torrentDataValidation{infoHash: infoHash, reason: "path_mismatch"}
@@ -2287,6 +2286,27 @@ func validateTorrentData(meta api.ClientSubject, hash string, data []byte) torre
 		infoHash:    infoHash,
 		reason:      "content_layout",
 	}
+}
+
+// matchesPrimaryVideo checks the video independently of the torrent's top-level name.
+func matchesPrimaryVideo(info metainfo.Info, video string) bool {
+	if len(info.Files) > 1 || torrent.ValidatePieceMetadata(info) != nil {
+		return false
+	}
+	name, size := info.BestName(), info.Length
+	if len(info.Files) == 1 {
+		file := info.Files[0]
+		path := file.BestPath()
+		if len(path) != 1 {
+			return false
+		}
+		name, size = path[0], file.Length
+	}
+	if name != filepath.Base(video) {
+		return false
+	}
+	local, err := os.Stat(video)
+	return err == nil && local.Mode().IsRegular() && local.Size() == size
 }
 
 // validateTorrentPaths returns whether torrent paths strictly match the source

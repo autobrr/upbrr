@@ -154,16 +154,34 @@ func TestRequestedInfoHashHydrationPreservesAnnounceOnlyTrackerMatch(t *testing.
 func TestIncludeSRTKeepsVideoOnlyClientDuplicate(t *testing.T) {
 	t.Parallel()
 
+	t.Run("single file", func(t *testing.T) { assertVideoOnlyClientDuplicate(t, false) })
+	t.Run("different wrapper", func(t *testing.T) { assertVideoOnlyClientDuplicate(t, true) })
+}
+
+func assertVideoOnlyClientDuplicate(t *testing.T, wrapped bool) {
+	t.Helper()
+
 	root := t.TempDir()
 	video := filepath.Join(root, "Example.Release.2026.mkv")
 	srt := filepath.Join(root, "Example.Release.2026.en.srt")
+	const payload = "synthetic file"
 	for _, path := range []string{video, srt} {
-		if err := os.WriteFile(path, []byte("synthetic file"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(payload), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	artifact := filepath.Join(t.TempDir(), "video-only.torrent")
-	created, err := mkbrr.Create(mkbrr.CreateOptions{Path: video, OutputPath: artifact})
+	clientPath := video
+	if wrapped {
+		clientPath = filepath.Join(t.TempDir(), "Other.Root")
+		if err := os.Mkdir(clientPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(clientPath, filepath.Base(video)), []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created, err := mkbrr.Create(mkbrr.CreateOptions{Path: clientPath, OutputPath: artifact})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,9 +195,10 @@ func TestIncludeSRTKeepsVideoOnlyClientDuplicate(t *testing.T) {
 		case "/api/v2/torrents/info", "/api/v2/torrents/search":
 			_ = json.NewEncoder(w).Encode([]qbittorrent.Torrent{{
 				Hash:        created.InfoHash,
-				Name:        filepath.Base(video),
-				ContentPath: video,
-				SavePath:    root,
+				Name:        filepath.Base(clientPath),
+				ContentPath: clientPath,
+				SavePath:    filepath.Dir(clientPath),
+				TotalSize:   int64(len(payload)),
 				Tracker:     "https://blutopia.cc/announce/redacted",
 			}})
 		case "/api/v2/torrents/properties":

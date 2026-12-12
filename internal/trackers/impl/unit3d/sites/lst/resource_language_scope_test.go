@@ -230,6 +230,72 @@ func TestLSTResourceContradictoryEnglishCannotAuthorize(t *testing.T) {
 	}
 }
 
+func TestLSTSingleVideoKeepsPackagedSubtitleEvidence(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		english bool
+		status  api.MetadataEvidenceStatus
+	}{
+		{
+			name:    "English SRT",
+			english: true,
+			status:  api.MetadataEvidenceStatusComplete,
+		},
+		{name: "unknown SRT", status: api.MetadataEvidenceStatusPartial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subject := resourceScopeSubject()
+			subject.LanguageFacts.Tracks = subject.LanguageFacts.Tracks[2:]
+			subject.LanguageFacts.ProgrammeLanguages = []string{"Japanese"}
+			subject.LanguageFacts.SubtitleLanguages = nil
+			if tc.english {
+				subject.LanguageFacts.SubtitleLanguages = []string{"English"}
+				subject.LanguageFacts.FullSubtitleLanguages = []string{"English"}
+			}
+			subject.LanguageFacts.SubtitleStatus = tc.status
+			subject.PackageFacts = api.PackageFacts{
+				Status:                    api.MetadataEvidenceStatusComplete,
+				MediaFileCount:            1,
+				ExternalSubtitleFileCount: 1,
+			}
+			subject.MediaFileFacts = api.MediaFileFacts{
+				ExpectedFileCount: 1,
+				Files: []api.MediaFileFact{{
+					ResourceID:     "B",
+					AudioStatus:    api.MetadataEvidenceStatusComplete,
+					SubtitleStatus: api.MetadataEvidenceStatusComplete,
+				}},
+			}
+
+			facts := resourceLanguageFacts(subject, "B", subject.LanguageFacts.Tracks)
+			if !slices.Equal(facts.SubtitleLanguages, subject.LanguageFacts.SubtitleLanguages) ||
+				!slices.Equal(facts.FullSubtitleLanguages, subject.LanguageFacts.FullSubtitleLanguages) ||
+				facts.SubtitleStatus != tc.status {
+				t.Fatalf("resource lost package subtitles: %#v", facts)
+			}
+			if len(facts.Tracks) != 1 || facts.Tracks[0].Kind != api.MediaTrackAudio {
+				t.Fatalf("packaged subtitle became an embedded track: %#v", facts.Tracks)
+			}
+			failures := languageAssessment(subject)
+			index := slices.IndexFunc(failures, func(failure api.RuleFailure) bool { return failure.Rule == "language_subtitles_search" })
+			if tc.english && index >= 0 {
+				t.Fatalf("packaged English triggered a subtitle search: %#v", failures[index])
+			}
+			if !tc.english && (index < 0 || !strings.Contains(failures[index].Reason, "coverage remain unresolved")) {
+				t.Fatalf("unclassified subtitle was not treated as unresolved: %#v", failures)
+			}
+			if tc.english {
+				subject.PackageFacts.Status = api.MetadataEvidenceStatusPartial
+				if got := resourceLanguageFacts(subject, "B", subject.LanguageFacts.Tracks); len(got.SubtitleLanguages) != 0 {
+					t.Fatalf("partial package inventory supplied resource subtitles: %v", got.SubtitleLanguages)
+				}
+			}
+		})
+	}
+}
+
 func TestLSTResourceSubtitleCorrectionSurvivesCanonicalProjection(t *testing.T) {
 	for _, correction := range []struct {
 		name       string

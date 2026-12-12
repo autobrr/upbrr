@@ -289,6 +289,16 @@ func resourceLanguageFacts(subject api.TrackerValidationSubject, resource string
 		}
 		facts.SubtitleStatus = file.SubtitleStatus
 	}
+	// A selected one-video package can include subtitles outside its inspected stream list.
+	if singleResource && !subject.TVPack && subject.MediaFileFacts.ExpectedFileCount == 1 &&
+		subject.PackageFacts.Status == api.MetadataEvidenceStatusComplete &&
+		subject.PackageFacts.MediaFileCount == 1 && subject.PackageFacts.ExternalSubtitleFileCount > 0 {
+		facts.SubtitleLanguages = slices.Clone(canonical.SubtitleLanguages)
+		facts.FullSubtitleLanguages = slices.Clone(canonical.FullSubtitleLanguages)
+		if canonical.SubtitleStatus == api.MetadataEvidenceStatusPartial && facts.SubtitleStatus != api.MetadataEvidenceStatusContradictory {
+			facts.SubtitleStatus = api.MetadataEvidenceStatusPartial
+		}
+	}
 	if canonical.SubtitleStatus == api.MetadataEvidenceStatusContradictory {
 		facts.SubtitleStatus = api.MetadataEvidenceStatusContradictory
 	}

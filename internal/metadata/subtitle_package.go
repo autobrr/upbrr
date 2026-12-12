@@ -36,13 +36,16 @@ func filesWithSRT(manifest api.SourceManifest, videos []string, discOrPack bool)
 		}
 		base := strings.TrimSuffix(name, ".srt")
 		suffix, hasLanguage := strings.CutPrefix(base, stem+".")
-		tag, recognized := languageutil.LanguageTag(suffix)
-		if base != stem && !(hasLanguage && recognized) {
+		label := ""
+		if hasLanguage {
+			label = languageutil.NormalizeLanguageLabel(suffix)
+		}
+		if base != stem && label == "" {
 			continue
 		}
 		selection.files = append(selection.files, entry.Path)
-		if hasLanguage && recognized && languageutil.IsIdentifiedLanguage(tag.String()) {
-			selection.languages = append(selection.languages, tag.String())
+		if languageutil.IsIdentifiedLanguage(label) {
+			selection.languages = append(selection.languages, label)
 		} else {
 			selection.unknownLanguages = true
 		}

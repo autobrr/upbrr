@@ -128,7 +128,7 @@ func TestIncludeSRTSurvivesPreparationRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	video := filepath.Join(root, "French.mkv")
-	subtitle := filepath.Join(root, "French.ro.srt")
+	subtitle := filepath.Join(root, "French.ro (Full).srt")
 	unknownSubtitle := filepath.Join(root, "French.srt")
 	for _, file := range []string{video, subtitle, unknownSubtitle, filepath.Join(root, "Other.fr.srt")} {
 		if err := os.WriteFile(file, []byte("synthetic file"), 0o600); err != nil {
@@ -186,8 +186,15 @@ func TestIncludeSRTSurvivesPreparationRestart(t *testing.T) {
 		}
 		if !languageutil.ContainsLanguage(subject.SubtitleLanguages, "ro") ||
 			!languageutil.ContainsLanguage(subject.LanguageFacts.SubtitleLanguages, "ro") ||
+			!languageutil.ContainsLanguage(subject.LanguageFacts.FullSubtitleLanguages, "ro") ||
 			len(subject.SubtitleLanguages) != 1 {
 			t.Fatalf("%s wrong package subtitle languages: %v and %v", stage, subject.SubtitleLanguages, subject.LanguageFacts.SubtitleLanguages)
+		}
+		validation := api.NewTrackerValidationSubject(subject, "LST")
+		if validation.PackageFacts.Status != api.MetadataEvidenceStatusComplete || validation.PackageFacts.MediaFileCount != 1 ||
+			validation.PackageFacts.ExternalSubtitleFileCount != 2 ||
+			validation.MediaFileFacts.ExpectedFileCount != 1 {
+			t.Fatalf("%s wrong validation inventory: package=%+v video count=%d", stage, validation.PackageFacts, validation.MediaFileFacts.ExpectedFileCount)
 		}
 		if subject.LanguageFacts.SubtitleStatus != api.MetadataEvidenceStatusPartial {
 			t.Fatalf("%s subtitle status with unknown SRT = %q, want partial", stage, subject.LanguageFacts.SubtitleStatus)
@@ -197,5 +204,24 @@ func TestIncludeSRTSurvivesPreparationRestart(t *testing.T) {
 		}) {
 			t.Fatalf("%s external subtitle appeared as an embedded track", stage)
 		}
+	}
+}
+
+func TestIncludeSRTRetainsExplicitSubtitleCoverage(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	video := filepath.Join(root, "Movie.mkv")
+	manifest := api.SourceManifest{SourcePath: root}
+	for _, name := range []string{"Movie.en (Forced).srt", "Movie.en (Full).srt", "Movie.pt-BR.srt"} {
+		manifest.Entries = append(manifest.Entries, api.SourceManifestEntry{Path: filepath.Join(root, name), Type: api.SourceEntryTypeFile})
+	}
+	selection, err := filesWithSRT(manifest, []string{video}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"English (Forced)", "English (Full)", "Portuguese [pt-BR]"}
+	if !slices.Equal(selection.languages, want) || selection.unknownLanguages {
+		t.Fatalf("subtitle labels = %v, want %v", selection.languages, want)
 	}
 }

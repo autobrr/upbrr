@@ -327,6 +327,10 @@ func preparationCompatibility(input api.PrepareInput, sourceFingerprint string, 
 	if input.Search.InfoHash != "" {
 		infoHashPolicyVersion = 2
 	}
+	packageSubtitleEvidenceVersion := 0
+	if input.Policy.IncludeSRT {
+		packageSubtitleEvidenceVersion = 2
+	}
 	policy, err := fingerprintJSON(struct {
 		Policy               api.PreparationPolicy
 		Search               api.ClientSearchPolicy
@@ -334,15 +338,15 @@ func preparationCompatibility(input api.PrepareInput, sourceFingerprint string, 
 		// Refresh old requested-hash metadata for source validation and wrapper lookup.
 		InfoHashPolicyVersion  int    `json:",omitempty"`
 		LogoLanguagePreference string `json:",omitempty"`
-		// Refresh opt-in packages prepared before their subtitle languages were recorded.
-		PackageSubtitleEvidence bool `json:",omitempty"`
+		// Refresh opt-in packages prepared without subtitle coverage labels.
+		PackageSubtitleEvidenceVersion int `json:",omitempty"`
 	}{
-		Policy:                  input.Policy,
-		Search:                  input.Search,
-		MetadataRequirements:    input.MetadataRequirements,
-		InfoHashPolicyVersion:   infoHashPolicyVersion,
-		LogoLanguagePreference:  input.LogoLanguagePreference,
-		PackageSubtitleEvidence: input.Policy.IncludeSRT,
+		Policy:                         input.Policy,
+		Search:                         input.Search,
+		MetadataRequirements:           input.MetadataRequirements,
+		InfoHashPolicyVersion:          infoHashPolicyVersion,
+		LogoLanguagePreference:         input.LogoLanguagePreference,
+		PackageSubtitleEvidenceVersion: packageSubtitleEvidenceVersion,
 	})
 	if err != nil {
 		return api.PreparationCompatibility{}, fmt.Errorf("prepared release: fingerprint policy: %w", err)
