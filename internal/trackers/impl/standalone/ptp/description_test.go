@@ -256,3 +256,182 @@ func TestPrepareDescriptionScreenshotSpacing(t *testing.T) {
 		t.Fatalf("upload description changed reviewed spacing: %q", got)
 	}
 }
+
+func TestBuildDescriptionStripsFontWrappers(t *testing.T) {
+	t.Parallel()
+
+	const comparisonBlock = "[comparison=Source, Encode]\n[font=Courier New][img]https://img.onlyimage.org/Compare.png[/img][/font]\n[/comparison]"
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name: "strips all font syntax variants while preserving text and other tags",
+			input: strings.Join([]string{
+				`[font=Arial]Arial[/font] [FONT="Courier New"]Courier[/FONT] [font='Trebuchet MS', sans-serif]Quoted[/font]`,
+				`[font = Georgia ]Spaced[/font ] [font=monospace]Mono[/font] [font face="Verdana" size=3]Attrs[/font]`,
+				`[font]Bare[/font] [font=]EmptyArg[/font] [font=Arial]Outer [font=Verdana]Inner[/font] End[/font]`,
+				`[b][font=Arial]Bold[/font][/b] [center][font=Verdana]Centered[/font][/center] [font=Arial]Unclosed`,
+				`Orphan[/font] [fonts]KeepNonFont[/fonts] [fontface=Arial]KeepOther[/fontface]`,
+			}, "\n"),
+			want: strings.Join([]string{
+				`Arial Courier Quoted`,
+				`Spaced Mono Attrs`,
+				`Bare EmptyArg Outer Inner End`,
+				`[b]Bold[/b] [align=center]Centered[/align] Unclosed`,
+				`Orphan [fonts]KeepNonFont[/fonts] [fontface=Arial]KeepOther[/fontface]`,
+			}, "\n"),
+		},
+		{
+			name: "strips font wrappers in quotes before code conversion including encoded tags while keeping code literal",
+			input: strings.Join([]string{
+				"[quote][font=Arial]Quoted[/font][/quote]",
+				"[quote]&#91;font=Arial&#93;EncodedQuoted&#91;/font&#93;[/quote]",
+				"[code]&#91;font=Courier&#93;LiteralCode&#91;/font&#93;[/code]",
+				"&#91;code&#93;&#91;font=Arial&#93;Example&#91;/font&#93;&#91;/code&#93;",
+				"Intro [font=Arial&#93;Keep me[/font]",
+				"Keep",
+				"&#91;font=Verdana&#93;Escaped&#91;/font&#93;",
+			}, "\n"),
+			want: strings.Join([]string{
+				"[code]Quoted[/code]",
+				"[code]EncodedQuoted[/code]",
+				"[code][font=Courier]LiteralCode[/font][/code]",
+				"[code][font=Arial]Example[/font][/code]",
+				"Intro Keep me",
+				"Keep",
+				"Escaped",
+			}, "\n"),
+		},
+		{
+			name: "preserves PTP literal blocks and escapes while stripping undocumented wrappers",
+			input: strings.Join([]string{
+				`[font=Arial]Before[/font]`,
+				`[code][font=Courier New]code[/font][/code]`,
+				`[code=bbcode][font=Arial]lang[/font][/code]`,
+				`[pre][font=Georgia]pre[/font][/pre]`,
+				`[plain][font=Tahoma]plain[/font][/plain]`,
+				`[noparse][font=Impact]noparse[/font][/noparse]`,
+				`[font[n]=Arial]ptp escape[/font[n]]`,
+				`[font=Verdana][code][font=Arial]wrapped[/font][/code][/font]`,
+				`[code][comparison=A, B]` + "\n" + `[/comparison] [font=Arial]still code[/font][/code] [font=Verdana]outside[/font]`,
+			}, "\n"),
+			want: strings.Join([]string{
+				`Before`,
+				`[code][font=Courier New]code[/font][/code]`,
+				`[code=bbcode][font=Arial]lang[/font][/code]`,
+				`[pre][font=Georgia]pre[/font][/pre]`,
+				`[plain]plain[/plain]`,
+				`[noparse]noparse[/noparse]`,
+				`[font[n]=Arial]ptp escape[/font[n]]`,
+				`[code][font=Arial]wrapped[/font][/code]`,
+				`[code][comparison=A, B]` + "\n" + `[/comparison] [font=Arial]still code[/font][/code] outside`,
+			}, "\n"),
+		},
+		{
+			name:  "preserves comparison data byte for byte while stripping spoiler and surrounding wrappers",
+			input: "[font=Arial]Notes[/font]\n\n[spoiler=Comparison]\n[font=Arial]Spoiler notes[/font]\n" + comparisonBlock + "\n[/spoiler]",
+			want:  "Notes\n\n[spoiler=Comparison]\nSpoiler notes\n" + comparisonBlock + "\n[/spoiler]",
+		},
+		{
+			name:  "strips font wrappers in analysis sections while keeping code literal",
+			input: "[font=Arial]Notes[/font]\n\n[spoiler=Audio Plots]\n[font=Courier New][b]Audio track 1[/b][/font]\n[code][font=monospace]Peak: -1 dB[/font][/code]\n[/spoiler]",
+			want:  "Notes\n\n[hide=Audio Plots]\n[b]Audio track 1[/b]\n[code][font=monospace]Peak: -1 dB[/font][/code]\n[/hide]",
+		},
+		{
+			name:  "drops empty font-only description",
+			input: "[font=Arial]   [/font]",
+			want:  "",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := mustBuildDescription(t, api.UploadSubject{}, config.TrackerConfig{}, trackers.DescriptionAssets{
+				Description: test.input,
+			}); got != test.want {
+				t.Fatalf("description = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPTPFontStrippingEntrypointsOwnershipAndImportIsolation(t *testing.T) {
+	t.Parallel()
+
+	const (
+		raw  = "[font=Courier New]Release note[/font]\n[code][font=Arial]Example[/font][/code]"
+		want = "Release note\n[code][font=Arial]Example[/font][/code]"
+	)
+
+	prepared, err := prepareDescription(t.Context(), trackers.PreparationInput{
+		Tracker: "PTP",
+		Assets:  &trackers.DescriptionAssets{Description: raw},
+	})
+	if err != nil || prepared.Description != want {
+		t.Fatalf("prepareDescription(non-final) = (%q, %v), want %q", prepared.Description, err, want)
+	}
+
+	reviewed, err := prepareDescription(t.Context(), trackers.PreparationInput{
+		Tracker: "PTP",
+		Assets:  &trackers.DescriptionAssets{Description: raw, Final: true},
+	})
+	if err != nil || reviewed.Description != want {
+		t.Fatalf("prepareDescription(final) = (%q, %v), want %q", reviewed.Description, err, want)
+	}
+
+	sample, err := New().RenderDescriptionSample(t.Context(), trackers.DescriptionSample{
+		Assets: trackers.DescriptionAssets{Description: raw},
+	}, config.DescriptionSettingsConfig{}, config.TrackerConfig{})
+	if err != nil || sample != want {
+		t.Fatalf("RenderDescriptionSample = (%q, %v), want %q", sample, err, want)
+	}
+
+	tmp := t.TempDir()
+	torrentPath := filepath.Join(tmp, "release.torrent")
+	createTestTorrent(t, filepath.Join(tmp, "source.bin"), torrentPath)
+	meta := ptpReviewedLanguageFixture(api.UploadSubject{
+		SourcePath:  filepath.Join(tmp, "Movie.mkv"),
+		TorrentPath: torrentPath,
+		ReleaseName: "Movie.2026.1080p.BluRay.x264",
+		Release:     api.ReleaseInfo{Resolution: "1080p"},
+		Container:   "mkv",
+		Source:      "BluRay",
+		VideoCodec:  "AVC",
+		Identity:    api.ExternalIdentity{Category: "MOVIE"},
+		ProviderMetadata: api.SourceScopedMetadata{
+			TMDB: &api.TMDBMetadata{
+				Title:    "Movie",
+				Year:     2026,
+				Poster:   "https://img.example/poster.jpg",
+				Genres:   "Action",
+				Overview: "Plot",
+			},
+		},
+	}, "English")
+	runtime := trackers.PreparationRuntimeFromConfig(config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(tmp, "ua.db")}})
+
+	for _, final := range []bool{false, true} {
+		entry, err := New().prepareDryRun(t.Context(), trackers.PreparationInput{
+			Tracker: "PTP",
+			Meta:    meta,
+			Assets:  &trackers.DescriptionAssets{Description: raw, Final: final},
+			Runtime: runtime,
+			Logger:  api.NopLogger{},
+		})
+		if err != nil {
+			t.Fatalf("prepareDryRun(final=%t): %v", final, err)
+		}
+		if entry.Description != want || entry.Payload["release_desc"] != want {
+			t.Fatalf("prepareDryRun(final=%t) description=%q release_desc=%q, want %q", final, entry.Description, entry.Payload["release_desc"], want)
+		}
+	}
+
+	// Importing from PTP via CleanDescription feeds other trackers and must not
+	// strip fonts outside PTP output composition.
+	if imported := CleanDescription(raw, ""); imported.Description != raw {
+		t.Fatalf("CleanDescription altered font tags for non-PTP consumers: %q", imported.Description)
+	}
+}
