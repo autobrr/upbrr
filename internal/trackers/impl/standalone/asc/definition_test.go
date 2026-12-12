@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -181,6 +182,55 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 		t.Fatalf("debug plan was submittable: %v", err)
 	}
 	req.ExecutionMode = ""
+	req.Intent = trackers.PreparationIntentDryRun
+	req.TrackerConfig.APIKey = "synthetic-key"
+	apiPlan, apiFailure := New().Prepare(t.Context(), req)
+	if apiFailure != nil {
+		t.Fatal(apiFailure)
+	}
+	apiPreview := apiPlan.DryRun()
+	if apiPreview.Status != "ready" || apiPreview.Endpoint != siteURL+ascAPIUploadPath ||
+		apiPreview.Payload[apiGenreField] != "Drama" || apiPreview.Payload["imdb_id"] != "tt1234567" ||
+		len(apiPreview.Files) != 4 || apiPreview.Files[2].Field != apiScreenshotField || apiPreview.Files[3].Field != apiScreenshotField {
+		t.Fatalf("unexpected API preview: %+v", apiPreview)
+	}
+	if _, err := apiPlan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {
+		t.Fatalf("API dry-run plan was submittable: %v", err)
+	}
+	req.Meta.ProviderMetadata.TMDB.Genres = "Esportes" //nolint:misspell // Portuguese genre name.
+	blockedGenre, err := prepareDryRun(t.Context(), req)
+	if err != nil || blockedGenre.Status != "blocked" || !strings.Contains(blockedGenre.Message, "genre supported by the ASC API") {
+		t.Fatalf("API-only genre check status=%s message=%s err=%v", blockedGenre.Status, blockedGenre.Message, err)
+	}
+	if blockedGenre.Questionnaire == nil || len(blockedGenre.Questionnaire.Fields) != 1 ||
+		blockedGenre.Questionnaire.Fields[0].Key != "genre" || !blockedGenre.Questionnaire.Fields[0].NeedsReview {
+		t.Fatalf("API dry run should offer a genre correction: %+v", blockedGenre.Questionnaire)
+	}
+	req.Meta.ProviderMetadata.TMDB.Genres = "Drama"
+	animeReq := req
+	animeReq.Meta.Anime = true
+	animeReq.Meta.Identity.IMDBID = 0
+	animeSubject := api.NewTrackerValidationSubject(animeReq.Meta, "ASC")
+	failures, err := trackers.EvaluatePreparationRules(t.Context(), animeReq, animeSubject, validationPolicy())
+	if err != nil || len(failures) != 1 || failures[0].Rule != "required_provider_id" {
+		t.Fatalf("API anime without a provider ID should fail pre-dupe validation: %+v, err=%v", failures, err)
+	}
+	registry := trackers.NewRegistry()
+	if err := registry.Register(New()); err != nil {
+		t.Fatal(err)
+	}
+	projection, _ := registry.ProjectRelease(t.Context(), animeReq, "", "", "")
+	if projection.DupeReady || !slices.ContainsFunc(projection.PolicyDecisions, func(decision api.TrackerPolicyDecision) bool {
+		return decision.Code == "required_provider_id" && decision.Blocking
+	}) {
+		t.Fatalf("pre-dupe projection should block anime without an API provider ID: %+v", projection.PolicyDecisions)
+	}
+	animeReq.TrackerConfig.APIKey = ""
+	failures, err = trackers.EvaluatePreparationRules(t.Context(), animeReq, animeSubject, validationPolicy())
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("browser anime should still allow a missing provider ID: %+v, err=%v", failures, err)
+	}
+	req.TrackerConfig.APIKey = ""
 	req.Assets = &trackers.DescriptionAssets{Screenshots: images[:1]}
 	blocked, err := prepareDryRun(t.Context(), req)
 	if err != nil || blocked.Status != "blocked" || !strings.Contains(blocked.Message, "at least 2 local screenshots") {
@@ -204,7 +254,7 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 
 	subject := api.NewTrackerValidationSubject(req.Meta, "ASC")
 	subject.Type, subject.Source = "ENCODE", "HDDVD"
-	failures, err := validationPolicy().Check(t.Context(), subject, api.NopLogger{})
+	failures, err = validationPolicy().Check(t.Context(), subject, api.NopLogger{})
 	if err != nil || len(failures) != 1 || failures[0].Rule != "required_quality" || failures[0].Disposition != api.RuleDispositionStrict {
 		t.Fatalf("unsupported encode pre-dupe result: %+v, err=%v", failures, err)
 	}
@@ -335,7 +385,7 @@ func TestDefinitionBuildUploadDryRunRejectsMissingQuestionnaireMetadata(t *testi
 func TestBuildQuestionnaireForMissingMetadata(t *testing.T) {
 	t.Parallel()
 
-	questionnaire := buildQuestionnaire(api.UploadSubject{})
+	questionnaire := buildQuestionnaire(api.UploadSubject{}, false)
 	if questionnaire == nil {
 		t.Fatal("expected questionnaire")
 	}

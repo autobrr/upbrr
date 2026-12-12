@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/autobrr/go-torrent/metainfo"
 
@@ -43,13 +44,18 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 	mediaInfo := ascUploadMediaInfo(buildMediaInfo(req.Meta, req.Runtime.DBPath))
 	coverURL := resolvePoster(req.Meta)
 	payload := buildPayload(req.Meta, req.TrackerConfig, description, releaseName, mediaInfo)
+	apiKey := strings.TrimSpace(req.TrackerConfig.APIKey)
+	var apiFields map[string][]string
+	if apiKey != "" {
+		apiFields = apiUploadFields(req.Meta, payload)
+	}
 
 	paths := screenshotPaths(assets)
 	cookies, cookieErr := loadSessionCookies(ctx, req.Runtime.DBPath)
 	if err := ctx.Err(); err != nil {
 		return trackers.PreparedOperation{}, fmt.Errorf("trackers: ASC preparation canceled: %w", err)
 	}
-	reason := validatePayloadFields(req.Meta, payload, len(paths), coverURL)
+	reason := validatePayloadFields(req.Meta, payload, apiFields, len(paths), coverURL)
 	if cookieErr != nil || len(cookies) == 0 {
 		reason = "import a current ASC session cookie"
 	}
@@ -57,7 +63,10 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 		reason = "ASC cover must use an HTTPS metadata image host"
 	}
 
-	preview := buildUploadPreview(req.Meta, payload, releaseName, description, torrentFile, coverURL, paths, reason)
+	preview := buildUploadPreview(projectionQuestionnaire(req), payload, releaseName, description, torrentFile, coverURL, paths, reason)
+	if apiFields != nil {
+		applyAPIUploadPreview(&preview, apiFields)
+	}
 	if reason != "" {
 		return blockedUploadPreview(req, preview, reason)
 	}
@@ -88,7 +97,13 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 	}
 	fields := payload.multipartFields(nil)
 	return trackers.NewPreparedOperation(preview, func(submitCtx context.Context) (api.UploadSummary, error) {
-		summary, err := submitASC(submitCtx, client, cookies, fields, files, screenshots, artifactPath)
+		var summary api.UploadSummary
+		var err error
+		if apiFields != nil {
+			summary, err = submitASCAPI(submitCtx, client, apiKey, apiFields, files, screenshots, artifactPath)
+		} else {
+			summary, err = submitASC(submitCtx, client, cookies, fields, files, screenshots, artifactPath)
+		}
 		if summary.Uploaded > 0 && len(summary.UploadedTorrents) > 0 && summary.UploadedTorrents[0].TorrentPath == "" {
 			trackers.LogRegisteredTorrentUnavailable(req.Logger, "ASC")
 		}
@@ -106,7 +121,7 @@ func blockedUploadPreview(req trackers.PreparationInput, preview api.TrackerDryR
 }
 
 func buildUploadPreview(
-	meta api.UploadSubject,
+	questionnaire *api.TrackerQuestionnaire,
 	payload uploadPayload,
 	name, description, torrentFile, coverURL string,
 	paths []string,
@@ -140,7 +155,7 @@ func buildUploadPreview(
 		Description:      description,
 		Endpoint:         siteURL + ascUploadPath,
 		Payload:          payload.previewFields(),
-		Questionnaire:    buildQuestionnaire(meta),
+		Questionnaire:    questionnaire,
 		Files:            files,
 	})
 }
@@ -167,7 +182,7 @@ func readUploadFiles(torrentFile string, files []api.TrackerDryRunFile, mediaInf
 	screenshotNumber := 0
 	for i := range files {
 		file := &files[i]
-		if file.Field != screenshotField {
+		if file.Field != screenshotField && file.Field != apiScreenshotField {
 			continue
 		}
 		screenshotNumber++
@@ -185,4 +200,19 @@ func readUploadFiles(torrentFile string, files []api.TrackerDryRunFile, mediaInf
 		return nil, nil, screenshotErr
 	}
 	return torrentBytes, images, nil
+}
+
+func applyAPIUploadPreview(preview *api.TrackerDryRunEntry, fields map[string][]string) {
+	preview.Endpoint = siteURL + ascAPIUploadPath
+	preview.Payload = make(map[string]string, len(fields)-2)
+	for key, values := range fields {
+		if key != "description" && key != "mediainfo" {
+			preview.Payload[key] = strings.Join(values, ",")
+		}
+	}
+	for i := range preview.Files {
+		if preview.Files[i].Field == screenshotField {
+			preview.Files[i].Field = apiScreenshotField
+		}
+	}
 }

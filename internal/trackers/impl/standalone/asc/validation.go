@@ -22,7 +22,7 @@ const unsupportedQualityReason = "release type or source has no ASC quality"
 
 func validationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.ValidationPolicyBinding{
-		ID: "standalone-asc-constructibility-v3",
+		ID: "standalone-asc-constructibility-v4",
 		Check: func(ctx context.Context, subject api.TrackerValidationSubject, _ api.Logger) ([]api.RuleFailure, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("context canceled: %w", err)
@@ -30,10 +30,10 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 			meta := standalone.UploadSubjectForValidation(subject)
 			answers := standalone.QuestionnaireAnswers(meta, "ASC")
 			failures := make([]api.RuleFailure, 0, 5)
-			if !meta.Anime && strings.TrimSpace(resolveIMDbIDText(meta)) == "" {
+			if reason := missingProviderID(meta, subject.HasAPIKey); reason != "" {
 				failures = append(failures, trackers.NewRuleFailure(
 					"required_provider_id",
-					"missing IMDb ID",
+					reason,
 					api.RuleDispositionStrict,
 				))
 			}
@@ -54,10 +54,23 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 	}
 }
 
+func missingProviderID(meta api.UploadSubject, apiUpload bool) string {
+	if strings.TrimSpace(resolveIMDbIDText(meta)) != "" {
+		return ""
+	}
+	if !meta.Anime {
+		return "missing IMDb ID"
+	}
+	if apiUpload && meta.Identity.TMDBID <= 0 {
+		return "ASC API upload requires an IMDb or TMDB ID"
+	}
+	return ""
+}
+
 // validatePayloadFields checks prepared payload constructibility and returns
 // a blocking reason, or "" when the site's required fields are satisfied.
 // Movies, series and anime share the site's video profile requirements.
-func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, screenshotCount int, coverURL string) string {
+func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, apiFields map[string][]string, screenshotCount int, coverURL string) string {
 	fields := payload.fields
 	switch {
 	case fields["category_id"] == "":
@@ -86,6 +99,10 @@ func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, screen
 		return "missing poster URL"
 	case screenshotCount < minScreenshots:
 		return fmt.Sprintf("needs at least %d local screenshots, found %d", minScreenshots, screenshotCount)
+	case apiFields != nil && len(apiFields["imdb_id"]) == 0 && len(apiFields["tmdb_code"]) == 0:
+		return "ASC API upload requires an IMDb or TMDB ID"
+	case apiFields != nil && len(apiFields[apiGenreField]) == 0:
+		return "select at least one genre supported by the ASC API"
 	}
 	return ""
 }

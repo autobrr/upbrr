@@ -154,6 +154,8 @@ trackers:
     password: ""
     announce_url: ""
   ASC:
+    # Set an integration key to use API uploads. Duplicate search still uses the saved ASC session.
+    api_key: ""
     link_dir_name: ""
     uploader_status: false
     announce_url: ""

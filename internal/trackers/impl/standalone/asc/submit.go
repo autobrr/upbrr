@@ -218,6 +218,7 @@ func ascInvalidFields(body []byte, fields map[string][]string, files []commonhtt
 		field, index, indexed := strings.Cut(key, ".")
 		if indexed {
 			_, repeated := fields[field+"[]"]
+			repeated = repeated || slices.ContainsFunc(files, func(file commonhttp.FileField) bool { return file.FieldName == field+"[]" })
 			if _, err := strconv.ParseUint(index, 10, 64); repeated && err == nil {
 				invalid[field] = struct{}{}
 			}
@@ -225,7 +226,9 @@ func ascInvalidFields(body []byte, fields map[string][]string, files []commonhtt
 		}
 		_, scalar := fields[field]
 		_, repeated := fields[field+"[]"]
-		if scalar || repeated || slices.ContainsFunc(files, func(file commonhttp.FileField) bool { return file.FieldName == field }) {
+		if scalar || repeated || slices.ContainsFunc(files, func(file commonhttp.FileField) bool {
+			return file.FieldName == field || file.FieldName == field+"[]"
+		}) {
 			invalid[strings.TrimSuffix(field, "[]")] = struct{}{}
 		}
 	}
@@ -244,14 +247,17 @@ func finishASCSubmission(ctx context.Context, client *http.Client, id, artifactP
 			}
 		}
 	}
-	// The site rewrites the info dictionary. An accepted upload without its
-	// exact registered torrent must skip client injection.
+	return ascAcceptedUpload(id, registeredPath)
+}
+
+func ascAcceptedUpload(id, registeredPath string) api.UploadSummary {
+	// Client injection requires the exact registered torrent.
 	return api.UploadSummary{
 		Uploaded: 1,
 		UploadedTorrents: []api.UploadedTorrent{{
 			Tracker:     "ASC",
 			TorrentID:   id,
-			TorrentURL:  endpoint,
+			TorrentURL:  siteURL + ascUploadPath + "/" + id,
 			TorrentPath: registeredPath,
 		}},
 	}

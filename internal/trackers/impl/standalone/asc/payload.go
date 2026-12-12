@@ -4,6 +4,7 @@
 package asc
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -22,6 +23,7 @@ type uploadPayload struct {
 	qualityID    string
 	containerID  string
 	genreIDs     []string
+	genreNames   []string
 }
 
 // buildPayload maps resolved facts to the form fields. Movies, series and
@@ -49,7 +51,7 @@ func buildPayload(
 		"trailer_url": resolveTrailer(meta),
 		"mediainfo":   mediaInfo,
 	}}
-	payload.genreIDs = resolveGenreIDs(resolveGenres(meta, answers))
+	payload.genreIDs, payload.genreNames = resolveGenreOptions(resolveGenres(meta, answers))
 	payload.qualityID = resolveQualityID(meta)
 	payload.containerID = resolveContainer(meta)
 	attributes := make([]string, 0, 6+len(payload.genreIDs))
@@ -101,4 +103,29 @@ func anonymousFlag(anon bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+const apiGenreField = "attributes[genre][]"
+
+func apiUploadFields(meta api.UploadSubject, payload uploadPayload) map[string][]string {
+	fields := make(map[string][]string)
+	for _, name := range []string{"name", "year", "description", "anonymous", "mediainfo"} {
+		fields[name] = []string{payload.fields[name]}
+	}
+	category, mediaType := resolveAPICategory(meta)
+	fields["category_id"] = []string{category}
+	if imdbID := payload.fields["imdb_id"]; imdbID != "" {
+		fields["imdb_id"] = []string{imdbID}
+	} else if meta.Anime && meta.Identity.TMDBID > 0 {
+		fields["tmdb_code"] = []string{mediaType + "/" + strconv.Itoa(meta.Identity.TMDBID)}
+	}
+	genres := append([]string(nil), payload.genreNames...)
+	if meta.Anime {
+		genres = append(genres, "Anime")
+	}
+	fields[apiGenreField] = genres
+	if meta.PersonalRelease {
+		fields["personal_release"] = []string{"1"}
+	}
+	return fields
 }
