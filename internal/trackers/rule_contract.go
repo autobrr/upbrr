@@ -27,7 +27,7 @@ const (
 	// uncertainty guidance for individual TV episodes.
 	SeasonEpisodeGuidanceRule = "guidance_season_episode_eligibility"
 	// SeasonEpisodeGraceWindow is the eligibility window after a confirmed season
-	// finale airs when no same-season pack exists.
+	// finale airs before individual episode uploads become ineligible.
 	SeasonEpisodeGraceWindow = 2 * time.Hour
 	// SubmissionFailureCodeRuleExpired marks a tracker blocked when a time-sensitive
 	// rule activates before submission without an exact matching waiver.

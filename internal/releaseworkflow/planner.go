@@ -1513,7 +1513,8 @@ func continuationGoalReached(current CommandResult, request api.ContinueReleaseW
 		return false
 	}
 
-	if workflowGoalRank(request.Goal) >= workflowGoalRank(api.WorkflowGoalTrackersProjected) && !trackerIntentMatches(request.Intent, current) {
+	if workflowGoalRank(request.Goal) >= workflowGoalRank(api.WorkflowGoalTrackersProjected) &&
+		(current.Projections != nil && current.Projections.Status == api.StageStatusStale || !trackerIntentMatches(request.Intent, current)) {
 		return false
 	}
 	if workflowGoalRank(request.Goal) >= workflowGoalRank(api.WorkflowGoalDuplicatesDecided) &&

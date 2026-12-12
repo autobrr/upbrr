@@ -2003,10 +2003,20 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		}
 		metadata.TMDB = &retained
 	}
+	acceptedSeriesLinks := func(ok bool, acceptedID, id int, links providerExternalLinks) providerExternalLinks {
+		if ok && acceptedID == id {
+			return links
+		}
+		return providerExternalLinks{}
+	}
 	episodeInput := meta
 	rankingSeason, hasFilteredSeason := mapAnimeSeasonForTVDBVote(false)
 	if !hasFilteredSeason {
-		meta = s.applyTVEpisodeMetadata(ctx, meta, &downstreamIDs, &metadata, tmdbClient, tvdbClient, tvmazeClient)
+		meta = s.applyTVEpisodeMetadataWithLinks(
+			ctx, meta, &downstreamIDs, &metadata, tmdbClient, tvdbClient, tvmazeClient,
+			acceptedSeriesLinks(hasAcceptedTMDBLinks, acceptedTMDBID, downstreamIDs.TMDBID, acceptedTMDBLinks),
+			acceptedSeriesLinks(hasAcceptedTVmazeLinks, acceptedTVmazeID, downstreamIDs.TVmazeID, acceptedTVmazeLinks),
+		)
 		ids.Category = downstreamIDs.Category
 		rankingSeason = meta.SeasonStr
 	}
@@ -2029,7 +2039,11 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		episodeInput.AuthoritativeTVmaze = meta.AuthoritativeTVmaze
 		episodeInput.AuthoritativeMAL = meta.AuthoritativeMAL
 		episodeInput.WithdrawnStoredIDs = meta.WithdrawnStoredIDs
-		meta = s.applyTVEpisodeMetadata(ctx, episodeInput, &downstreamIDs, &metadata, tmdbClient, tvdbClient, tvmazeClient)
+		meta = s.applyTVEpisodeMetadataWithLinks(
+			ctx, episodeInput, &downstreamIDs, &metadata, tmdbClient, tvdbClient, tvmazeClient,
+			acceptedSeriesLinks(hasAcceptedTMDBLinks, acceptedTMDBID, downstreamIDs.TMDBID, acceptedTMDBLinks),
+			acceptedSeriesLinks(hasAcceptedTVmazeLinks, acceptedTVmazeID, downstreamIDs.TVmazeID, acceptedTVmazeLinks),
+		)
 		ids.Category = downstreamIDs.Category
 	}
 	if animeWarning != "" {
@@ -3917,6 +3931,19 @@ func (s *Service) applyTVEpisodeMetadata(
 	tvdbClient TVDBClient,
 	tvmazeClient TVmazeClient,
 ) preparationstate.State {
+	return s.applyTVEpisodeMetadataWithLinks(ctx, meta, ids, external, tmdbClient, tvdbClient, tvmazeClient, providerExternalLinks{}, providerExternalLinks{})
+}
+
+func (s *Service) applyTVEpisodeMetadataWithLinks(
+	ctx context.Context,
+	meta preparationstate.State,
+	ids *api.ExternalIdentity, external *api.SourceScopedMetadata,
+	tmdbClient TMDBClient,
+	tvdbClient TVDBClient,
+	tvmazeClient TVmazeClient,
+	knownTMDBLinks providerExternalLinks,
+	knownTVmazeLinks providerExternalLinks,
+) preparationstate.State {
 	logger := logging.FromContext(ctx, s.logger)
 
 	if ids == nil {
@@ -4314,21 +4341,45 @@ func (s *Service) applyTVEpisodeMetadata(
 	)
 	meta.EpisodeOverview = metautil.FirstNonEmptyTrimmed(episodeOverview, tvdbEpisodeOverview, tvmazeEpisodeOverview, tmdbEpisodeOverview)
 
-	if episodeScoped && !explicitZero && season > 0 && episode > 0 && tmdbClient != nil && ids.TMDBID != 0 {
-		if details, err := tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, season); err == nil {
-			var tvdbEpisodes []api.TVDBEpisodeMetadata
-			if external != nil && external.TVDB != nil {
-				tvdbEpisodes = external.TVDB.Episodes
-			}
-			var lookupTVmazeFinale func(int) (*tvmaze.EpisodeData, error)
-			if tvmazeClient != nil && ids.TVmazeID != 0 {
-				lookupTVmazeFinale = func(finaleEpisode int) (*tvmaze.EpisodeData, error) {
-					return tvmazeClient.GetEpisodeByNumber(ctx, ids.TVmazeID, season, finaleEpisode, tvmaze.EpisodeLookupContext{})
+	if episodeScoped && !explicitZero && season > 0 && episode > 0 {
+		if tmdbClient != nil && ids.TMDBID != 0 {
+			if details, err := tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, season); err == nil {
+				var tvdbEpisodes []api.TVDBEpisodeMetadata
+				if external != nil && external.TVDB != nil {
+					tvdbEpisodes = external.TVDB.Episodes
+				}
+				var lookupTVmazeFinale func(int) (*tvmaze.EpisodeData, error)
+				if tvmazeClient != nil && ids.TVmazeID != 0 {
+					lookupTVmazeFinale = func(finaleEpisode int) (*tvmaze.EpisodeData, error) {
+						return tvmazeClient.GetEpisodeByNumber(ctx, ids.TVmazeID, season, finaleEpisode, tvmaze.EpisodeLookupContext{})
+					}
+				}
+				identityConflict := seasonFinaleIdentityConflict(ctx, *ids, external, tmdbClient, tvmazeClient, knownTMDBLinks, knownTVmazeLinks)
+				meta.SeasonFinale = resolveSeasonFinaleEvidence(
+					season,
+					episode,
+					&details,
+					tvdbEpisodes,
+					matchedTVmazeEpisode,
+					lookupTVmazeFinale,
+					identityConflict,
+				)
+			} else {
+				logger.Debugf("metadata: tmdb season finale lookup failed season=%d err=%s", season, redaction.RedactValue(err.Error(), nil))
+				meta.SeasonFinale = api.SeasonFinaleEvidence{
+					Status: api.MetadataEvidenceStatusUnavailable,
+					Season: season,
+					Source: "tmdb",
+					Reason: "TMDB season details lookup failed",
 				}
 			}
-			meta.SeasonFinale = resolveSeasonFinaleEvidence(season, episode, &details, tvdbEpisodes, matchedTVmazeEpisode, lookupTVmazeFinale)
 		} else {
-			logger.Debugf("metadata: tmdb season finale lookup failed season=%d err=%s", season, redaction.RedactValue(err.Error(), nil))
+			meta.SeasonFinale = api.SeasonFinaleEvidence{
+				Status: api.MetadataEvidenceStatusUnavailable,
+				Season: season,
+				Source: "tmdb",
+				Reason: "TMDB series metadata is unavailable",
+			}
 		}
 	}
 
@@ -4608,6 +4659,73 @@ func isLikelyTV(meta preparationstate.State) bool {
 	return sourceHasTVCategory(meta.SourcePath)
 }
 
+func resolveProviderSeriesLinks(
+	ctx context.Context,
+	id int,
+	client any,
+	known providerExternalLinks,
+	fallback providerExternalLinks,
+) providerExternalLinks {
+	if known != (providerExternalLinks{}) {
+		return known
+	}
+	if id > 0 {
+		if reader, ok := client.(seriesExternalIDsClient); ok {
+			if imdbID, tvdbID, err := reader.GetSeriesExternalIDs(ctx, id); err == nil {
+				return providerExternalLinks{IMDBID: imdbID, TVDBID: tvdbID}
+			}
+		}
+	}
+	return fallback
+}
+
+func seasonFinaleIdentityConflict(
+	ctx context.Context,
+	ids api.ExternalIdentity,
+	external *api.SourceScopedMetadata,
+	tmdbClient TMDBClient,
+	tvmazeClient TVmazeClient,
+	knownTMDB providerExternalLinks,
+	knownTVmaze providerExternalLinks,
+) bool {
+	var tmdbFallback, tvmazeFallback providerExternalLinks
+	if external != nil && external.TMDB != nil && external.TMDB.TMDBID == ids.TMDBID {
+		tmdbFallback = providerExternalLinks{IMDBID: external.TMDB.IMDBID, TVDBID: external.TMDB.TVDBID}
+	}
+	if external != nil && external.TVmaze != nil && external.TVmaze.TVmazeID == ids.TVmazeID {
+		tvmazeFallback = providerExternalLinks{IMDBID: external.TVmaze.IMDBID, TVDBID: external.TVmaze.TVDBID}
+	}
+	tmdbLinks := resolveProviderSeriesLinks(ctx, ids.TMDBID, tmdbClient, knownTMDB, tmdbFallback)
+	tvmazeLinks := resolveProviderSeriesLinks(ctx, ids.TVmazeID, tvmazeClient, knownTVmaze, tvmazeFallback)
+	if ids.TVmazeID != 0 && providerExternalLinksConflict(tmdbLinks, tvmazeLinks) {
+		return true
+	}
+	if ids.TVDBID == 0 || external == nil || external.TVDB == nil || external.TVDB.TVDBID != ids.TVDBID {
+		return false
+	}
+	tvdbLinks := providerExternalLinks{TVDBID: ids.TVDBID}
+	for _, link := range external.TVDB.RemoteLinks.Links {
+		if link.State != "valid" {
+			continue
+		}
+		switch link.Provider {
+		case api.IdentityProviderIMDB:
+			tvdbLinks.IMDBID = link.ID
+		case api.IdentityProviderTMDB:
+			if ids.TMDBID != 0 && link.ID != ids.TMDBID {
+				return true
+			}
+		case api.IdentityProviderTVmaze:
+			if ids.TVmazeID != 0 && link.ID != ids.TVmazeID {
+				return true
+			}
+		case api.IdentityProviderTVDB, api.IdentityProviderMAL:
+		}
+	}
+	return providerExternalLinksConflict(tmdbLinks, tvdbLinks) ||
+		ids.TVmazeID != 0 && providerExternalLinksConflict(tvmazeLinks, tvdbLinks)
+}
+
 // resolveSeasonFinaleEvidence derives confirmed per-season finale air evidence
 // without inferring a finale from the latest known episode or inventing exact
 // air times from date-only fields or series-level schedules.
@@ -4618,8 +4736,9 @@ func resolveSeasonFinaleEvidence(
 	tvdbEpisodes []api.TVDBEpisodeMetadata,
 	observedTVmaze *tvmaze.EpisodeData,
 	lookupTVmazeFinale func(finaleEpisode int) (*tvmaze.EpisodeData, error),
+	providerIdentityConflict bool,
 ) api.SeasonFinaleEvidence {
-	if season <= 0 || tmdbSeason == nil || len(tmdbSeason.Episodes) == 0 {
+	if season <= 0 || tmdbSeason == nil {
 		return api.SeasonFinaleEvidence{}
 	}
 	var finaleEp int
@@ -4633,6 +4752,12 @@ func resolveSeasonFinaleEvidence(
 			Source:  source,
 			Reason:  reason,
 		}
+	}
+	if len(tmdbSeason.Episodes) == 0 {
+		return result(api.MetadataEvidenceStatusUnavailable, "tmdb", "TMDB season details contain no episodes")
+	}
+	if providerIdentityConflict {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "selected series provider identities conflict")
 	}
 	if tmdbSeason.SeasonNumber != season {
 		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "TMDB season details do not match the selected season")

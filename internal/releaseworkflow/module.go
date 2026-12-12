@@ -8337,6 +8337,22 @@ func (m *Module) dryRunUploads(
 		return CommandResult{}, err
 	}
 	actions := slices.Concat(uploadActions, reconcileActions)
+	var expiredTrackers []api.TrackerID
+	var expiredFailures []api.WorkflowFailure
+	for _, tracker := range prepared.plan.Trackers {
+		expiredTrackers, expiredFailures = appendExpiredRuleFailures(expiredTrackers, expiredFailures, tracker.TrackerID, tracker.Failures)
+	}
+	if len(expiredTrackers) > 0 {
+		if prior := state.Workflow.DryRun; prior != nil {
+			m.private.Delete(ownerID, state.Workflow.ID, uploadPlanPrivateResourceID(prior.ID))
+		}
+		state.DryRuns[snapshot.ID] = snapshot
+		staleProjections := markStaleTrackerProjections(state, expiredTrackers, nextRevision, now, state.Workflow.UploadResult == nil)
+		if state.Workflow.UploadResult == nil {
+			setWorkflowStageStatus(&state.Workflow, api.StageStatusStale, reconcileActions, slices.Concat(reconcileFailures, expiredFailures))
+		}
+		return CommandResult{DryRun: &snapshot, Projections: staleProjections}, nil
+	}
 	if err := m.private.Put(
 		ownerID,
 		state.Workflow.ID,
@@ -8893,7 +8909,7 @@ func (m *Module) retryClientInjections(
 	command RetryClientInjectionsCommand,
 ) (CommandResult, error) {
 	prior, ok := state.UploadResults[command.Retry.Result.ID]
-	if !ok || prior.Revision != command.Retry.Result.Revision || !uploadResultMatchesCurrent(prior, state.Workflow) {
+	if !ok || prior.Revision != command.Retry.Result.Revision || !clientInjectionResultMatchesCurrent(prior, *state) {
 		return CommandResult{}, fmt.Errorf("%w: prior upload result is stale", ErrInvalidTransition)
 	}
 	retryable := make(map[api.TrackerID]struct{})
@@ -9008,7 +9024,25 @@ func preparedUploadsForRetriedResult(state *State, result api.UploadResult) (pre
 
 func uploadResultMatchesCurrent(result api.UploadResult, workflow api.ReleaseWorkflow) bool {
 	return workflow.TrackerProjections != nil && result.ProjectionSet == *workflow.TrackerProjections &&
-		workflow.Dupes != nil && result.Dupes == *workflow.Dupes &&
+		uploadResultDownstreamMatchesCurrent(result, workflow)
+}
+
+func clientInjectionResultMatchesCurrent(result api.UploadResult, state State) bool {
+	if state.Workflow.TrackerProjections == nil || !uploadResultDownstreamMatchesCurrent(result, state.Workflow) {
+		return false
+	}
+	if result.ProjectionSet == *state.Workflow.TrackerProjections {
+		return true
+	}
+	proj, ok := state.Projections[state.Workflow.TrackerProjections.ID]
+	return ok && proj.Status == api.StageStatusStale &&
+		state.Workflow.UploadResult != nil &&
+		result.ID == state.Workflow.UploadResult.ID &&
+		result.Revision == state.Workflow.UploadResult.Revision
+}
+
+func uploadResultDownstreamMatchesCurrent(result api.UploadResult, workflow api.ReleaseWorkflow) bool {
+	return workflow.Dupes != nil && result.Dupes == *workflow.Dupes &&
 		trackerApprovalRefsEqual(result.TrackerApproval, workflow.TrackerApproval) &&
 		workflow.Media != nil && result.Media == *workflow.Media &&
 		workflow.Descriptions != nil && result.Descriptions == *workflow.Descriptions
@@ -9070,7 +9104,17 @@ func completeUploadExecutionResults(
 						TrackerID: tracker.TrackerID,
 					}},
 				})
-			case api.StageStatusPending, api.StageStatusQueued, api.StageStatusReady, api.StageStatusStale, api.StageStatusFailed,
+			case api.StageStatusFailed:
+				if len(tracker.Failures) > 0 {
+					completed = append(completed, api.UploadTrackerResult{
+						TrackerID:             tracker.TrackerID,
+						Status:                api.StageStatusFailed,
+						SubmissionStatus:      api.StageStatusFailed,
+						ClientInjectionStatus: api.StageStatusPending,
+						Failures:              slices.Clone(tracker.Failures),
+					})
+				}
+			case api.StageStatusPending, api.StageStatusQueued, api.StageStatusReady, api.StageStatusStale,
 				api.StageStatusPartial, api.StageStatusRunning, api.StageStatusCompleted, api.StageStatusExecuted, api.StageStatusInterrupted,
 				api.StageStatusCanceled, api.StageStatusUnavailable, "":
 			}
@@ -9249,10 +9293,21 @@ func (m *Module) publishUploadResult(
 			state.Workflow.RequiredActions = append(state.Workflow.RequiredActions, action)
 		}
 	}
+	var expiredTrackers []api.TrackerID
+	var expiredFailures []api.WorkflowFailure
+	for _, result := range results {
+		expiredTrackers, expiredFailures = appendExpiredRuleFailures(expiredTrackers, expiredFailures, result.TrackerID, result.Failures)
+	}
+	var staleProjections *api.TrackerReleaseProjectionSet
+	if len(expiredTrackers) > 0 {
+		staleProjections = markStaleTrackerProjections(state, expiredTrackers, nextRevision, now, false)
+		state.Workflow.Failures = append(state.Workflow.Failures, expiredFailures...)
+		state.Workflow.Status = api.WorkflowStatusActive
+	}
 	if hasPendingRequiredAction(state.Workflow.RequiredActions) {
 		state.Workflow.Status = api.WorkflowStatusBlocked
 	}
-	return CommandResult{UploadResult: &snapshot}, nil
+	return CommandResult{UploadResult: &snapshot, Projections: staleProjections}, nil
 }
 
 func derivedUploadResultStatus(results []api.UploadTrackerResult) api.StageStatus {

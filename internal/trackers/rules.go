@@ -271,7 +271,11 @@ func evaluateSeasonEpisodeEligibility(ctx context.Context, meta api.RuleSubject)
 	guidance := func(status api.MetadataEvidenceStatus, format string, args ...any) []api.RuleFailure {
 		return []api.RuleFailure{NewEvidenceRuleFailure(SeasonEpisodeGuidanceRule, fmt.Sprintf(format, args...), api.RuleDispositionAdvisory, status)}
 	}
-	switch finale.Status {
+	status := finale.Status
+	if status == "" {
+		status = api.MetadataEvidenceStatusUnavailable
+	}
+	switch status {
 	case api.MetadataEvidenceStatusContradictory:
 		reason := strings.TrimSpace(finale.Reason)
 		if reason == "" {
@@ -336,7 +340,7 @@ func evaluateSeasonEpisodeEligibility(ctx context.Context, meta api.RuleSubject)
 		if now.Before(cutoff) {
 			return guidance(
 				api.MetadataEvidenceStatusComplete,
-				"Season %d finale (E%02d) aired at %s; individual episode uploads become ineligible at %s (2 hours after finale) unless a same-season pack already exists.",
+				"Season %d finale (E%02d) aired at %s; individual episode uploads become ineligible at %s (2 hours after finale).",
 				meta.SeasonInt,
 				finale.Episode,
 				airedUTC.Format(time.RFC3339),
@@ -362,6 +366,16 @@ func evaluateSeasonEpisodeEligibility(ctx context.Context, meta api.RuleSubject)
 		failure.EvidenceFingerprint = evidenceFP
 		return []api.RuleFailure{failure}
 	case api.MetadataEvidenceStatusUnavailable:
+		reason := strings.TrimSpace(finale.Reason)
+		if reason == "" {
+			reason = "season finale metadata is unavailable"
+		}
+		return guidance(
+			api.MetadataEvidenceStatusUnavailable,
+			"Individual episode permitted because Season %d finale evidence is unavailable (%s); verify whether a season pack is required.",
+			meta.SeasonInt,
+			reason,
+		)
 	}
 	return nil
 }

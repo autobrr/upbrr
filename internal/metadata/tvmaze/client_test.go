@@ -9,8 +9,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
+	"github.com/autobrr/upbrr/internal/metadata/evidence"
+	"github.com/autobrr/upbrr/internal/services/db"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -286,6 +290,73 @@ func TestGetEpisodeByNumberParsesAirStamp(t *testing.T) {
 	}
 	if withoutStamp.AirDate != "2026-05-12" || withoutStamp.AirStamp != "" {
 		t.Fatalf("date-only episode = %#v", withoutStamp)
+	}
+}
+
+func TestEpisodeEvidenceRecollectsLegacyRecordWithoutAirStamp(t *testing.T) {
+	var byNumberCalls, byDateCalls atomic.Int32
+	episodePayload := map[string]any{
+		"name":     "Season Finale",
+		"season":   1,
+		"number":   10,
+		"airdate":  "2026-05-19",
+		"airstamp": "2026-05-20T01:00:00+00:00",
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/shows/77/episodebynumber", func(w http.ResponseWriter, _ *http.Request) {
+		byNumberCalls.Add(1)
+		_ = json.NewEncoder(w).Encode(episodePayload)
+	})
+	mux.HandleFunc("/shows/77/episodesbydate", func(w http.ResponseWriter, _ *http.Request) {
+		byDateCalls.Add(1)
+		_ = json.NewEncoder(w).Encode([]map[string]any{episodePayload})
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	repo, err := db.OpenContext(t.Context(), filepath.Join(t.TempDir(), "tvmaze.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	if err := repo.MigrateContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, scope := evidence.WithScope(t.Context(), repo, filepath.Join(t.TempDir(), "Example.Series.S01E10.1080p-GRP.mkv"), "fingerprint", api.ExternalFreshnessReuse, api.NopLogger{})
+	client := NewClient(server.Client(), api.NopLogger{})
+	client.baseURL = server.URL
+
+	// Seed legacy "provider.tvmaze" evidence written before episodeResponse included Airstamp.
+	legacyEp := episodeResponse{Name: "Season Finale", Season: 1, Number: 10, Airdate: "2026-05-19"}
+	numberParams := url.Values{"season": {"1"}, "number": {"10"}}
+	if err := evidence.JSON(ctx, "provider.tvmaze", []any{client.baseURL + "/shows/77/episodebynumber", numberParams.Encode()}, &legacyEp, errNotFound, nil, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	legacyList := []episodeResponse{legacyEp}
+	dateParams := url.Values{"date": {"2026-05-19"}}
+	if err := evidence.JSON(ctx, "provider.tvmaze", []any{client.baseURL + "/shows/77/episodesbydate", dateParams.Encode()}, &legacyList, errNotFound, nil, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		ep, err := client.GetEpisodeByNumber(ctx, 77, 1, 10, EpisodeLookupContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if byNumberCalls.Load() != 1 || ep.AirStamp != "2026-05-20T01:00:00+00:00" {
+			t.Fatalf("episodebynumber calls=%d airstamp=%q", byNumberCalls.Load(), ep.AirStamp)
+		}
+		epByDate, err := client.GetEpisodeByDate(ctx, 77, "2026-05-19")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if byDateCalls.Load() != 1 || epByDate.AirStamp != "2026-05-20T01:00:00+00:00" {
+			t.Fatalf("episodesbydate calls=%d airstamp=%q", byDateCalls.Load(), epByDate.AirStamp)
+		}
+	}
+	if err := scope.Err(); err != nil {
+		t.Fatal(err)
 	}
 }
 

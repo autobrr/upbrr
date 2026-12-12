@@ -349,7 +349,13 @@ func (c *Client) showBackdrop(ctx context.Context, id int) (Image, bool) {
 }
 
 func (c *Client) getJSON(ctx context.Context, endpoint string, params url.Values, target any) error {
-	err := evidence.JSON(ctx, "provider.tvmaze", []any{endpoint, params.Encode()}, target, errNotFound, nil, func() error {
+	domain := "provider.tvmaze"
+	switch target.(type) {
+	case *episodeResponse, *[]episodeResponse:
+		// Older typed episode evidence omitted airstamp required for season-finale timing.
+		domain = "provider.tvmaze.episode.v2"
+	}
+	err := evidence.JSON(ctx, domain, []any{endpoint, params.Encode()}, target, errNotFound, nil, func() error {
 		return c.fetchJSON(ctx, endpoint, params, target)
 	})
 	if err != nil {

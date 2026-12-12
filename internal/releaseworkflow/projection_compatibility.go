@@ -58,7 +58,29 @@ func (m *Module) recheckReconciledTrackerPolicies(state *State, revision api.Wor
 }
 
 func invalidateStaleTrackerPolicies(state *State, stale []api.TrackerID, revision api.WorkflowRevision, now time.Time) {
-	previous := state.Projections[state.Workflow.TrackerProjections.ID]
+	markStaleTrackerProjections(state, stale, revision, now, true)
+}
+
+func markStaleTrackerProjections(
+	state *State,
+	stale []api.TrackerID,
+	revision api.WorkflowRevision,
+	now time.Time,
+	invalidateDownstream bool,
+) *api.TrackerReleaseProjectionSet {
+	if state == nil || state.Workflow.TrackerProjections == nil || len(stale) == 0 {
+		return nil
+	}
+	previous, ok := state.Projections[state.Workflow.TrackerProjections.ID]
+	if !ok {
+		return nil
+	}
+	if !invalidateDownstream && previous.Status == api.StageStatusStale &&
+		!slices.ContainsFunc(previous.Projections, func(lane api.TrackerReleaseProjection) bool {
+			return slices.Contains(stale, lane.TrackerID) && lane.Readiness != api.ReadinessStatusStale
+		}) {
+		return &previous
+	}
 	next := previous
 	next.ID = api.TrackerReleaseProjectionSetID(fmt.Sprintf("policy-projections-%s-%d", previous.ID, revision))
 	next.Revision, next.CreatedAt = revision, now
@@ -77,5 +99,27 @@ func invalidateStaleTrackerPolicies(state *State, stale []api.TrackerID, revisio
 	state.Workflow.TrackerProjections = &api.TrackerReleaseProjectionSetRef{ID: next.ID, Revision: revision}
 	state.Workflow.TrackerPreflight = nil
 	state.Workflow.RequiredActions = filterConfigImpactActions(state.Workflow.RequiredActions, stale)
-	invalidateDupeAndDownstream(&state.Workflow)
+	if invalidateDownstream {
+		invalidateDupeAndDownstream(&state.Workflow)
+	}
+	return &next
+}
+
+func appendExpiredRuleFailures(
+	expired []api.TrackerID,
+	failures []api.WorkflowFailure,
+	trackerID api.TrackerID,
+	candidate []api.WorkflowFailure,
+) ([]api.TrackerID, []api.WorkflowFailure) {
+	for _, failure := range candidate {
+		if failure.Failure.Code != api.OperationFailureConfirmationRequired ||
+			failure.Failure.Recovery != api.OperationRecoveryReviewAgain {
+			continue
+		}
+		failures = append(failures, failure)
+		if !slices.Contains(expired, trackerID) {
+			expired = append(expired, trackerID)
+		}
+	}
+	return expired, failures
 }

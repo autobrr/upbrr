@@ -138,6 +138,9 @@ func TestSeasonEpisodeEligibilityClockBoundariesAndEdgeCases(t *testing.T) {
 			if !strings.Contains(got.Reason, cutoff.Format(time.RFC3339)) {
 				t.Fatalf("rule %q reason missing cutoff %s: %q", tc.wantRule, cutoff.Format(time.RFC3339), got.Reason)
 			}
+			if strings.Contains(got.Reason, "unless a same-season pack") {
+				t.Fatalf("rule %q reason still has misleading pack exception: %q", tc.wantRule, got.Reason)
+			}
 		})
 	}
 
@@ -207,6 +210,26 @@ func TestSeasonEpisodeEligibilityClockBoundariesAndEdgeCases(t *testing.T) {
 				}
 			},
 			wantGuidance: api.MetadataEvidenceStatusContradictory,
+		},
+		{
+			name:    "unavailable finale permits with unavailable guidance",
+			tracker: "BLU",
+			mutate: func(s *api.RuleSubject) {
+				s.SeasonFinale = api.SeasonFinaleEvidence{
+					Status: api.MetadataEvidenceStatusUnavailable,
+					Season: 1,
+					Reason: "TMDB season details lookup failed",
+				}
+			},
+			wantGuidance: api.MetadataEvidenceStatusUnavailable,
+		},
+		{
+			name:    "empty finale evidence permits with unavailable guidance",
+			tracker: "BHD",
+			mutate: func(s *api.RuleSubject) {
+				s.SeasonFinale = api.SeasonFinaleEvidence{}
+			},
+			wantGuidance: api.MetadataEvidenceStatusUnavailable,
 		},
 		{
 			name:    "no finale marker permits quietly",
@@ -295,8 +318,7 @@ func (d *fakePreSubmitDefinition) UploadContentMode() trackers.UploadContentMode
 }
 func (d *fakePreSubmitDefinition) Prepare(ctx context.Context, input trackers.PreparationInput) (trackers.TrackerPlan, *trackers.PreparationFailure) {
 	if err := standalone.ValidatePreparation(ctx, input, trackers.ValidationPolicyBinding{}); err != nil {
-		var prepFailure *trackers.PreparationFailure
-		if errors.As(err, &prepFailure) {
+		if prepFailure, ok := errors.AsType[*trackers.PreparationFailure](err); ok {
 			return trackers.TrackerPlan{}, prepFailure
 		}
 		return trackers.TrackerPlan{}, trackers.NewPreparationFailure(d.name, "constructibility", err.Error(), err)

@@ -6,6 +6,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/metadata/tmdb"
@@ -25,13 +26,14 @@ func TestResolveSeasonFinaleEvidence(t *testing.T) {
 	}
 
 	cases := []struct {
-		name       string
-		season     *tmdb.SeasonDetails
-		tvdb       []api.TVDBEpisodeMetadata
-		tvmaze     func(int) (*tvmaze.EpisodeData, error)
-		wantStatus api.MetadataEvidenceStatus
-		wantEp     int
-		wantAired  string
+		name             string
+		season           *tmdb.SeasonDetails
+		tvdb             []api.TVDBEpisodeMetadata
+		tvmaze           func(int) (*tvmaze.EpisodeData, error)
+		identityConflict bool
+		wantStatus       api.MetadataEvidenceStatus
+		wantEp           int
+		wantAired        string
 	}{
 		{
 			name: "confirmed finale with exact tvmaze airstamp",
@@ -275,12 +277,36 @@ func TestResolveSeasonFinaleEvidence(t *testing.T) {
 			wantStatus: api.MetadataEvidenceStatusContradictory,
 			wantEp:     8,
 		},
+		{
+			name: "conflicting series provider identities do not certify complete",
+			season: baseSeason(
+				tmdb.SeasonEpisode{
+					SeasonNumber:  1,
+					EpisodeNumber: 10,
+					EpisodeType:   "finale",
+					AirDate:       "2026-05-19",
+				},
+			),
+			tvmaze: tvmazeOK(&tvmaze.EpisodeData{
+				SeasonNumber:  1,
+				EpisodeNumber: 10,
+				AirDate:       "2026-05-19",
+				AirStamp:      "2026-05-20T01:00:00Z",
+			}),
+			identityConflict: true,
+			wantStatus:       api.MetadataEvidenceStatusContradictory,
+		},
+		{
+			name:       "empty TMDB season episodes returns unavailable",
+			season:     baseSeason(),
+			wantStatus: api.MetadataEvidenceStatusUnavailable,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := resolveSeasonFinaleEvidence(1, 0, tc.season, tc.tvdb, nil, tc.tvmaze)
+			got := resolveSeasonFinaleEvidence(1, 0, tc.season, tc.tvdb, nil, tc.tvmaze, tc.identityConflict)
 			if got.Status != tc.wantStatus || got.Episode != tc.wantEp || got.AiredAt != tc.wantAired {
 				t.Fatalf("resolveSeasonFinaleEvidence = %+v, want status=%s ep=%d airedAt=%q", got, tc.wantStatus, tc.wantEp, tc.wantAired)
 			}
@@ -344,6 +370,7 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 			},
 		},
 	}
+	root := t.TempDir()
 	svc := newTestService(t, &fakeRepo{}, WithTMDBClient(tmdbClient), WithTVmazeClient(tvmazeClient))
 	ids := &api.ExternalIdentity{
 		Category: api.CanonicalCategoryTV,
@@ -351,7 +378,7 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 		TVmazeID: 456,
 	}
 	got := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
-		SourcePath:        "/media/Example.Series.S01E03.1080p-GRP.mkv",
+		SourcePath:        filepath.Join(root, "Example.Series.S01E03.1080p-GRP.mkv"),
 		MediaInfoCategory: "TV",
 		SeasonInt:         1,
 		EpisodeInt:        3,
@@ -366,7 +393,7 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 
 	// Season packs and season-0 specials must not attach post-finale episode holds.
 	pack := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
-		SourcePath:        "/media/Example.Series.S01.1080p-GRP",
+		SourcePath:        filepath.Join(root, "Example.Series.S01.1080p-GRP"),
 		MediaInfoCategory: "TV",
 		SeasonInt:         1,
 		TVPack:            true,
@@ -376,7 +403,7 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 	}
 
 	special := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
-		SourcePath:        "/media/Example.Series.S00E01.1080p-GRP.mkv",
+		SourcePath:        filepath.Join(root, "Example.Series.S00E01.1080p-GRP.mkv"),
 		MediaInfoCategory: "TV",
 		SeasonInt:         0,
 		SeasonStr:         "S00",
@@ -395,7 +422,7 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 		AirStamp:      "2026-05-27T01:00:00Z",
 	}
 	afterFinale := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
-		SourcePath:        "/media/Example.Series.S01E11.1080p-GRP.mkv",
+		SourcePath:        filepath.Join(root, "Example.Series.S01E11.1080p-GRP.mkv"),
 		MediaInfoCategory: "TV",
 		SeasonInt:         1,
 		EpisodeInt:        11,
@@ -406,7 +433,7 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 
 	// Same-season TVDB E09 airing after TMDB E10 finale is contradictory.
 	tvdbLate := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
-		SourcePath:        "/media/Example.Series.S01E03.1080p-GRP.mkv",
+		SourcePath:        filepath.Join(root, "Example.Series.S01E03.1080p-GRP.mkv"),
 		MediaInfoCategory: "TV",
 		SeasonInt:         1,
 		EpisodeInt:        3,
@@ -431,12 +458,148 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 		AirStamp:      "2026-05-20T04:00:00Z",
 	}
 	sameDayLate := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
-		SourcePath:        "/media/Example.Series.S01E09.1080p-GRP.mkv",
+		SourcePath:        filepath.Join(root, "Example.Series.S01E09.1080p-GRP.mkv"),
 		MediaInfoCategory: "TV",
 		SeasonInt:         1,
 		EpisodeInt:        9,
 	}, ids, &api.SourceScopedMetadata{}, tmdbClient, &stubTVDB{}, tvmazeClient)
 	if sameDayLate.SeasonFinale.Status != api.MetadataEvidenceStatusContradictory {
 		t.Fatalf("same-day TVmaze E09 after E10 finale SeasonFinale = %+v, want contradictory", sameDayLate.SeasonFinale)
+	}
+
+	// Missing TMDB ID marks single-episode finale evidence unavailable rather than silently empty.
+	noTMDB := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
+		SourcePath:        filepath.Join(root, "Example.Series.S01E03.1080p-GRP.mkv"),
+		MediaInfoCategory: "TV",
+		SeasonInt:         1,
+		EpisodeInt:        3,
+	}, &api.ExternalIdentity{Category: api.CanonicalCategoryTV}, &api.SourceScopedMetadata{}, tmdbClient, &stubTVDB{}, tvmazeClient)
+	if noTMDB.SeasonFinale.Status != api.MetadataEvidenceStatusUnavailable {
+		t.Fatalf("missing TMDB SeasonFinale = %+v, want unavailable", noTMDB.SeasonFinale)
+	}
+}
+
+func TestResolveExternalIdentityConflictingManualTMDBAndTVmazeLeavesFinaleUncertain(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		tvmazeIMDb    string
+		tvmazeTVDB    int
+		wantStatus    api.MetadataEvidenceStatus
+		wantFinaleAir string
+	}{
+		{
+			name:       "conflicting external links keep both manual selections but mark finale contradictory",
+			tvmazeIMDb: "tt0000200",
+			tvmazeTVDB: 2000,
+			wantStatus: api.MetadataEvidenceStatusContradictory,
+		},
+		{
+			name:          "agreeing external links certify complete finale evidence",
+			tvmazeIMDb:    "tt0000100",
+			tvmazeTVDB:    1000,
+			wantStatus:    api.MetadataEvidenceStatusComplete,
+			wantFinaleAir: "2026-05-20T01:00:00Z",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tmdbID := 101
+			tvmazeID := 202
+			tmdbClient := &stubTMDB{
+				metadata: tmdb.MetadataResult{
+					Title:          "Series Alpha",
+					Year:           2026,
+					TMDBType:       "TV",
+					IMDbID:         100,
+					TVDBID:         1000,
+					ExternalIMDbID: 100,
+					ExternalTVDBID: 1000,
+				},
+				episodeDetails: tmdb.EpisodeDetails{
+					SeasonNumber:  1,
+					EpisodeNumber: 3,
+					Name:          "Third Episode",
+					AirDate:       "2026-05-05",
+				},
+				seasonDetails: tmdb.SeasonDetails{
+					SeasonNumber: 1,
+					Episodes: []tmdb.SeasonEpisode{
+						{
+							SeasonNumber:  1,
+							EpisodeNumber: 3,
+							EpisodeType:   "standard",
+							AirDate:       "2026-05-05",
+						},
+						{
+							SeasonNumber:  1,
+							EpisodeNumber: 10,
+							EpisodeType:   "finale",
+							AirDate:       "2026-05-19",
+						},
+					},
+				},
+			}
+			tvmazeClient := &finaleTVmazeStub{
+				result: tvmaze.SearchResult{
+					SelectedID: tvmazeID,
+					Candidates: []tvmaze.Candidate{{
+						ID:   tvmazeID,
+						Name: "Series Beta",
+						Externals: tvmaze.Externals{
+							IMDB: tc.tvmazeIMDb,
+							TVDB: tc.tvmazeTVDB,
+						},
+					}},
+				},
+				byNumber: map[int]*tvmaze.EpisodeData{
+					3: {
+						SeasonNumber:  1,
+						EpisodeNumber: 3,
+						AirDate:       "2026-05-05",
+						AirStamp:      "2026-05-06T01:00:00Z",
+					},
+					10: {
+						SeasonNumber:  1,
+						EpisodeNumber: 10,
+						AirDate:       "2026-05-19",
+						AirStamp:      "2026-05-20T01:00:00Z",
+					},
+				},
+			}
+			svc := newTestService(t, &fakeRepo{}, WithTMDBClient(tmdbClient), WithTVmazeClient(tvmazeClient))
+			sourcePath := filepath.Join(t.TempDir(), "Example.Series.S01E03.1080p-GRP.mkv")
+			got, err := svc.resolveExternalIdentity(t.Context(), preparationstate.State{
+				SourcePath:        sourcePath,
+				MediaInfoCategory: "TV",
+				SeasonInt:         1,
+				EpisodeInt:        3,
+				Release: api.ReleaseInfo{
+					Category: "TV",
+					Title:    "Example Series",
+					Season:   1,
+					Episode:  3,
+				},
+				ExternalIDOverrides: api.ExternalIDOverrides{
+					TMDBID:   &tmdbID,
+					TVmazeID: &tvmazeID,
+				},
+			})
+			if err != nil {
+				t.Fatalf("resolveExternalIdentity: %v", err)
+			}
+			if got.Identity.TMDBID != tmdbID || got.Identity.TVmazeID != tvmazeID {
+				t.Fatalf("manual IDs lost: tmdb=%d tvmaze=%d", got.Identity.TMDBID, got.Identity.TVmazeID)
+			}
+			if got.ProviderMetadata.TMDB == nil || got.ProviderMetadata.TMDB.TMDBID != tmdbID ||
+				got.ProviderMetadata.TVmaze == nil || got.ProviderMetadata.TVmaze.TVmazeID != tvmazeID {
+				t.Fatalf("independent manual provider metadata lost: tmdb=%#v tvmaze=%#v", got.ProviderMetadata.TMDB, got.ProviderMetadata.TVmaze)
+			}
+			if got.SeasonFinale.Status != tc.wantStatus || got.SeasonFinale.AiredAt != tc.wantFinaleAir {
+				t.Fatalf("SeasonFinale = %+v, want status=%s airedAt=%q", got.SeasonFinale, tc.wantStatus, tc.wantFinaleAir)
+			}
+		})
 	}
 }
