@@ -116,7 +116,7 @@ func TestConfigActivationRejectsReplacedCandidate(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := repo.FailPendingConfigActivation(ctx, expected.ActivationID, api.ConfigActivationFailureBuild); err != nil {
+				if _, _, err := repo.FailPendingConfigActivation(ctx, expected.ActivationID, api.ConfigActivationFailureBuild); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -336,13 +336,20 @@ func TestConfigActivationFailureClearsCandidateAndAllowsReplacement(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed, err := repo.FailPendingConfigActivation(ctx, pending.ActivationID, api.ConfigActivationFailureBuild)
+	failed, transitioned, err := repo.FailPendingConfigActivation(ctx, pending.ActivationID, api.ConfigActivationFailureBuild)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if failed.Status != api.ConfigActivationFailed || failed.ActivationID != pending.ActivationID ||
+	if !transitioned || failed.Status != api.ConfigActivationFailed || failed.ActivationID != pending.ActivationID ||
 		failed.FailureCode != api.ConfigActivationFailureBuild || failed.ActiveGeneration != pending.ActiveGeneration {
-		t.Fatalf("failed activation = %#v", failed)
+		t.Fatalf("failed activation = %#v transitioned=%t", failed, transitioned)
+	}
+	alreadyFailed, transitionedAgain, err := repo.FailPendingConfigActivation(ctx, pending.ActivationID, api.ConfigActivationFailureBuild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transitionedAgain || alreadyFailed.Status != api.ConfigActivationFailed || alreadyFailed.ActivationID != pending.ActivationID {
+		t.Fatalf("repeat fail activation = %#v transitioned=%t", alreadyFailed, transitionedAgain)
 	}
 	if _, _, err := repo.LoadPendingConfigActivationCandidate(ctx); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("failed activation retained candidate: %v", err)
@@ -394,9 +401,10 @@ func TestReconcileConfigActivationRetainsPendingAndFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			if failed {
-				expected, err = repo.FailPendingConfigActivation(ctx, pending.ActivationID, api.ConfigActivationFailureBuild)
-				if err != nil {
-					t.Fatal(err)
+				var transitioned bool
+				expected, transitioned, err = repo.FailPendingConfigActivation(ctx, pending.ActivationID, api.ConfigActivationFailureBuild)
+				if err != nil || !transitioned {
+					t.Fatalf("fail pending = %#v transitioned=%t err=%v", expected, transitioned, err)
 				}
 			}
 			activation, err := repo.ReconcileConfigActivation(ctx, snapshot, expected, "current", nil)

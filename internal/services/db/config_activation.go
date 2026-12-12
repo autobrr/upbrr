@@ -319,19 +319,22 @@ func (r *SQLiteRepository) ClearConfigActivationFailure(ctx context.Context, act
 
 // FailPendingConfigActivation records a terminal safe failure and deletes the
 // encrypted candidate. The active generation remains unchanged so a corrected
-// settings save can create a new candidate.
+// settings save can create a new candidate. It reports whether this call
+// transitioned the matching pending activation to failed.
 func (r *SQLiteRepository) FailPendingConfigActivation(
 	ctx context.Context, activationID string, code api.ConfigActivationFailureCode,
-) (api.ConfigActivation, error) {
+) (api.ConfigActivation, bool, error) {
 	if r == nil || r.db == nil {
-		return api.ConfigActivation{}, errors.New("db: repository not initialized")
+		return api.ConfigActivation{}, false, errors.New("db: repository not initialized")
 	}
 	activationID = strings.TrimSpace(activationID)
 	if activationID == "" || !validConfigActivationFailureCode(code) {
-		return api.ConfigActivation{}, errors.New("db: config activation failure identity is required")
+		return api.ConfigActivation{}, false, errors.New("db: config activation failure identity is required")
 	}
 	var activation api.ConfigActivation
+	var transitioned bool
 	err := r.withWriteTx(ctx, "fail pending config activation", func(tx *sql.Tx) error {
+		transitioned = false
 		current, err := loadConfigActivation(ctx, tx)
 		if err != nil {
 			return err
@@ -357,9 +360,16 @@ func (r *SQLiteRepository) FailPendingConfigActivation(
 			return fmt.Errorf("db clear failed config activation candidate: %w", err)
 		}
 		activation, err = loadConfigActivation(ctx, tx)
-		return err
+		if err != nil {
+			return err
+		}
+		transitioned = true
+		return nil
 	})
-	return activation, err
+	if err != nil {
+		return api.ConfigActivation{}, false, err
+	}
+	return activation, transitioned, nil
 }
 
 func validConfigActivationFailureCode(code api.ConfigActivationFailureCode) bool {

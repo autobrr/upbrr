@@ -98,7 +98,7 @@ type runtimeActivationDeps struct {
 	activationSafe             func(context.Context, *db.SQLiteRepository) (bool, error)
 	loadActivation             func(context.Context, *db.SQLiteRepository) (api.ConfigActivation, error)
 	savePending                func(context.Context, *db.SQLiteRepository, string, []byte, []api.ConfigImpactDetail) (api.ConfigActivation, error)
-	failPending                func(context.Context, *db.SQLiteRepository, string, api.ConfigActivationFailureCode) (api.ConfigActivation, error)
+	failPending                func(context.Context, *db.SQLiteRepository, string, api.ConfigActivationFailureCode) (api.ConfigActivation, bool, error)
 	clearFailure               func(context.Context, *db.SQLiteRepository, string) (api.ConfigActivation, error)
 	transform                  db.ConfigActivationWorkflowTransform
 	tryAcquireRuntimeAdmission func() (func(), bool)
@@ -281,6 +281,7 @@ type RuntimeActivator struct {
 	fixedDBPath               string
 	installer                 RuntimeInstaller
 	currentConfig             func() config.Config
+	logPending                func(state, reason string, pending api.ConfigActivation)
 	buildingConfigGeneration  uint64
 	buildingConfigFingerprint api.WorkflowFingerprint
 	deps                      runtimeActivationDeps
@@ -315,7 +316,7 @@ func NewRuntimeActivator(repo *db.SQLiteRepository, fixedDBPath string, installe
 			build:   buildRuntimeGeneration,
 			cookies: validateRuntimeCookies,
 			persist: persistRuntimeConfigAndCookies,
-			failPending: func(ctx context.Context, repo *db.SQLiteRepository, activationID string, code api.ConfigActivationFailureCode) (api.ConfigActivation, error) {
+			failPending: func(ctx context.Context, repo *db.SQLiteRepository, activationID string, code api.ConfigActivationFailureCode) (api.ConfigActivation, bool, error) {
 				return repo.FailPendingConfigActivation(ctx, activationID, code)
 			},
 			clearFailure: func(ctx context.Context, repo *db.SQLiteRepository, activationID string) (api.ConfigActivation, error) {
@@ -356,7 +357,11 @@ func (a *RuntimeActivator) ActivateResultForOwner(
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.activateResultLocked(ctx, ownerID, candidate, "", true)
+	result, err := a.activateResultLocked(ctx, ownerID, candidate, "", true)
+	if pending, ok := errors.AsType[*api.ConfigActivationPendingError](err); ok && a.logPending != nil {
+		a.logPending("conflict", "already_pending", pending.Activation)
+	}
+	return result, err
 }
 
 // ActivateImmediate activates a candidate only when it can become effective
@@ -437,9 +442,12 @@ func (a *RuntimeActivator) failPendingActivation(
 	if a.deps.failPending == nil {
 		return api.ConfigActivation{}, activationErr
 	}
-	failed, err := a.deps.failPending(ctx, a.repo, activation.ActivationID, configActivationFailureCode(activationErr))
+	failed, transitioned, err := a.deps.failPending(ctx, a.repo, activation.ActivationID, configActivationFailureCode(activationErr))
 	if err != nil {
 		return api.ConfigActivation{}, fmt.Errorf("record failed deferred config activation: %w", err)
+	}
+	if transitioned && a.logPending != nil {
+		a.logPending("failed", string(failed.FailureCode), activation)
 	}
 	return failed, nil
 }
@@ -552,19 +560,23 @@ func (a *RuntimeActivator) activateResultLocked(
 	}
 
 	impacts := configImpactDetails(currentRuntime, *runtimeCfg)
-	deferActivation := func(blockingErr error) (api.ConfigActivation, error) {
+	deferActivation := func(blockingErr error, reason string) (api.ConfigActivation, error) {
 		if !allowPending {
 			return api.ConfigActivation{}, activationError(ActivationStagePersist, blockingErr)
 		}
 		if pendingActivationID != "" {
 			return activation, nil
 		}
-		return a.savePending(ctx, ownerID, stored, impacts)
+		pending, err := a.savePending(ctx, ownerID, stored, impacts)
+		if err == nil && a.logPending != nil {
+			a.logPending("queued", reason, pending)
+		}
+		return pending, err
 	}
 	if safe, safeErr := a.activationSafe(ctx); safeErr != nil {
 		return api.ConfigActivation{}, activationError(ActivationStagePersist, safeErr)
 	} else if !safe {
-		return deferActivation(api.ErrActiveInputBusy)
+		return deferActivation(api.ErrActiveInputBusy, "active_or_unresolved_work")
 	}
 
 	if activationKnown {
@@ -596,22 +608,25 @@ func (a *RuntimeActivator) activateResultLocked(
 	if a.deps.tryAcquireRuntimeAdmission != nil {
 		releaseAdmission, admitted := a.deps.tryAcquireRuntimeAdmission()
 		if !admitted {
-			return deferActivation(api.ErrActiveInputBusy)
+			return deferActivation(api.ErrActiveInputBusy, "runtime_busy")
 		}
 		defer releaseAdmission()
 	}
 	if safe, safeErr := a.activationSafe(ctx); safeErr != nil {
 		return api.ConfigActivation{}, activationError(ActivationStagePersist, safeErr)
 	} else if !safe {
-		return deferActivation(api.ErrActiveInputBusy)
+		return deferActivation(api.ErrActiveInputBusy, "active_or_unresolved_work")
 	}
 	activated, err := a.persistActivated(ctx, stored, activation, activationKnown, fingerprint, impacts, generation.Logger)
 	if err != nil {
 		if _, ok := errors.AsType[*runtimeCookiePersistenceError](err); ok {
 			return api.ConfigActivation{}, activationError(ActivationStageCookies, err)
 		}
-		if errors.Is(err, api.ErrActiveInputBusy) || errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
-			return deferActivation(err)
+		if errors.Is(err, api.ErrActiveInputBusy) {
+			return deferActivation(err, "active_work")
+		}
+		if errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
+			return deferActivation(err, "unresolved_workflow_outcome")
 		}
 		return api.ConfigActivation{}, activationError(ActivationStagePersist, err)
 	}
@@ -620,6 +635,9 @@ func (a *RuntimeActivator) activateResultLocked(
 	retired := a.installer.Install(generation)
 	installed = true
 	retired.Close()
+	if pendingActivationID != "" && a.logPending != nil {
+		a.logPending("applied", "work_cleared", activation)
+	}
 	return activated, nil
 }
 
