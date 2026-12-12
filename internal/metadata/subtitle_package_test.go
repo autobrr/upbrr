@@ -13,6 +13,12 @@ import (
 
 	"github.com/autobrr/go-torrent/metainfo"
 
+	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/externalidentity"
+	"github.com/autobrr/upbrr/internal/languageutil"
+	"github.com/autobrr/upbrr/internal/metadata/mediainfo"
+	"github.com/autobrr/upbrr/internal/preparedrelease"
+	"github.com/autobrr/upbrr/internal/services/db/dbfixture"
 	"github.com/autobrr/upbrr/internal/torrent"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -111,5 +117,85 @@ func TestIncludeSRTPreparesPackageAndReusableTorrent(t *testing.T) {
 	subject.FileList = defaultMeta.PackageInventory.Files
 	if _, err := torrents.Create(t.Context(), subject); err == nil {
 		t.Fatal("a different manifest must not reuse pieces with nohash")
+	}
+}
+
+func TestIncludeSRTSurvivesPreparationRestart(t *testing.T) {
+	t.Parallel()
+
+	root := filepath.Join(t.TempDir(), "Example.Movie.2026.1080p")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	video := filepath.Join(root, "French.mkv")
+	subtitle := filepath.Join(root, "French.ro.srt")
+	unknownSubtitle := filepath.Join(root, "French.srt")
+	for _, file := range []string{video, subtitle, unknownSubtitle, filepath.Join(root, "Other.fr.srt")} {
+		if err := os.WriteFile(file, []byte("synthetic file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "metadata.sqlite")}}
+	repo := dbfixture.OpenMigrated(t, cfg.MainSettings.DBPath)
+	service := newTestService(t, repo,
+		WithConfig(cfg),
+		WithMediaInfoExporter(mediainfo.NewService(nil, dvdPrimaryWitnessAnalyzer{})),
+		WithSceneDetector(stubSceneDetector{}),
+		WithIMDBClient(&stubIMDB{}),
+		WithTMDBClient(&stubTMDB{}),
+		WithTVDBClient(&stubTVDB{}),
+		WithTVmazeClient(&stubTVmaze{}),
+	)
+	input := api.PrepareInput{
+		SourcePath: root,
+		Policy:     api.PreparationPolicy{KeepFolder: true, IncludeSRT: true},
+		Search:     api.ClientSearchPolicy{Skip: true},
+	}
+	var generation api.PreparedGeneration
+	for _, stage := range []string{"initial", "restart"} {
+		collector, err := preparedrelease.NewEvidenceCollector(service)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := externalidentity.NewWithCandidateSource(repo, collector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		module, err := preparedrelease.New(repo, identity, collector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := module.Prepare(t.Context(), input)
+		if err != nil {
+			t.Fatalf("%s preparation: %v", stage, err)
+		}
+		release := result.Release
+		if generation != 0 && release.Generation != generation {
+			t.Fatal("restart did not restore the prepared generation")
+		}
+		generation = release.Generation
+		subject, err := module.ResolveUploadSubject(t.Context(), api.UploadSubjectInput{
+			Release: api.ReleaseRef{SourcePath: root, Generation: generation},
+		})
+		if err != nil {
+			t.Fatalf("%s upload subject: %v", stage, err)
+		}
+		if !subject.KeepFolder || !subject.Options.IncludeSRT || !slices.Equal(subject.FileList, []string{video, subtitle, unknownSubtitle}) {
+			t.Fatalf("%s package: keep folder = %t, include SRT = %t, files = %v", stage, subject.KeepFolder, subject.Options.IncludeSRT, subject.FileList)
+		}
+		if !languageutil.ContainsLanguage(subject.SubtitleLanguages, "ro") ||
+			!languageutil.ContainsLanguage(subject.LanguageFacts.SubtitleLanguages, "ro") ||
+			len(subject.SubtitleLanguages) != 1 {
+			t.Fatalf("%s wrong package subtitle languages: %v and %v", stage, subject.SubtitleLanguages, subject.LanguageFacts.SubtitleLanguages)
+		}
+		if subject.LanguageFacts.SubtitleStatus != api.MetadataEvidenceStatusPartial {
+			t.Fatalf("%s subtitle status with unknown SRT = %q, want partial", stage, subject.LanguageFacts.SubtitleStatus)
+		}
+		if len(release.Media.TrackSubtitleLanguages) != 0 || slices.ContainsFunc(subject.LanguageFacts.Tracks, func(track api.MediaTrackFacts) bool {
+			return track.Kind == api.MediaTrackSubtitle
+		}) {
+			t.Fatalf("%s external subtitle appeared as an embedded track", stage)
+		}
 	}
 }

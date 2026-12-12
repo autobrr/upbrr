@@ -450,6 +450,9 @@ func applyMetadataOverrides(meta *preparationstate.State) error {
 	}
 	meta.AudioLanguagesProvenance = api.FactProvenanceAutomatic
 	meta.SubtitleLanguagesProvenance = api.FactProvenanceAutomatic
+	if len(meta.ExternalSubtitleLanguages) > 0 {
+		meta.SubtitleLanguages = languageutil.NormalizeLanguageList(append(slices.Clone(meta.SubtitleLanguages), meta.ExternalSubtitleLanguages...))
+	}
 	if overrides.AudioLanguages != nil {
 		meta.AudioLanguages = languageutil.NormalizeLanguageList(*overrides.AudioLanguages)
 		meta.AudioLanguagesProvenance = factProvenanceForList(meta.AudioLanguages)

@@ -175,11 +175,11 @@ func (s *Service) HydrateClientEvidence(
 		}
 	}
 	if request.Input.Policy.IncludeSRT {
-		var err error
-		files, err = filesWithSRT(request.Manifest, files, discType != "")
+		selection, err := filesWithSRT(request.Manifest, files, discType != "")
 		if err != nil {
 			return preparationstate.ClientEvidenceSnapshot{}, err
 		}
+		files = selection.files
 	}
 	evidence, err := s.discoverClientEvidence(ctx, request.Input, request.Manifest.SourcePath, files, discType)
 	if err != nil {

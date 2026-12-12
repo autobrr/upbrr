@@ -508,10 +508,13 @@ func (s *Service) collectSourceEvidence(ctx context.Context, request preparation
 
 	packageFiles := meta.FileList
 	if request.Input.Policy.IncludeSRT {
-		packageFiles, err = filesWithSRT(request.Manifest, meta.FileList, discType != "" || meta.TVPack)
+		selection, err := filesWithSRT(request.Manifest, meta.FileList, discType != "" || meta.TVPack)
 		if err != nil {
 			return preparationstate.State{}, err
 		}
+		packageFiles = selection.files
+		meta.ExternalSubtitleLanguages = selection.languages
+		meta.UnknownExternalSubtitleLanguage = selection.unknownLanguages
 	}
 	size, err := filesystem.SourceSize(ctx, primary, meta.DiscType, packageFiles, meta.VideoPath)
 	if err != nil {

@@ -56,6 +56,26 @@ func TestPackScreenshotSectionUsesTwoDistinctFramesPerVideoAndPreservesSpacing(t
 	}
 }
 
+func TestScreenshotMinimumExcludesPackagedSubtitles(t *testing.T) {
+	t.Parallel()
+
+	meta := api.UploadSubject{
+		FileList: []string{"Movie.mkv", "Movie.en.srt", "Movie.ro.srt", "Movie.pt-BR.srt"},
+		Options:  api.UploadOptions{Screens: 3, IncludeSRT: true},
+	}
+	shots := []api.ScreenshotImage{
+		{Host: "pixhost", RawURL: "https://img.pixhost.to/a.png"},
+		{Host: "pixhost", RawURL: "https://img.pixhost.to/b.png"},
+		{Host: "pixhost", RawURL: "https://img.pixhost.to/c.png"},
+	}
+	if got := buildScreenshotSection(meta, shots, false); strings.Count(got, "[img]") != 3 {
+		t.Fatalf("three valid screenshots were dropped: %q", got)
+	}
+	if got := buildScreenshotSection(meta, shots[:2], false); got != "" {
+		t.Fatalf("two screenshots fell below the minimum: %q", got)
+	}
+}
+
 func TestDiscScreenshotSectionCapsExtrasWithoutDroppingFirstDiscFrames(t *testing.T) {
 	t.Parallel()
 

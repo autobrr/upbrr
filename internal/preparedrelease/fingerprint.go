@@ -334,12 +334,15 @@ func preparationCompatibility(input api.PrepareInput, sourceFingerprint string, 
 		// Refresh old requested-hash metadata for source validation and wrapper lookup.
 		InfoHashPolicyVersion  int    `json:",omitempty"`
 		LogoLanguagePreference string `json:",omitempty"`
+		// Refresh opt-in packages prepared before their subtitle languages were recorded.
+		PackageSubtitleEvidence bool `json:",omitempty"`
 	}{
-		Policy:                 input.Policy,
-		Search:                 input.Search,
-		MetadataRequirements:   input.MetadataRequirements,
-		InfoHashPolicyVersion:  infoHashPolicyVersion,
-		LogoLanguagePreference: input.LogoLanguagePreference,
+		Policy:                  input.Policy,
+		Search:                  input.Search,
+		MetadataRequirements:    input.MetadataRequirements,
+		InfoHashPolicyVersion:   infoHashPolicyVersion,
+		LogoLanguagePreference:  input.LogoLanguagePreference,
+		PackageSubtitleEvidence: input.Policy.IncludeSRT,
 	})
 	if err != nil {
 		return api.PreparationCompatibility{}, fmt.Errorf("prepared release: fingerprint policy: %w", err)

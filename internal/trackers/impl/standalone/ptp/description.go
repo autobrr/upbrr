@@ -110,7 +110,11 @@ func buildScreenshotSection(meta api.UploadSubject, screenshots []api.Screenshot
 	if members := ptpExactPackMembers(meta); len(members) > 0 {
 		return strings.Join(ptpPackScreenshotImages(members, screenshots), separator)
 	}
-	minimum := max(len(meta.FileList), max(meta.Options.Screens, 3))
+	fileCount := len(meta.FileList)
+	if meta.Options.IncludeSRT {
+		fileCount = len(mediafacts.PackScreenshotMembers(meta.FileList))
+	}
+	minimum := max(fileCount, meta.Options.Screens, 3)
 	allowed := make([]string, 0, len(screenshots))
 	for _, screenshot := range screenshots {
 		if url := ptpScreenshotURL(screenshot); url != "" {

@@ -295,6 +295,8 @@ type State struct {
 	AudioLanguages                       []string
 	SubtitleLanguages                    []string
 	TrackAudioLanguages                  []string
+	ExternalSubtitleLanguages            []string
+	UnknownExternalSubtitleLanguage      bool
 	TrackSubtitleLanguages               []string
 	MediaTracks                          []api.MediaTrackFacts
 	AudioAbsent                          bool

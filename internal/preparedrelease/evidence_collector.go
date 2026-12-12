@@ -357,6 +357,9 @@ func mapCollectedFacts(meta preparationstate.State) CollectedFacts {
 		facts.Media.TitleLanguages = append([]string(nil), meta.ProviderMetadata.TMDB.SpokenLanguages...)
 	}
 	facts.Media.LanguageFacts = mediafacts.ResolveLanguages(facts.Media)
+	if meta.UnknownExternalSubtitleLanguage && !facts.Media.SubtitleLanguagesProvenance.IsManual() {
+		facts.Media.LanguageFacts.SubtitleStatus = api.MetadataEvidenceStatusPartial
+	}
 	for _, record := range meta.TrackerData {
 		if record.ImportedScreenshotEvidence != nil {
 			facts.ImportedScreenshotEvidence = record.ImportedScreenshotEvidence.Clone()
