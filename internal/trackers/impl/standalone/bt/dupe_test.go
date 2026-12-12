@@ -154,8 +154,10 @@ func TestSearchFailsWhenAuthenticationIsRequired(t *testing.T) {
 		name     string
 		page     string
 		redirect bool
+		status   int
 	}{
 		{name: "login form on results page", page: login},
+		{name: "forbidden login form on results page", page: login, status: http.StatusForbidden},
 		{name: "redirect from results page to login", redirect: true},
 		{name: "session expires during group search", page: results},
 	} {
@@ -169,6 +171,10 @@ func TestSearchFailsWhenAuthenticationIsRequired(t *testing.T) {
 					}, nil
 				}
 				page := tc.page
+				status := tc.status
+				if status == 0 {
+					status = http.StatusOK
+				}
 				switch req.URL.Query().Get("id") {
 				case "42":
 					page = matchingGroup
@@ -176,7 +182,7 @@ func TestSearchFailsWhenAuthenticationIsRequired(t *testing.T) {
 					page = login
 				}
 				return &http.Response{
-					StatusCode: http.StatusOK,
+					StatusCode: status,
 					Body:       io.NopCloser(strings.NewReader(page)),
 					Request:    req,
 				}, nil
@@ -327,6 +333,45 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 			entries:   2,
 		},
 		{
+			name:      "query only highlight present",
+			count:     "1 Resultados (Showing first 1 matches)",
+			links:     `<a href="?id=42&amp;torrentid=101">Another torrent</a>`,
+			groupBody: seasons,
+			entries:   2,
+			complete:  true,
+		},
+		{
+			name:      "query only highlight missing before a present highlight",
+			count:     "1 Resultados (Showing first 1 matches)",
+			links:     `<a href="?id=42&amp;torrentid=102">Another torrent</a>` + group42,
+			groupBody: seasons,
+			entries:   2,
+		},
+		{
+			name:      "invalid escape in highlighted torrent ID",
+			count:     "1 Resultados (Showing first 1 matches)",
+			links:     group42 + `<a href="torrents.php?id=42&amp;torrentid=%ZZ">Another torrent</a>`,
+			groupBody: seasons,
+			entries:   2,
+		},
+		{
+			name:      "four digit second season after and needs review",
+			count:     "1 Resultados (Showing first 1 matches)",
+			links:     group42,
+			groupBody: strings.Replace(seasons, ".S02.", ".S01.and.0002.", 1),
+			seasonTwo: true,
+			entries:   2,
+		},
+		{
+			name:      "hyphenated resolution is not a second season",
+			count:     "1 Resultados (Showing first 1 matches)",
+			links:     group42,
+			groupBody: strings.Replace(seasons, ".S02.", ".S01-", 1),
+			seasonTwo: true,
+			complete:  true,
+			entries:   2,
+		},
+		{
 			name:      "unprefixed second season after and needs review",
 			count:     "1 Resultados (Showing first 1 matches)",
 			links:     group42,
@@ -437,6 +482,15 @@ func TestSearchCompletesOnlyExhaustedRenderedGroups(t *testing.T) {
 			groupBody:     seasons,
 			finalGroupURL: "/torrents.php?id=42&page=2",
 			entries:       2,
+		},
+		{
+			name:           "forbidden login form fails authentication",
+			count:          "1 Resultados (Showing first 1 matches)",
+			links:          group42,
+			groupBody:      `<form action="/login.php"><input type="password" name="password"></form>`,
+			groupSignedOut: true,
+			groupStatus:    http.StatusForbidden,
+			wantCode:       dupe.FailureAuthentication,
 		},
 		{
 			name:          "forbidden login redirect fails authentication",

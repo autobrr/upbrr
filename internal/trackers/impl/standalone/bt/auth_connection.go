@@ -13,6 +13,7 @@ import (
 
 	"github.com/autobrr/upbrr/internal/connectiontest"
 	"github.com/autobrr/upbrr/internal/trackers"
+	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -64,4 +65,16 @@ func btAuthenticationRequired() api.ConnectionTestResult {
 		Code:    "authentication_required",
 		Message: "BrasilTracker requires authentication. Import a current browser session.",
 	}
+}
+
+func isBTLoginURL(raw string) bool {
+	return btResponseEndpoint(raw, "/login.php") != nil
+}
+
+func hasBTLoginForm(root *html.Node) bool {
+	return findBTNode(root, func(n *html.Node) bool {
+		return n.Type == html.ElementNode && n.Data == "input" &&
+			strings.EqualFold(commonhttp.Attr(n, "type"), "password") &&
+			strings.EqualFold(commonhttp.Attr(n, "name"), "password")
+	}) != nil
 }
