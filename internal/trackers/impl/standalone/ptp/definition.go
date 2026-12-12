@@ -84,7 +84,6 @@ func prepareDescription(ctx context.Context, req trackers.PreparationInput) (tra
 		}
 	}
 
-	description := strings.TrimSpace(assets.Description)
 	if !assets.Final {
 		if req.Meta.ExactMedia != nil && len(req.Meta.Discs) > 1 && len(ptpDiscScreenshotGroups(req.Meta.Discs, assets.Screenshots, "\n")) == 0 {
 			return trackers.DescriptionResult{}, errors.New(
@@ -94,11 +93,10 @@ func prepareDescription(ctx context.Context, req trackers.PreparationInput) (tra
 		if members := ptpExactPackMembers(req.Meta); len(members) > 0 && len(ptpPackScreenshotImages(members, assets.Screenshots)) == 0 {
 			return trackers.DescriptionResult{}, errors.New("PTP pack needs two hosted screenshots from each eligible video")
 		}
-		var err error
-		description, err = buildDescription(req.Meta, req.TrackerConfig, req.Runtime.DescriptionConfig(), assets)
-		if err != nil {
-			return trackers.DescriptionResult{}, err
-		}
+	}
+	description, err := buildDescription(req.Meta, req.TrackerConfig, req.Runtime.DescriptionConfig(), assets)
+	if err != nil {
+		return trackers.DescriptionResult{}, err
 	}
 	if strings.TrimSpace(description) == "" && req.Logger != nil {
 		req.Logger.Infof("trackers: PTP preparation description empty")
