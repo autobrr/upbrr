@@ -328,7 +328,12 @@ func TestEpisodeEvidenceRecollectsLegacyRecordWithoutAirStamp(t *testing.T) {
 	client.baseURL = server.URL
 
 	// Seed legacy "provider.tvmaze" evidence written before episodeResponse included Airstamp.
-	legacyEp := episodeResponse{Name: "Season Finale", Season: 1, Number: 10, Airdate: "2026-05-19"}
+	legacyEp := episodeResponse{
+		Name:    "Season Finale",
+		Season:  1,
+		Number:  10,
+		Airdate: "2026-05-19",
+	}
 	numberParams := url.Values{"season": {"1"}, "number": {"10"}}
 	if err := evidence.JSON(ctx, "provider.tvmaze", []any{client.baseURL + "/shows/77/episodebynumber", numberParams.Encode()}, &legacyEp, errNotFound, nil, func() error { return nil }); err != nil {
 		t.Fatal(err)
