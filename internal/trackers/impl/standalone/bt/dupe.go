@@ -97,7 +97,7 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 		return btResolved(nil, workScope, matchesSearch && btExplicitEmptySearch(node))
 	}
 
-	groups := make(map[int]struct{})
+	groups := make(map[int][]string)
 	findBTGroupIDs(torrentTable, groups)
 
 	if len(groups) == 0 {
@@ -106,81 +106,80 @@ func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dup
 
 	var foundItems []string
 	var renderedGroups int
-	if len(groups) > 0 {
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		var needsLogin bool
-		sem := make(chan struct{}, 5)
-	linkLoop:
-		for groupID := range groups {
-			select {
-			case <-ctx.Done():
-				break linkLoop
-			case sem <- struct{}{}:
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var needsLogin bool
+	sem := make(chan struct{}, 5)
+linkLoop:
+	for groupID := range groups {
+		select {
+		case <-ctx.Done():
+			break linkLoop
+		case sem <- struct{}{}:
+		}
+
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			link := "torrents.php?id=" + strconv.Itoa(id)
+			groupResp, groupBody, groupErr := doTextGet(ctx, h.http, baseURL+"/"+link, nil, nil, cookies)
+			if isBTLoginURL(groupResp.FinalURL) {
+				mu.Lock()
+				needsLogin = true
+				mu.Unlock()
+				return
+			}
+			if groupErr != nil {
+				if h.logger != nil {
+					h.logger.Debugf("BT group link request failed for %s: %v", link, groupErr)
+				}
+				return
+			}
+			if !groupResp.ok() {
+				if h.logger != nil {
+					h.logger.Debugf("BT group link request returned non-success status %d for %s", groupResp.StatusCode, link)
+				}
+				return
 			}
 
-			wg.Add(1)
-			go func(id int) {
-				defer wg.Done()
-				defer func() { <-sem }()
-
-				link := "torrents.php?id=" + strconv.Itoa(id)
-				groupResp, groupBody, groupErr := doTextGet(ctx, h.http, baseURL+"/"+link, nil, nil, cookies)
-				if isBTLoginURL(groupResp.FinalURL) {
-					mu.Lock()
-					needsLogin = true
-					mu.Unlock()
-					return
+			groupNode, nodeErr := html.Parse(strings.NewReader(groupBody))
+			if nodeErr != nil {
+				if h.logger != nil {
+					h.logger.Debugf("BT group link html parse failed for %s: %v", link, nodeErr)
 				}
-				if groupErr != nil {
-					if h.logger != nil {
-						h.logger.Debugf("BT group link request failed for %s: %v", link, groupErr)
-					}
-					return
-				}
-				if !groupResp.ok() {
-					if h.logger != nil {
-						h.logger.Debugf("BT group link request returned non-success status %d for %s", groupResp.StatusCode, link)
-					}
-					return
-				}
-
-				groupNode, nodeErr := html.Parse(strings.NewReader(groupBody))
-				if nodeErr != nil {
-					if h.logger != nil {
-						h.logger.Debugf("BT group link html parse failed for %s: %v", link, nodeErr)
-					}
-					return
-				}
-				if hasBTLoginForm(groupNode) {
-					mu.Lock()
-					needsLogin = true
-					mu.Unlock()
-					return
-				}
-
-				finalID := btGroupID(groupResp.FinalURL)
-				if groupResp.FinalURL != "" && finalID != id {
-					return
-				}
-				groupQuery, validURL := btResponseQuery(groupResp.FinalURL, "/torrents.php")
-				var localFound []string
-				rendered := processBTGroupPage(groupNode, &localFound) &&
-					validURL && !groupQuery.Has("page") &&
-					finalID == id && btHasSignedInHeader(groupNode) && !btHasPageLinks(groupNode)
-
+				return
+			}
+			if hasBTLoginForm(groupNode) {
 				mu.Lock()
-				foundItems = append(foundItems, localFound...)
-				if rendered {
-					renderedGroups++
-				}
+				needsLogin = true
 				mu.Unlock()
-			}(groupID)
-		}
-		wg.Wait()
-		if needsLogin {
-			return dupe.Failed(dupe.FailureAuthentication, "BT session expired during duplicate search", nil)
-		}
+				return
+			}
+
+			finalID, _ := btGroupLink(groupResp.FinalURL)
+			if groupResp.FinalURL != "" && finalID != id {
+				return
+			}
+			groupQuery, validURL := btResponseQuery(groupResp.FinalURL, "/torrents.php")
+			var localFound []string
+			rendered := processBTGroupPage(groupNode, &localFound, groups[id]...) &&
+				validURL && !groupQuery.Has("page") &&
+				finalID == id && btHasSignedInHeader(groupNode) && !btHasPageLinks(groupNode)
+
+			mu.Lock()
+			foundItems = append(foundItems, localFound...)
+			if rendered {
+				renderedGroups++
+			}
+			mu.Unlock()
+		}(groupID)
+	}
+	wg.Wait()
+	if needsLogin {
+		return dupe.Failed(dupe.FailureAuthentication, "BT session expired during duplicate search", nil)
 	}
 
 	var entries []api.DupeEntry
@@ -245,7 +244,7 @@ func animeSearchTitle(meta api.DuplicateSubject) string {
 
 var btSeasonRangePattern = regexp.MustCompile(`(?i)\bS[0-9]{1,4}(?:` +
 	`[.\s+&–-]*S[0-9]{1,4}|` +
-	`(?:[.\s]*[-–+&][.\s]*|[.\s]+(?:to|through)[.\s]+)[0-9]{1,3})(?:\b|E[0-9])`)
+	`(?:[.\s]*[-–+&][.\s]*|[.\s]+(?:to|through|and)[.\s]+)[0-9]{1,3})(?:\b|E[0-9])`)
 
 var btSeasonCoordinatePattern = regexp.MustCompile(`(?i)\bS([0-9]{1,4})(?:\b|E[0-9])`)
 
@@ -355,10 +354,10 @@ func findBTNodeByID(n *html.Node, id string) *html.Node {
 	return nil
 }
 
-func findBTGroupIDs(n *html.Node, ids map[int]struct{}) {
+func findBTGroupIDs(n *html.Node, ids map[int][]string) {
 	if n.Type == html.ElementNode && n.Data == "a" {
-		if id := btGroupID(commonhttp.Attr(n, "href")); id > 0 {
-			ids[id] = struct{}{}
+		if id, highlights := btGroupLink(commonhttp.Attr(n, "href")); id > 0 {
+			ids[id] = append(ids[id], highlights...)
 		}
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -366,27 +365,26 @@ func findBTGroupIDs(n *html.Node, ids map[int]struct{}) {
 	}
 }
 
-// btGroupID treats a highlighted torrent link as a link to its parent group.
-func btGroupID(href string) int {
+func btGroupLink(href string) (int, []string) {
 	link, err := url.Parse(href)
 	if err != nil || strings.TrimPrefix(link.Path, "/") != "torrents.php" ||
 		(link.Host != "" && !strings.EqualFold(link.Hostname(), siteHost)) ||
 		(link.Port() != "" && link.Port() != "443") || link.User != nil ||
 		(link.Scheme != "" && link.Scheme != "https") {
-		return 0
+		return 0, nil
 	}
 	query := link.Query()
 	if action := query.Get("action"); action != "" && action != "view" {
-		return 0
+		return 0, nil
 	}
 	if len(query["id"]) != 1 {
-		return 0
+		return 0, nil
 	}
 	id, err := strconv.Atoi(query.Get("id"))
 	if err != nil || id <= 0 {
-		return 0
+		return 0, nil
 	}
-	return id
+	return id, query["torrentid"]
 }
 
 func btHasSignedInHeader(root *html.Node) bool {
@@ -443,7 +441,7 @@ func hasBTSearchCountContainer(n *html.Node) bool {
 	return false
 }
 
-func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
+func processBTGroupPage(n *html.Node, foundItems *[]string, highlights ...string) bool {
 	trs := findBTAllNodes(n, func(node *html.Node) bool {
 		if node.Type == html.ElementNode && node.Data == "tr" {
 			for _, a := range node.Attr {
@@ -536,6 +534,11 @@ func processBTGroupPage(n *html.Node, foundItems *[]string) bool {
 					represented++
 				}
 			}
+		}
+	}
+	for _, torrentID := range highlights {
+		if _, ok := seen["torrent"+torrentID]; !ok {
+			return false
 		}
 	}
 	return len(trs) > 0 && represented == len(trs)
