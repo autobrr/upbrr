@@ -98,7 +98,7 @@ type runtimeActivationDeps struct {
 	activationSafe             func(context.Context, *db.SQLiteRepository) (bool, error)
 	loadActivation             func(context.Context, *db.SQLiteRepository) (api.ConfigActivation, error)
 	savePending                func(context.Context, *db.SQLiteRepository, string, []byte, []api.ConfigImpactDetail) (api.ConfigActivation, error)
-	failPending                func(context.Context, *db.SQLiteRepository, string, api.ConfigActivationFailureCode) (api.ConfigActivation, error)
+	failPending                func(context.Context, *db.SQLiteRepository, string, api.ConfigActivationFailureCode) (api.ConfigActivation, bool, error)
 	clearFailure               func(context.Context, *db.SQLiteRepository, string) (api.ConfigActivation, error)
 	transform                  db.ConfigActivationWorkflowTransform
 	tryAcquireRuntimeAdmission func() (func(), bool)
@@ -316,7 +316,7 @@ func NewRuntimeActivator(repo *db.SQLiteRepository, fixedDBPath string, installe
 			build:   buildRuntimeGeneration,
 			cookies: validateRuntimeCookies,
 			persist: persistRuntimeConfigAndCookies,
-			failPending: func(ctx context.Context, repo *db.SQLiteRepository, activationID string, code api.ConfigActivationFailureCode) (api.ConfigActivation, error) {
+			failPending: func(ctx context.Context, repo *db.SQLiteRepository, activationID string, code api.ConfigActivationFailureCode) (api.ConfigActivation, bool, error) {
 				return repo.FailPendingConfigActivation(ctx, activationID, code)
 			},
 			clearFailure: func(ctx context.Context, repo *db.SQLiteRepository, activationID string) (api.ConfigActivation, error) {
@@ -442,12 +442,11 @@ func (a *RuntimeActivator) failPendingActivation(
 	if a.deps.failPending == nil {
 		return api.ConfigActivation{}, activationErr
 	}
-	failed, err := a.deps.failPending(ctx, a.repo, activation.ActivationID, configActivationFailureCode(activationErr))
+	failed, transitioned, err := a.deps.failPending(ctx, a.repo, activation.ActivationID, configActivationFailureCode(activationErr))
 	if err != nil {
 		return api.ConfigActivation{}, fmt.Errorf("record failed deferred config activation: %w", err)
 	}
-	if failed.Status == api.ConfigActivationFailed && failed.ActivationID == activation.ActivationID &&
-		failed.UpdatedAt.After(activation.UpdatedAt) && a.logPending != nil {
+	if transitioned && a.logPending != nil {
 		a.logPending("failed", string(failed.FailureCode), activation)
 	}
 	return failed, nil

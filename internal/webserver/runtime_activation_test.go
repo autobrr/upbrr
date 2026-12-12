@@ -591,12 +591,12 @@ func TestRuntimeActivatorPendingReplacementBeforeActivationSnapshotRetainsNewCan
 	activator.deps.loadStored = func(ctx context.Context, _ *db.SQLiteRepository) (*config.Config, error) {
 		if replaceAtStoredLoad {
 			replaceAtStoredLoad = false
-			failed, failErr := repo.FailPendingConfigActivation(ctx, stalePending.ActivationID, api.ConfigActivationFailureBuild)
+			failed, transitioned, failErr := repo.FailPendingConfigActivation(ctx, stalePending.ActivationID, api.ConfigActivationFailureBuild)
 			if failErr != nil {
 				t.Fatalf("fail stale pending candidate: %v", failErr)
 			}
-			if failed.Status != api.ConfigActivationFailed || failed.ActivationID != stalePending.ActivationID {
-				t.Fatalf("failed stale candidate = %#v", failed)
+			if !transitioned || failed.Status != api.ConfigActivationFailed || failed.ActivationID != stalePending.ActivationID {
+				t.Fatalf("failed stale candidate = %#v transitioned=%t", failed, transitioned)
 			}
 			var saveErr error
 			replacement, saveErr = activator.savePending(ctx, "replacement", &replacementCandidate, nil)
@@ -626,7 +626,7 @@ func TestRuntimeActivatorPendingReplacementBeforeActivationSnapshotRetainsNewCan
 		repo *db.SQLiteRepository,
 		activationID string,
 		code api.ConfigActivationFailureCode,
-	) (api.ConfigActivation, error) {
+	) (api.ConfigActivation, bool, error) {
 		staleFailureAttempts++
 		return repo.FailPendingConfigActivation(ctx, activationID, code)
 	}
@@ -711,18 +711,18 @@ func TestRuntimeActivatorPendingReplacementDuringBuildRetiresStaleRuntime(t *tes
 		repo *db.SQLiteRepository,
 		activationID string,
 		code api.ConfigActivationFailureCode,
-	) (api.ConfigActivation, error) {
+	) (api.ConfigActivation, bool, error) {
 		staleFailureAttempts++
 		return repo.FailPendingConfigActivation(ctx, activationID, code)
 	}
 	activator.deps.activationSafe = func(context.Context, *db.SQLiteRepository) (bool, error) { return true, nil }
 	activator.deps.build = func(ctx context.Context, _ config.Config, _ *db.SQLiteRepository) (RuntimeGeneration, error) {
-		failed, failErr := repo.FailPendingConfigActivation(ctx, stalePending.ActivationID, api.ConfigActivationFailureBuild)
+		failed, transitioned, failErr := repo.FailPendingConfigActivation(ctx, stalePending.ActivationID, api.ConfigActivationFailureBuild)
 		if failErr != nil {
 			t.Fatalf("fail stale pending candidate: %v", failErr)
 		}
-		if failed.Status != api.ConfigActivationFailed || failed.ActivationID != stalePending.ActivationID {
-			t.Fatalf("failed stale candidate = %#v", failed)
+		if !transitioned || failed.Status != api.ConfigActivationFailed || failed.ActivationID != stalePending.ActivationID {
+			t.Fatalf("failed stale candidate = %#v transitioned=%t", failed, transitioned)
 		}
 		var saveErr error
 		replacement, saveErr = activator.savePending(ctx, "replacement", &replacementCandidate, nil)
@@ -779,6 +779,112 @@ func TestRuntimeActivatorPendingReplacementDuringBuildRetiresStaleRuntime(t *tes
 	}
 	if persisted.ActivationID != replacement.ActivationID || !slices.Equal(payload, replacementPayload) {
 		t.Fatalf("persisted replacement = %#v payloadMatches=%t", persisted, slices.Equal(payload, replacementPayload))
+	}
+}
+
+func TestRuntimeActivatorLogsPendingFailureOnlyOnTransition(t *testing.T) {
+	t.Parallel()
+
+	type loggedPending struct {
+		state   string
+		reason  string
+		pending api.ConfigActivation
+	}
+	for _, tc := range []struct {
+		name         string
+		queuedOffset time.Duration
+		preFail      bool
+	}{
+		{name: "transition logs even when clock moves backward", queuedOffset: time.Hour},
+		{
+			name:         "already failed does not log duplicate",
+			queuedOffset: -time.Minute,
+			preFail:      true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			repo := openRuntimeActivationTestRepo(t)
+			activator, err := NewRuntimeActivator(repo, repo.DBPath(), &activationTestInstaller{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := validRuntimeActivationConfig()
+			stored.MainSettings.DBPath = repo.DBPath()
+			candidate := stored
+			candidate.Metadata.KeepImages = true
+
+			var logs []loggedPending
+			activator.logPending = func(state, reason string, pending api.ConfigActivation) {
+				logs = append(logs, loggedPending{
+					state:   state,
+					reason:  reason,
+					pending: pending,
+				})
+			}
+			activator.deps.loadStored = func(context.Context, *db.SQLiteRepository) (*config.Config, error) { return &stored, nil }
+			activator.deps.loadActivation = func(ctx context.Context, repo *db.SQLiteRepository) (api.ConfigActivation, error) {
+				return repo.LoadConfigActivation(ctx)
+			}
+			activator.deps.savePending = func(
+				ctx context.Context, repo *db.SQLiteRepository, ownerID string, candidate []byte, impacts []api.ConfigImpactDetail,
+			) (api.ConfigActivation, error) {
+				return repo.SavePendingConfigActivation(ctx, ownerID, candidate, impacts)
+			}
+
+			pending, err := activator.savePending(ctx, "owner", &candidate, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queuedAt := time.Now().UTC().Add(tc.queuedOffset)
+			if _, err := repo.RawDB().ExecContext(
+				ctx,
+				`UPDATE config_activation_pending SET updated_at = ? WHERE singleton = 1 AND activation_id = ?`,
+				queuedAt.Format(time.RFC3339Nano),
+				pending.ActivationID,
+			); err != nil {
+				t.Fatal(err)
+			}
+			activator.deps.build = func(ctx context.Context, _ config.Config, _ *db.SQLiteRepository) (RuntimeGeneration, error) {
+				if tc.preFail {
+					failed, transitioned, failErr := repo.FailPendingConfigActivation(ctx, pending.ActivationID, api.ConfigActivationFailureBuild)
+					if failErr != nil || !transitioned || failed.Status != api.ConfigActivationFailed {
+						t.Fatalf("concurrent fail = %#v transitioned=%t err=%v", failed, transitioned, failErr)
+					}
+				}
+				return RuntimeGeneration{}, errors.New("build failed")
+			}
+
+			result, err := activator.ActivatePending(ctx)
+			if err != nil {
+				t.Fatalf("ActivatePending error = %v", err)
+			}
+			if result.Status != api.ConfigActivationFailed || result.ActivationID != pending.ActivationID {
+				t.Fatalf("result = %#v, want failed %q", result, pending.ActivationID)
+			}
+			if tc.preFail {
+				if !result.UpdatedAt.After(queuedAt) {
+					t.Fatalf("pre-failed timestamp %s should be after queue time %s", result.UpdatedAt, queuedAt)
+				}
+				if len(logs) != 0 {
+					t.Fatalf("logged failure count = %d, want 0 (logs=%#v)", len(logs), logs)
+				}
+				return
+			}
+			if result.UpdatedAt.After(queuedAt) {
+				t.Fatalf("failed timestamp %s unexpectedly after backward-clock queue time %s", result.UpdatedAt, queuedAt)
+			}
+			if len(logs) != 1 {
+				t.Fatalf("logged failure count = %d, want 1 (logs=%#v)", len(logs), logs)
+			}
+			got := logs[0]
+			if got.state != "failed" || got.reason != string(api.ConfigActivationFailureBuild) ||
+				got.pending.PendingGeneration != pending.PendingGeneration || !got.pending.UpdatedAt.Equal(queuedAt) {
+				t.Fatalf("logged failure = %#v, want state=failed reason=%s generation=%d queued_at=%s",
+					got, api.ConfigActivationFailureBuild, pending.PendingGeneration, queuedAt.Format(time.RFC3339Nano))
+			}
+		})
 	}
 }
 

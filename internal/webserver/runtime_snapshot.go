@@ -293,9 +293,6 @@ func (b *Backend) runtimeActivator() (*RuntimeActivator, error) {
 	activator.deps.savePending = func(ctx context.Context, repo *db.SQLiteRepository, ownerID string, candidate []byte, impacts []api.ConfigImpactDetail) (api.ConfigActivation, error) {
 		return repo.SavePendingConfigActivation(ctx, ownerID, candidate, impacts)
 	}
-	activator.deps.failPending = func(ctx context.Context, repo *db.SQLiteRepository, activationID string, code api.ConfigActivationFailureCode) (api.ConfigActivation, error) {
-		return repo.FailPendingConfigActivation(ctx, activationID, code)
-	}
 	activator.deps.clearFailure = func(ctx context.Context, repo *db.SQLiteRepository, activationID string) (api.ConfigActivation, error) {
 		return repo.ClearConfigActivationFailure(ctx, activationID)
 	}
