@@ -474,27 +474,27 @@ func TestExpiredRuleReviewMarksProjectionStaleForUnchangedInputWaiverRecovery(t 
 				trackers = append(trackers, tr)
 			}
 			return api.UploadPlan{
-					InputFingerprint: inputFP,
-					ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
-					Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
-					Media:            &api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
-					Descriptions:     &api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
-					Trackers:         trackers,
-					ExpiresAt:        now.Add(15 * time.Minute),
-				}, &clockCheckingExecution{
-					onExecute: func(_ context.Context, ids []api.TrackerID) ([]api.UploadTrackerResult, error) {
-						results := make([]api.UploadTrackerResult, 0, len(ids))
-						for _, id := range ids {
-							results = append(results, api.UploadTrackerResult{
-								TrackerID:             id,
-								Status:                api.StageStatusCompleted,
-								SubmissionStatus:      api.StageStatusCompleted,
-								ClientInjectionStatus: api.StageStatusSkipped,
-							})
-						}
-						return results, nil
-					},
-				}, nil
+				InputFingerprint: inputFP,
+				ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
+				Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
+				Media:            &api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
+				Descriptions:     &api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
+				Trackers:         trackers,
+				ExpiresAt:        now.Add(15 * time.Minute),
+			}, &clockCheckingExecution{
+				onExecute: func(_ context.Context, ids []api.TrackerID) ([]api.UploadTrackerResult, error) {
+					results := make([]api.UploadTrackerResult, 0, len(ids))
+					for _, id := range ids {
+						results = append(results, api.UploadTrackerResult{
+							TrackerID:             id,
+							Status:                api.StageStatusCompleted,
+							SubmissionStatus:      api.StageStatusCompleted,
+							ClientInjectionStatus: api.StageStatusSkipped,
+						})
+					}
+					return results, nil
+				},
+			}, nil
 		},
 	}
 
