@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/mediafacts"
@@ -313,5 +314,109 @@ func TestOriginalMultilingualPackCoverageGuidance(t *testing.T) {
 		if !reflect.DeepEqual(subject.LanguageFacts, before) {
 			t.Fatal("guidance changed canonical language facts")
 		}
+	}
+}
+
+func TestOTWSelectedPackProjectionSequentialIsolation(t *testing.T) {
+	registry, err := impl.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pack := packProgrammeSubject(t)
+	pack.LanguageFacts.Tracks = append(pack.LanguageFacts.Tracks, api.MediaTrackFacts{
+		ID:                  "sub-0",
+		ResourceID:          "selected-resource",
+		ManifestFingerprint: "selected-report",
+		Kind:                api.MediaTrackSubtitle,
+		Languages:           []string{"English"},
+		Default:             true,
+		DefaultKnown:        true,
+	})
+	pack.LanguageFacts.SubtitleLanguages = []string{"English"}
+	meta := api.UploadSubject{
+		SourcePath: pack.SourcePath,
+		VideoPath:  pack.VideoPath,
+		FileList:   pack.FileList,
+		Identity: api.ExternalIdentity{
+			SourcePath: pack.SourcePath,
+			Generation: 1,
+			Category:   api.CanonicalCategoryTV,
+			TMDBID:     1234567,
+		},
+		ProviderMetadata: api.SourceScopedMetadata{
+			SourcePath: pack.SourcePath,
+			Generation: 1,
+			TMDB: &api.TMDBMetadata{
+				TMDBID:   1234567,
+				Category: string(api.CanonicalCategoryTV),
+				Title:    "Example Series",
+				Year:     2026,
+				Genres:   "Animation",
+			},
+		},
+		Release: api.ReleaseInfo{
+			Title:      "Example Series",
+			Year:       2026,
+			Genre:      "Animation",
+			Resolution: "1080p",
+		},
+		SeasonInt:        1,
+		SeasonStr:        "S01",
+		TVPack:           true,
+		Type:             "WEBDL",
+		Source:           "WEB",
+		Audio:            "DD+ 5.1",
+		VideoCodec:       "H.265",
+		Tag:              "-GRP",
+		LanguageFacts:    pack.LanguageFacts,
+		Assessments:      api.ReleaseAssessments{MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable},
+		PackageInventory: api.PackageInventory{Status: api.MetadataEvidenceStatusComplete, Files: pack.FileList},
+	}
+	before := meta.LanguageFacts.Clone()
+	assertOTW := func(t *testing.T, projection api.TrackerReleaseProjection, failure *trackers.PreparationFailure) {
+		t.Helper()
+		if failure != nil || projection.Readiness != api.ReadinessStatusReady || !projection.UploadReady {
+			t.Fatalf("OTW selected dual-audio pack not ready: projection=%+v failure=%v", projection, failure)
+		}
+		if !strings.Contains(projection.UploadReleaseName, "Dual Audio DD+ 5.1") {
+			t.Fatalf("OTW projected name missing Dual Audio: %q", projection.UploadReleaseName)
+		}
+		if slices.ContainsFunc(projection.PolicyDecisions, func(d api.TrackerPolicyDecision) bool {
+			return d.Code == "language_naming_evidence"
+		}) {
+			t.Fatalf("OTW retained language_naming_evidence: %+v", projection.PolicyDecisions)
+		}
+		if !slices.ContainsFunc(projection.PolicyDecisions, func(d api.TrackerPolicyDecision) bool {
+			return d.Code == "guidance_programme_pack_coverage" && !d.Blocking
+		}) {
+			t.Fatalf("OTW missing passive pack-coverage guidance: %+v", projection.PolicyDecisions)
+		}
+	}
+
+	otwOnly, failure := registry.ProjectRelease(t.Context(), trackers.PreparationInput{
+		Tracker: "OTW",
+		Meta:    meta,
+		Logger:  api.NopLogger{},
+	}, "input", "catalog", "config")
+	assertOTW(t, otwOnly, failure)
+
+	if _, lstFailure := registry.ProjectRelease(t.Context(), trackers.PreparationInput{
+		Tracker: "LST",
+		Meta:    meta,
+		Logger:  api.NopLogger{},
+	}, "input", "catalog", "config"); lstFailure != nil {
+		t.Fatalf("LST projection failed: %v", lstFailure)
+	}
+	otwWithLST, failure := registry.ProjectRelease(t.Context(), trackers.PreparationInput{
+		Tracker: "OTW",
+		Meta:    meta,
+		Logger:  api.NopLogger{},
+	}, "input", "catalog", "config")
+	assertOTW(t, otwWithLST, failure)
+	if otwWithLST.UploadReleaseName != otwOnly.UploadReleaseName {
+		t.Fatalf("OTW name changed after LST projection: before=%q after=%q", otwOnly.UploadReleaseName, otwWithLST.UploadReleaseName)
+	}
+	if !reflect.DeepEqual(meta.LanguageFacts, before) || meta.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial || meta.LanguageFacts.TrackCoverageComplete {
+		t.Fatal("projection mutated canonical language facts or coverage")
 	}
 }

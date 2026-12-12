@@ -14,7 +14,7 @@ import (
 )
 
 func validationPolicy() trackers.ValidationPolicyBinding {
-	return trackers.ValidationPolicyBinding{ID: "unit3d-yus-policy-v3", Check: checkNamingEvidence}
+	return trackers.ValidationPolicyBinding{ID: "unit3d-yus-policy-v4", Check: checkNamingEvidence}
 }
 
 // checkNamingEvidence needs only enough programme evidence to decide whether
@@ -27,13 +27,14 @@ func checkNamingEvidence(ctx context.Context, subject api.TrackerValidationSubje
 		return nil, nil
 	}
 	facts := subject.LanguageFacts
+	programmeStatus := trackers.ProgrammeLanguageStatus(subject)
 	count := trackers.KnownProgrammeLanguageCount(facts)
-	if facts.ProgrammeStatus == api.MetadataEvidenceStatusComplete &&
+	if programmeStatus == api.MetadataEvidenceStatusComplete &&
 		!slices.ContainsFunc(facts.ProgrammeLanguages, func(value string) bool { return !languageutil.IsIdentifiedLanguage(value) }) &&
 		(count > 0 || facts.AudioAbsent) {
 		return nil, nil
 	}
-	if facts.ProgrammeStatus == api.MetadataEvidenceStatusPartial && count >= 2 {
+	if programmeStatus == api.MetadataEvidenceStatusPartial && count >= 2 {
 		return nil, nil
 	}
 	return []api.RuleFailure{trackers.LanguageRuleFailure(

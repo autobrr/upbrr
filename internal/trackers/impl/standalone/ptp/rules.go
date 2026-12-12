@@ -21,7 +21,7 @@ func languageFailures(subject api.TrackerValidationSubject) []api.RuleFailure {
 	facts := subject.LanguageFacts
 	programmeStatus := trackers.ProgrammeLanguageStatus(subject)
 	audioStatus := trackers.ProgrammeAudioStatus(subject)
-	if ptpNoProgrammeDialogue(facts) {
+	if ptpNoProgrammeDialogue(facts, programmeStatus) {
 		return ptpRemuxLanguageFailures(subject)
 	}
 	var failures []api.RuleFailure
@@ -63,7 +63,7 @@ func languageFailures(subject api.TrackerValidationSubject) []api.RuleFailure {
 		failure.EvidenceStatus = api.MetadataEvidenceStatusPartial
 		failures = append(failures, failure)
 	}
-	primary := ptpPrimaryProgrammeLanguage(facts)
+	primary := ptpPrimaryProgrammeLanguage(facts, programmeStatus)
 	if primary == "" && programmeStatus == api.MetadataEvidenceStatusComplete && !languageutil.ContainsLanguage(facts.SubtitleLanguages, "English") {
 		failure := trackers.LanguageRuleFailure(
 			subject,
@@ -124,7 +124,8 @@ func ptpRemuxLanguageFailures(subject api.TrackerValidationSubject) []api.RuleFa
 			trackers.LanguageTrumpable,
 		)
 	}
-	if subject.Anime && !ptpNoProgrammeDialogue(facts) && facts.TrackCoverageComplete && audioStatus == api.MetadataEvidenceStatusComplete {
+	if subject.Anime && !ptpNoProgrammeDialogue(facts, trackers.ProgrammeLanguageStatus(subject)) &&
+		facts.TrackCoverageComplete && audioStatus == api.MetadataEvidenceStatusComplete {
 		if reason, outcome := ptpAnimeRemuxProgrammeIssue(facts); reason != "" {
 			if outcome == trackers.LanguageUnresolved {
 				failure := trackers.LanguageRuleFailure(subject, "evidence", reason+". Programme tracks: "+ptpProgrammeTrackDetails(facts), outcome)
@@ -186,15 +187,15 @@ func ptpProgrammeTrackDetails(facts api.LanguageFacts) string {
 	return strings.Join(details, "; ")
 }
 
-func ptpNoProgrammeDialogue(facts api.LanguageFacts) bool {
+func ptpNoProgrammeDialogue(facts api.LanguageFacts, status api.MetadataEvidenceStatus) bool {
 	return (facts.AudioAbsent && len(facts.ProgrammeLanguages) == 0) ||
-		(facts.ProgrammeStatus == api.MetadataEvidenceStatusComplete && len(facts.ProgrammeLanguages) == 1 && languageutil.ContainsLanguage(facts.ProgrammeLanguages, "ZXX"))
+		(status == api.MetadataEvidenceStatusComplete && len(facts.ProgrammeLanguages) == 1 && languageutil.ContainsLanguage(facts.ProgrammeLanguages, "ZXX"))
 }
 
 // ptpPrimaryProgrammeLanguage uses the inspected primary stream, never original
 // metadata or an optional English/secondary track elsewhere in the release.
-func ptpPrimaryProgrammeLanguage(facts api.LanguageFacts) string {
-	track, ok := ptpPrimaryProgrammeTrack(facts, facts.ProgrammeStatus)
+func ptpPrimaryProgrammeLanguage(facts api.LanguageFacts, status api.MetadataEvidenceStatus) string {
+	track, ok := ptpPrimaryProgrammeTrack(facts, status)
 	if !ok || len(track.Languages) != 1 {
 		return ""
 	}

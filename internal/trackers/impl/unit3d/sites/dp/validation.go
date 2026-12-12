@@ -16,7 +16,7 @@ import (
 
 func validationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.ValidationPolicyBinding{
-		ID:                 "unit3d-dp-policy-v8",
+		ID:                 "unit3d-dp-policy-v9",
 		Check:              checkLanguageRequirements,
 		LanguageAssessment: languageAssessment,
 	}
@@ -38,7 +38,7 @@ func languageAssessment(subject api.TrackerValidationSubject) []api.RuleFailure 
 	}
 	facts := subject.LanguageFacts
 	count := trackers.KnownProgrammeLanguageCount(facts)
-	if facts.ProgrammeStatus != api.MetadataEvidenceStatusComplete ||
+	if trackers.ProgrammeLanguageStatus(subject) != api.MetadataEvidenceStatusComplete ||
 		slices.ContainsFunc(facts.ProgrammeLanguages, func(value string) bool { return !languageutil.IsIdentifiedLanguage(value) }) ||
 		count == 0 && !facts.AudioAbsent {
 		failure := trackers.LanguageRuleFailure(subject, "evidence", "complete programme-language evidence is required", trackers.LanguageUnresolved)
@@ -58,7 +58,7 @@ func languageAssessment(subject api.TrackerValidationSubject) []api.RuleFailure 
 			subject, "multilingual_original", "three or more programme languages require original-language audio", trackers.LanguageProhibited,
 		))
 	}
-	_, established, namingErr := audioLabelForFacts(api.UploadSubject{LanguageFacts: facts})
+	_, established, namingErr := audioLabelForFacts(subject)
 	if namingErr != nil {
 		failures = append(failures, trackers.NewEvidenceRuleFailure(
 			"dp_language_naming", namingErr.Error(), api.RuleDispositionStrict, api.MetadataEvidenceStatusPartial,

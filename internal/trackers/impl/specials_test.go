@@ -13,12 +13,12 @@ import (
 func TestOnlyOptedInUnit3DSitesAllowExplicitSingleSpecials(t *testing.T) {
 	allowedPolicies := map[string]string{
 		"AITHER": "unit3d-aither-constructibility-v1+unit3d-aither-policy-v11/languages-v6",
-		"DP":     "unit3d-dp-constructibility-v1+unit3d-dp-policy-v8",
+		"DP":     "unit3d-dp-constructibility-v1+unit3d-dp-policy-v9",
 		"HHD":    "unit3d-hhd-constructibility-v1+unit3d-hhd-deterministic-v7/languages-v6",
 		"LUME":   "unit3d-lume-constructibility-v1+unit3d-lume-constructibility-v5/languages-v6",
-		"OTW":    "unit3d-otw-constructibility-v1+unit3d-otw-policy-v7",
-		"ULCX":   "unit3d-ulcx-constructibility-v1+unit3d-ulcx-policy-v12/languages-v6",
-		"YUS":    "unit3d-yus-constructibility-v1+unit3d-yus-policy-v3",
+		"OTW":    "unit3d-otw-constructibility-v1+unit3d-otw-policy-v8",
+		"ULCX":   "unit3d-ulcx-constructibility-v1+unit3d-ulcx-policy-v13/languages-v6",
+		"YUS":    "unit3d-yus-constructibility-v1+unit3d-yus-policy-v4",
 	}
 	registry, err := NewRegistry()
 	if err != nil {

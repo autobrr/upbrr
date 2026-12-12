@@ -218,6 +218,6 @@ func foreignOriginal(facts api.LanguageFacts) bool {
 
 func needsRetailEnglishDubReview(subject api.TrackerValidationSubject) bool {
 	animated := subject.Anime || slices.ContainsFunc(subject.EffectiveMetadata.Genres, func(genre string) bool { return strings.EqualFold(genre, "Animation") })
-	return animated && foreignOriginal(subject.LanguageFacts) && subject.LanguageFacts.ProgrammeStatus == api.MetadataEvidenceStatusComplete &&
+	return animated && foreignOriginal(subject.LanguageFacts) && trackers.ProgrammeLanguageStatus(subject) == api.MetadataEvidenceStatusComplete &&
 		!languageutil.ContainsLanguage(subject.LanguageFacts.ProgrammeLanguages, "English")
 }

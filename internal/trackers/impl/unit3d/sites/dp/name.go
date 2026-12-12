@@ -18,7 +18,7 @@ import (
 )
 
 func namePolicy() trackers.ReleaseNamePolicyBinding {
-	return trackers.StructuredReleaseNamePolicy("unit3d/dp/v19", trackers.StructuredNamePolicy{
+	return trackers.StructuredReleaseNamePolicy("unit3d/dp/v20", trackers.StructuredNamePolicy{
 		Defaults: applyDPNameDefaults,
 	})
 }
@@ -39,7 +39,8 @@ func applyDPNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ 
 	if trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
 		return applyDPLegacyAudioLabel(editor, meta)
 	}
-	label, established, err := audioLabelForFacts(meta)
+	subject := api.NewTrackerValidationSubject(meta, "DP")
+	label, established, err := audioLabelForFacts(subject)
 	if err != nil {
 		manual, _ := editor.Component(api.NameRoleDualAudio)
 		if !manual.Manual {
@@ -48,7 +49,7 @@ func applyDPNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ 
 	}
 	if !established {
 		var chosen bool
-		label, chosen = manualAudioLabel(api.NewTrackerValidationSubject(meta, "DP"))
+		label, chosen = manualAudioLabel(subject)
 		if chosen {
 			for _, role := range []api.ReleaseNameRole{api.NameRoleDualAudio, api.NameRoleDubbed} {
 				component, _ := editor.Component(role)
@@ -190,10 +191,10 @@ func audioLabel(values []string) string {
 // title-language exclusions.
 // Incomplete facts select no marker; ambiguous primary-track evidence returns a
 // naming error. Unknown title language permits only established automatic markers.
-func audioLabelForFacts(meta api.UploadSubject) (string, bool, error) {
-	facts := meta.LanguageFacts
+func audioLabelForFacts(subject api.TrackerValidationSubject) (string, bool, error) {
+	facts := subject.LanguageFacts
 	languages := languageutil.LanguageMatchKeys(facts.ProgrammeLanguages)
-	if facts.ProgrammeStatus != api.MetadataEvidenceStatusComplete ||
+	if trackers.ProgrammeLanguageStatus(subject) != api.MetadataEvidenceStatusComplete ||
 		slices.ContainsFunc(facts.ProgrammeLanguages, func(value string) bool { return !languageutil.IsIdentifiedLanguage(value) }) ||
 		len(languages) == 0 {
 		return "", true, nil
