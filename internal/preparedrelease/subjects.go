@@ -84,6 +84,7 @@ func (m *Module) ResolveUploadSubject(ctx context.Context, input api.UploadSubje
 		EpisodeInt:                  release.Episode.Episode,
 		MultipleEpisodes:            release.Episode.MultipleEpisodes,
 		EpisodeCoverage:             release.Episode.Coverage,
+		SeasonFinale:                release.Episode.SeasonFinale,
 		SeasonStr:                   release.Episode.SeasonLabel,
 		EpisodeStr:                  release.Episode.EpisodeLabel,
 		TVDBAiredDate:               release.Episode.AiredDate,

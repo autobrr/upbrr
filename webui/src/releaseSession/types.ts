@@ -504,6 +504,8 @@ export type UploadFacet = Readonly<{
     projections: TrackerReleaseProjectionSet | null;
     /** Local edits differ from the exact reviewed tracker answers. */
     questionnaireDirty: boolean;
+    /** Backend reason a new dry run or upload cannot start yet; empty when it can. */
+    uploadBlockedReason: string;
     /** A workflow command currently owns execution, so another action cannot start. */
     workflowBusy: boolean;
     options: UploadRunOptions;
@@ -515,6 +517,8 @@ export type UploadFacet = Readonly<{
     uploadStatus: FacetStatus;
     dryRunResult: UploadDryRunResult | null;
     result: UploadResult | null;
+    /** Earlier upload outcomes that still allow only a client injection retry. */
+    clientRetryResult: UploadResult | null;
     /** Backend-owned per-tracker downstream decision; never derived in views. */
     trackerOutcomes: readonly TrackerLaneOutcome[];
     /** Backend evidence for tracker lanes excluded because submission was already recorded. */

@@ -34,7 +34,7 @@ func Profile() standalone.Profile {
 		}),
 		NewDuplicateAdapter: newDuplicateAdapter,
 		DupePolicy:          duplicatePolicy(),
-		Rules:               &trackers.RuleSet{RequireTVOnly: true},
+		Rules:               &trackers.RuleSet{RequireTVOnly: true, BlockPostFinaleEpisodes: true},
 		BannedGroups:        bannedGroups(),
 		DataPolicy:          &trackers.DataLookupPolicy{DeferWhenCollectingImages: true, LegacyExternalIDsNeedRefresh: true},
 		MetadataPolicy: &trackers.TrackerMetadataPolicy{

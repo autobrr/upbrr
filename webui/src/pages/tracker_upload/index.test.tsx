@@ -25,6 +25,8 @@ const uploadFacet = (
     uploadStatus: "idle",
     dryRunResult: null,
     result: null,
+    clientRetryResult: null,
+    uploadBlockedReason: "",
     trackerOutcomes: [],
     submissionExclusions: [],
     error: "",
@@ -591,45 +593,50 @@ describe("TrackerUploadPage", () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it("offers client-only retry for completed submissions", () => {
-    const retryClientInjection = vi.fn(async () => true);
-    const result = {
-      status: "partial",
-      results: [
-        {
-          trackerId: "EXAMPLE",
-          status: "partial",
-          submissionStatus: "completed",
-          clientInjectionStatus: "failed",
-          clientFailureCode: "client_injection_failed",
-          clientInjectionMessage: "Exact-torrent client injection failed.",
-          failures: [
-            {
-              failure: {
-                Code: "client_injection_failed",
-                Operation: "client_injection",
-                Message: "Exact-torrent client injection failed.",
-                Recovery: "retry",
+  it.each(["result", "clientRetryResult"] as const)(
+    "offers client-only retry for completed submissions in %s",
+    (source) => {
+      const retryClientInjection = vi.fn(async () => true);
+      const result = {
+        status: "partial",
+        results: [
+          {
+            trackerId: "EXAMPLE",
+            status: "partial",
+            submissionStatus: "completed",
+            clientInjectionStatus: "failed",
+            clientFailureCode: "client_injection_failed",
+            clientInjectionMessage: "Exact-torrent client injection failed.",
+            failures: [
+              {
+                failure: {
+                  Code: "client_injection_failed",
+                  Operation: "client_injection",
+                  Message: "Exact-torrent client injection failed.",
+                  Recovery: "retry",
+                },
               },
-            },
-          ],
-        },
-      ],
-    } as unknown as NonNullable<UploadFacet["view"]["result"]>;
-    const { container } = renderPage(uploadFacet({ result }, { retryClientInjection }));
+            ],
+          },
+        ],
+      } as unknown as NonNullable<UploadFacet["view"]["result"]>;
+      const { container } = renderPage(uploadFacet({ [source]: result }, { retryClientInjection }));
 
-    expect(screen.queryByRole("button", { name: "Retry failed uploads" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retry client injection" }));
-    expect(retryClientInjection).toHaveBeenCalledOnce();
-    expect(
-      screen.getByText(
-        "Submission: completed · Client injection: failed · Exact-torrent client injection failed.",
-      ),
-    ).toBeInTheDocument();
-    expect(container.textContent?.match(/Exact-torrent client injection failed\./g)).toHaveLength(
-      1,
-    );
-  });
+      expect(
+        screen.queryByRole("button", { name: "Retry failed uploads" }),
+      ).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Retry client injection" }));
+      expect(retryClientInjection).toHaveBeenCalledOnce();
+      expect(
+        screen.getByText(
+          "Submission: completed · Client injection: failed · Exact-torrent client injection failed.",
+        ),
+      ).toBeInTheDocument();
+      expect(container.textContent?.match(/Exact-torrent client injection failed\./g)).toHaveLength(
+        1,
+      );
+    },
+  );
 
   it.each(["failed", "completed"])(
     "does not offer a retry with a pending receipt after submission=%s",

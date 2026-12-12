@@ -27,35 +27,35 @@ func TestImageHostingReconciliationRetainsCurrentMedia(t *testing.T) {
 			}
 			now := module.clock.Now().UTC()
 			action := api.RequiredAction{
-				ID: "image-confirmation",
- Kind: api.RequiredActionReconcileSubmission,
-				Status: api.RequiredActionStatusPending,
- WorkflowRevision: current.Workflow.Revision + 1,
-				EffectKind: api.WorkflowExternalEffectImageHosting,
- EffectScopeID: "imgbox:media-1",
-				Prompt: "Verify image hosting.",
- CreatedAt: now,
+				ID:               "image-confirmation",
+				Kind:             api.RequiredActionReconcileSubmission,
+				Status:           api.RequiredActionStatusPending,
+				WorkflowRevision: current.Workflow.Revision + 1,
+				EffectKind:       api.WorkflowExternalEffectImageHosting,
+				EffectScopeID:    "imgbox:media-1",
+				Prompt:           "Verify image hosting.",
+				CreatedAt:        now,
 			}
 			state.Workflow.Revision++
 			state.Workflow.Status = api.WorkflowStatusBlocked
 			state.Workflow.RequiredActions = []api.RequiredAction{action}
 			state.Workflow.Media = &api.MediaArtifactSetRef{ID: "media-1", Revision: state.Workflow.Revision}
 			snapshot := api.MediaArtifactSet{
-				ID: "media-1",
- WorkflowID: state.Workflow.ID,
- Revision: state.Workflow.Revision,
-				Release: *state.Workflow.Release,
- ProjectionSet: *state.Workflow.TrackerProjections,
-				Status: api.StageStatusPartial,
- CaptureFingerprint: testFingerprint(t, "retained capture"),
+				ID:                      "media-1",
+				WorkflowID:              state.Workflow.ID,
+				Revision:                state.Workflow.Revision,
+				Release:                 *state.Workflow.Release,
+				ProjectionSet:           *state.Workflow.TrackerProjections,
+				Status:                  api.StageStatusPartial,
+				CaptureFingerprint:      testFingerprint(t, "retained capture"),
 				RequirementsFingerprint: testFingerprint(t, "retained requirements"),
- CreatedAt: now,
+				CreatedAt:               now,
 				Artifacts: []api.MediaArtifact{{
-ID: "capture",
- Kind: api.MediaArtifactScreenshot,
- Purpose: api.ScreenshotPurposeFinal,
- Selected: true,
-}},
+					ID:       "capture",
+					Kind:     api.MediaArtifactScreenshot,
+					Purpose:  api.ScreenshotPurposeFinal,
+					Selected: true,
+				}},
 			}
 			if published {
 				snapshot.RequiredActions = []api.RequiredAction{action}
@@ -69,15 +69,15 @@ ID: "capture",
 				t.Fatal(err)
 			}
 			effect := api.ReleaseWorkflowEffectRecord{
-				OwnerID: testOwnerID,
- WorkflowID: state.Workflow.ID,
- OperationID: "hosting",
- EffectID: "hosting",
-				Kind: string(action.EffectKind),
- ScopeID: action.EffectScopeID,
- SemanticFingerprint: "synthetic",
-				StartedAt: now,
- UpdatedAt: now,
+				OwnerID:             testOwnerID,
+				WorkflowID:          state.Workflow.ID,
+				OperationID:         "hosting",
+				EffectID:            "hosting",
+				Kind:                string(action.EffectKind),
+				ScopeID:             action.EffectScopeID,
+				SemanticFingerprint: "synthetic",
+				StartedAt:           now,
+				UpdatedAt:           now,
 			}
 			if _, _, err := repository.BeginEffect(t.Context(), effect); err != nil {
 				t.Fatal(err)
@@ -86,13 +86,13 @@ ID: "capture",
 				t.Fatal(err)
 			}
 			result := executeCommand(t, module, ResolveActionCommand{
-				WorkflowID: state.Workflow.ID,
- ExpectedRevision: state.Workflow.Revision,
+				WorkflowID:       state.Workflow.ID,
+				ExpectedRevision: state.Workflow.Revision,
 				Answer: api.RequiredActionAnswer{
-ActionID: action.ID,
- WorkflowRevision: state.Workflow.Revision,
-					SelectedValues: []string{api.RequiredActionReconcileNotCompleted},
-},
+					ActionID:         action.ID,
+					WorkflowRevision: state.Workflow.Revision,
+					SelectedValues:   []string{api.RequiredActionReconcileNotCompleted},
+				},
 			})
 			if result.Media == nil || len(result.Media.Artifacts) != 1 || result.Media.Artifacts[0].ID != "capture" ||
 				len(result.Workflow.RequiredActions) != 0 {
@@ -186,7 +186,7 @@ func TestPendingReconciliationPreservesAuthorityUntilEveryEffectIsKnown(t *testi
 		TrackerProjections: &api.TrackerReleaseProjectionSetRef{ID: "projections-1", Revision: 1},
 		RequiredActions:    []api.RequiredAction{{Kind: api.RequiredActionReconcileSubmission, Status: api.RequiredActionStatusPending}},
 	}
-	if err := module.invalidateUnavailablePrivateAuthority(testOwnerID, &workflow, module.clock.Now()); err != nil {
+	if err := module.invalidateUnavailablePrivateAuthority(testOwnerID, &workflow, nil, module.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if workflow.Dupes == nil || workflow.TrackerProjections == nil {

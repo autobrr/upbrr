@@ -503,6 +503,7 @@ func (r *Registry) ProjectRelease(
 	}
 	if failure == nil {
 		validationSubject := api.NewTrackerValidationSubject(input.Meta, input.Tracker)
+		validationSubject.EvaluatedAt = api.EvaluationTimeFromContext(ctx)
 		ApplyValidationConfig(&validationSubject, input.TrackerConfig)
 		validationSubject.FinalizedUploadName = projection.UploadReleaseName
 		if provider, ok := descriptor.Definition.(TitleSearchPolicyProvider); ok {

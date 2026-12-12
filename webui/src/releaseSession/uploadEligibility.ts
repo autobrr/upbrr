@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import type {
+  ReleaseWorkflowCurrent,
   TrackerLaneOutcome,
   UploadDryRunResult,
   UploadTrackerResult,
@@ -43,6 +44,13 @@ export function canRetryClientInjection(result: UploadTrackerResult): boolean {
     clientFailed &&
     result.clientFailureCode === "client_injection_failed" &&
     !hasFailure(result, "receipt_retention")
+  );
+}
+
+/** Picks the current upload, then an earlier one, that still allows a client-only retry. */
+export function clientRetrySource(current: ReleaseWorkflowCurrent | null | undefined) {
+  return [current?.uploadResult, current?.clientRetryResult].find((result) =>
+    result?.results.some(canRetryClientInjection),
   );
 }
 

@@ -882,6 +882,10 @@ type ReleaseWorkflowCurrent struct {
 	Descriptions           *DescriptionSet                       `json:"descriptions,omitempty"`
 	DryRun                 *UploadDryRunResult                   `json:"dryRun,omitempty"`
 	UploadResult           *UploadResult                         `json:"uploadResult,omitempty"`
-	Operation              *WorkflowOperationStatus              `json:"operation,omitempty"`
-	Continuation           WorkflowContinuation                  `json:"continuation"`
+	// ClientRetryResult holds only the tracker outcomes of an earlier upload that
+	// still allow a client-only retry after the workflow moved on. It is not upload
+	// authority and never satisfies an upload goal.
+	ClientRetryResult *UploadResult            `json:"clientRetryResult,omitempty"`
+	Operation         *WorkflowOperationStatus `json:"operation,omitempty"`
+	Continuation      WorkflowContinuation     `json:"continuation"`
 }

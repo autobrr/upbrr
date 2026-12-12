@@ -1,0 +1,1729 @@
+// Copyright (c) 2025-2026, Audionut and the autobrr contributors.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package releaseworkflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/autobrr/upbrr/pkg/api"
+)
+
+func TestModuleThreadsEvaluationClockAcrossProjectionApprovalDryRunExecuteAndRetry(t *testing.T) {
+	t.Parallel()
+
+	finaleAired := time.Date(2026, 5, 20, 1, 0, 0, 0, time.UTC)
+	cutoff := finaleAired.Add(2 * time.Hour)
+	clock := &mutableClock{now: finaleAired.Add(110 * time.Minute)}
+
+	var projectedTimes []time.Time
+	var executedTimes []time.Time
+	var buildTimes []time.Time
+	var clientRetries int
+	failFirstExecute := true
+	sourcePath := filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv")
+	betaTorrentPath := filepath.Join(t.TempDir(), "Example.Show.S01E03.BETA.torrent")
+
+	projector := trackerProjectionBuilderFunc(func(
+		ctx context.Context,
+		_ api.ReleaseSnapshot,
+		_ api.UploadSubject,
+		trackerIDs []api.TrackerID,
+		_ map[api.TrackerID]api.TrackerProjectionInstructions,
+		_ map[api.TrackerID]api.WorkflowFingerprint,
+		executionMode api.WorkflowExecutionMode,
+	) (
+		api.TrackerCatalogSnapshot,
+		api.TrackerRuntimeSnapshot,
+		api.TrackerSelection,
+		api.TrackerReleaseProjectionSet,
+		error,
+	) {
+		projectedTimes = append(projectedTimes, api.EvaluationTimeFromContext(ctx))
+		projections := make([]api.TrackerReleaseProjection, 0, len(trackerIDs))
+		for _, trackerID := range trackerIDs {
+			projections = append(projections, testProjection(t, trackerID, "Example.Show.S01E03."+string(trackerID)+"-GRP"))
+		}
+		return testCatalog(t), testRuntime(t), api.TrackerSelection{TrackerIDs: trackerIDs}, api.TrackerReleaseProjectionSet{
+			InputFingerprint:  testFingerprint(t, "season-clock-proj-input"),
+			PolicyFingerprint: testFingerprint(t, "season-clock-proj-policy"),
+			ExecutionMode:     api.NormalizeWorkflowExecutionMode(executionMode),
+			Projections:       projections,
+			Status:            api.StageStatusReady,
+		}, nil
+	})
+
+	dupeBuilder := seasonEligibilityDupeBuilder(t)
+	mediaBuilder := seasonEligibilityMediaBuilder(t)
+
+	uploadPlans := &uploadPlanBuilderStub{
+		retryClientFn: func(_ context.Context, authority RegisteredArtifactAuthority, targets []api.TrackerID) ([]api.UploadTrackerResult, error) {
+			clientRetries++
+			results := make([]api.UploadTrackerResult, 0, len(targets))
+			for _, id := range targets {
+				torrent, ok := authority.Torrents[id]
+				if !ok {
+					return nil, fmt.Errorf("missing retained registered torrent for %s", id)
+				}
+				if id == "BETA" && torrent.Path != betaTorrentPath {
+					return nil, fmt.Errorf("retained registered torrent path for %s = %q, want %q", id, torrent.Path, betaTorrentPath)
+				}
+				results = append(results, api.UploadTrackerResult{
+					TrackerID:             id,
+					Status:                api.StageStatusCompleted,
+					SubmissionStatus:      api.StageStatusCompleted,
+					ClientInjectionStatus: api.StageStatusCompleted,
+					ClientInjected:        true,
+				})
+			}
+			return results, nil
+		},
+		buildFn: func(
+			ctx context.Context,
+			projections api.TrackerReleaseProjectionSet,
+			dupes api.DupeAssessment,
+			media api.MediaArtifactSet,
+			descriptions api.DescriptionSet,
+			options UploadPlanBuildOptions,
+			now time.Time,
+		) (api.UploadPlan, RetainedUploadExecution, error) {
+			buildTimes = append(buildTimes, api.EvaluationTimeFromContext(ctx))
+			inputFP, err := api.CanonicalWorkflowFingerprint(options.AuthorityFingerprint)
+			if err != nil {
+				return api.UploadPlan{}, nil, fmt.Errorf("fingerprint upload plan: %w", err)
+			}
+			trackers := make([]api.UploadPlanTracker, 0, len(projections.Projections))
+			for _, p := range projections.Projections {
+				if len(options.TrackerIDs) > 0 && !uploadTrackerSelected(p.TrackerID, options.TrackerIDs) {
+					continue
+				}
+				tr := api.UploadPlanTracker{
+					TrackerID:             p.TrackerID,
+					DisplayName:           p.DisplayName,
+					UploadReleaseName:     p.UploadReleaseName,
+					PreparedOperationID:   api.PublicResourceID("op-" + string(p.TrackerID)),
+					TorrentArtifactID:     api.PublicResourceID("art-" + string(p.TrackerID)),
+					TorrentFingerprint:    testFingerprint(t, string(p.TrackerID)+"-torrent"),
+					SemanticFingerprint:   testFingerprint(t, string(p.TrackerID)+"-semantic"),
+					Eligible:              true,
+					Status:                api.StageStatusReady,
+					ClientInjectionStatus: api.StageStatusSkipped,
+				}
+				if p.TrackerID == "ALPHA" && !now.Before(cutoff) {
+					tr.Eligible = false
+					tr.Status = api.StageStatusFailed
+					tr.Failures = []api.WorkflowFailure{{
+						TrackerID: p.TrackerID,
+						Failure: api.OperationFailure{
+							Code:      api.OperationFailureConfirmationRequired,
+							Operation: api.OperationKindUploadDryRun,
+							Message:   "Individual episode upload is ineligible after the 2-hour post-finale window.",
+							Recovery:  api.OperationRecoveryReviewAgain,
+						},
+					}}
+				}
+				trackers = append(trackers, tr)
+			}
+			plan := api.UploadPlan{
+				InputFingerprint: inputFP,
+				ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
+				Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
+				Media:            &api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
+				Descriptions:     &api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
+				Trackers:         trackers,
+				ExpiresAt:        now.Add(15 * time.Minute),
+			}
+			var exec *clockCheckingExecution
+			exec = &clockCheckingExecution{
+				authority: RegisteredArtifactAuthority{
+					ClientSubject: api.ClientSubject{SourcePath: sourcePath},
+				},
+				onExecute: func(execCtx context.Context, ids []api.TrackerID) ([]api.UploadTrackerResult, error) {
+					evalNow := api.EvaluationTimeFromContext(execCtx)
+					executedTimes = append(executedTimes, evalNow)
+					results := make([]api.UploadTrackerResult, 0, len(ids))
+					for _, id := range ids {
+						switch {
+						case id == "ALPHA" && !evalNow.Before(cutoff):
+							results = append(results, api.UploadTrackerResult{
+								TrackerID:        id,
+								Status:           api.StageStatusFailed,
+								SubmissionStatus: api.StageStatusFailed,
+								Failures: []api.WorkflowFailure{{
+									TrackerID: id,
+									Failure: api.OperationFailure{
+										Code:      api.OperationFailureConfirmationRequired,
+										Operation: api.OperationKindUploadExecute,
+										Message:   "Individual episode upload is ineligible after the 2-hour post-finale window.",
+										Recovery:  api.OperationRecoveryReviewAgain,
+									},
+								}},
+							})
+						case id == "ALPHA" && failFirstExecute:
+							failFirstExecute = false
+							results = append(results, api.UploadTrackerResult{
+								TrackerID:        id,
+								Status:           api.StageStatusFailed,
+								SubmissionStatus: api.StageStatusFailed,
+								Failures: []api.WorkflowFailure{{
+									TrackerID: id,
+									Failure: api.OperationFailure{
+										Code:      api.OperationFailureInternal,
+										Operation: api.OperationKindUploadExecute,
+										Message:   "transient network error",
+										Recovery:  api.OperationRecoveryRetry,
+									},
+								}},
+							})
+						case id == "BETA":
+							exec.authority.Torrents = map[api.TrackerID]api.TorrentResult{id: {Tracker: string(id), Path: betaTorrentPath}}
+							results = append(results, api.UploadTrackerResult{
+								TrackerID:              id,
+								Status:                 api.StageStatusPartial,
+								SubmissionStatus:       api.StageStatusCompleted,
+								ClientInjectionStatus:  api.StageStatusFailed,
+								ClientFailureCode:      api.OperationFailureClientInjection,
+								ClientInjectionMessage: "client offline",
+								Failures: []api.WorkflowFailure{{
+									TrackerID: id,
+									Failure: api.OperationFailure{
+										Code:      api.OperationFailureClientInjection,
+										Operation: api.OperationKindClientInjection,
+										Message:   "client offline",
+										Recovery:  api.OperationRecoveryRetry,
+									},
+								}},
+							})
+						default:
+							results = append(results, api.UploadTrackerResult{
+								TrackerID:             id,
+								Status:                api.StageStatusCompleted,
+								SubmissionStatus:      api.StageStatusCompleted,
+								ClientInjectionStatus: api.StageStatusSkipped,
+							})
+						}
+					}
+					return results, nil
+				},
+			}
+			return plan, exec, nil
+		},
+	}
+
+	module, _ := newTestModule(
+		t,
+		testPreparer(),
+		WithClock(clock),
+		WithTrackerProjectionBuilder(projector),
+		WithTrackerPreflightBuilder(readyPreflightBuilder(t)),
+		WithDupeAssessmentBuilder(dupeBuilder),
+		WithMediaArtifactBuilder(mediaBuilder),
+		WithDescriptionBuilder(&descriptionBuilderFake{testing: t}),
+		WithUploadPlanBuilder(uploadPlans),
+	)
+
+	// Project, preflight, dupe check, media, descriptions, dry-run, and first execute before cutoff.
+	result := executeCommand(t, module, CreateWorkflowCommand{WorkflowID: "wf-season-clock"})
+	result = executeCommand(t, module, PrepareReleaseCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		Input:            api.PrepareInput{SourcePath: sourcePath},
+	})
+	result = executeCommand(t, module, ProjectTrackersCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		TrackerIDs:       []api.TrackerID{"ALPHA", "BETA"},
+	})
+	if len(projectedTimes) != 1 || !projectedTimes[0].Equal(clock.now) {
+		t.Fatalf("projection evaluation times = %v, want [%s]", projectedTimes, clock.now)
+	}
+	result = executeCommand(t, module, PreflightTrackersCommand{WorkflowID: result.Workflow.ID, ExpectedRevision: result.Workflow.Revision})
+	result = executeCommand(t, module, CheckDuplicatesCommand{WorkflowID: result.Workflow.ID, ExpectedRevision: result.Workflow.Revision})
+	result = executeCommand(t, module, CaptureMediaCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		Instructions:     api.MediaCaptureInstructions{ScreenshotCount: 1, Purpose: api.ScreenshotPurposeFinal},
+	})
+	result = executeCommand(t, module, GenerateDescriptionsCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		Instructions:     api.DescriptionInstructions{TemplateVersion: "v1"},
+	})
+	result = executeCommand(t, module, DryRunUploadsCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+	})
+
+	// First execute before cutoff: ALPHA fails transiently, BETA uploads with failed client injection.
+	executed := executeCommand(t, module, ExecuteUploadsCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+	})
+	if len(executedTimes) != 1 || !executedTimes[0].Equal(clock.now) {
+		t.Fatalf("execute evaluation times = %v, want [%s]", executedTimes, clock.now)
+	}
+
+	// Advance clock past the 2-hour cutoff, then retry failed ALPHA upload.
+	clock.now = cutoff.Add(5 * time.Minute)
+	retried := executeCommand(t, module, RetryFailedUploadsCommand{
+		WorkflowID:       executed.Workflow.ID,
+		ExpectedRevision: executed.Workflow.Revision,
+		NoSeed:           true,
+		Retry: api.FailedTrackerRetryRef{
+			Result:     *executed.Workflow.UploadResult,
+			TrackerIDs: []api.TrackerID{"ALPHA"},
+		},
+	})
+	if len(buildTimes) < 2 || !buildTimes[len(buildTimes)-1].Equal(clock.now) {
+		t.Fatalf("retry build times = %v, want last=%s", buildTimes, clock.now)
+	}
+	if retried.UploadResult == nil {
+		t.Fatal("expected upload result after retry")
+	}
+	alphaIdx := -1
+	for i, r := range retried.UploadResult.Results {
+		if r.TrackerID == "ALPHA" {
+			alphaIdx = i
+			break
+		}
+	}
+	if alphaIdx < 0 || retried.UploadResult.Results[alphaIdx].SubmissionStatus != api.StageStatusFailed ||
+		len(retried.UploadResult.Results[alphaIdx].Failures) == 0 ||
+		retried.UploadResult.Results[alphaIdx].Failures[0].Failure.Code != api.OperationFailureConfirmationRequired {
+		t.Fatalf("expired retry result = %#v", retried.UploadResult.Results)
+	}
+	if retried.Projections == nil || retried.Projections.Status != api.StageStatusStale {
+		t.Fatalf("expired retry did not mark projections stale: %#v", retried.Projections)
+	}
+
+	// Expired submission retry must still require a fresh projection.
+	if _, err := module.Execute(t.Context(), testOwnerID, RetryFailedUploadsCommand{
+		WorkflowID:       retried.Workflow.ID,
+		ExpectedRevision: retried.Workflow.Revision,
+		NoSeed:           true,
+		Retry: api.FailedTrackerRetryRef{
+			Result:     *retried.Workflow.UploadResult,
+			TrackerIDs: []api.TrackerID{"ALPHA"},
+		},
+	}); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("retrying expired ALPHA without reprojection err = %v, want ErrInvalidTransition", err)
+	}
+
+	// Already-accepted BETA must still recover its retained torrent via client-only retry without resubmitting.
+	buildsBeforeClientRetry := len(buildTimes)
+	executesBeforeClientRetry := len(executedTimes)
+	injected := executeCommand(t, module, RetryClientInjectionsCommand{
+		WorkflowID:       retried.Workflow.ID,
+		ExpectedRevision: retried.Workflow.Revision,
+		Retry: api.ClientInjectionRetryRef{
+			Result:     *retried.Workflow.UploadResult,
+			TrackerIDs: []api.TrackerID{"BETA"},
+		},
+	})
+	if clientRetries != 1 || len(buildTimes) != buildsBeforeClientRetry || len(executedTimes) != executesBeforeClientRetry {
+		t.Fatalf("client retry mutated upload builds/executes: retries=%d builds=%d->%d executes=%d->%d",
+			clientRetries, buildsBeforeClientRetry, len(buildTimes), executesBeforeClientRetry, len(executedTimes))
+	}
+	betaIdx := slices.IndexFunc(injected.UploadResult.Results, func(r api.UploadTrackerResult) bool { return r.TrackerID == "BETA" })
+	if betaIdx < 0 || injected.UploadResult.Results[betaIdx].ClientInjectionStatus != api.StageStatusCompleted ||
+		!injected.UploadResult.Results[betaIdx].ClientInjected {
+		t.Fatalf("BETA client injection retry result = %#v", injected.UploadResult.Results)
+	}
+	if injected.Projections == nil || injected.Projections.Status != api.StageStatusStale {
+		t.Fatalf("projections after BETA client retry = %#v, want stale for ALPHA waiver recovery", injected.Projections)
+	}
+	current, err := module.Current(t.Context(), testOwnerID, injected.Workflow.ID)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	cmd, _ := module.planContinuationCommand(api.ContinueReleaseWorkflowRequest{
+		Goal: api.WorkflowGoalTrackersProjected,
+		Intent: api.WorkflowIntent{
+			Preparation: &api.PrepareInput{SourcePath: sourcePath},
+			TrackerIDs:  []api.TrackerID{"ALPHA", "BETA"},
+		},
+	}, current, clock.now, 0)
+	if _, ok := cmd.(ProjectTrackersCommand); !ok {
+		t.Fatalf("unchanged-input continuation after BETA client retry planned %T, want ProjectTrackersCommand", cmd)
+	}
+}
+
+func TestExpiredRuleReviewMarksProjectionStaleForUnchangedInputWaiverRecovery(t *testing.T) {
+	t.Parallel()
+
+	finaleAired := time.Date(2026, 5, 20, 1, 0, 0, 0, time.UTC)
+	cutoff := finaleAired.Add(2 * time.Hour)
+	clock := &mutableClock{now: finaleAired.Add(110 * time.Minute)}
+	waiverFP := testFingerprint(t, "season-episode-ineligible-waiver")
+
+	projector := trackerProjectionBuilderFunc(func(
+		ctx context.Context,
+		_ api.ReleaseSnapshot,
+		_ api.UploadSubject,
+		trackerIDs []api.TrackerID,
+		_ map[api.TrackerID]api.TrackerProjectionInstructions,
+		authorizations map[api.TrackerID]api.WorkflowFingerprint,
+		executionMode api.WorkflowExecutionMode,
+	) (
+		api.TrackerCatalogSnapshot,
+		api.TrackerRuntimeSnapshot,
+		api.TrackerSelection,
+		api.TrackerReleaseProjectionSet,
+		error,
+	) {
+		evalNow := api.EvaluationTimeFromContext(ctx)
+		projections := make([]api.TrackerReleaseProjection, 0, len(trackerIDs))
+		var actions []api.RequiredAction
+		status := api.StageStatusReady
+		for _, trackerID := range trackerIDs {
+			proj := testProjection(t, trackerID, "Example.Show.S01E03."+string(trackerID)+"-GRP")
+			if trackerID == "ALPHA" && !evalNow.Before(cutoff) {
+				proj.WaivableRuleFingerprint = waiverFP
+				action := api.RequiredAction{
+					Kind:      api.RequiredActionAuthorizeRules,
+					TrackerID: trackerID,
+					Prompt:    "Individual episode upload is ineligible after the 2-hour post-finale window.",
+				}
+				if authorizations[trackerID] == waiverFP {
+					proj.RuleAuthorizationFingerprint = waiverFP
+					proj.PolicyDecisions = []api.TrackerPolicyDecision{{
+						Code:           "season_episode_ineligible",
+						Decision:       "authorized",
+						Blocking:       false,
+						Disposition:    api.RuleDispositionWaivable,
+						EvidenceStatus: api.MetadataEvidenceStatusComplete,
+						Message:        "Individual episode upload is ineligible after the 2-hour post-finale window.",
+					}}
+					action.Status = api.RequiredActionStatusResolved
+				} else {
+					proj.Readiness = api.ReadinessStatusBlocked
+					proj.DupeReady = false
+					proj.UploadReady = false
+					proj.PolicyDecisions = []api.TrackerPolicyDecision{{
+						Code:           "season_episode_ineligible",
+						Decision:       "authorization_required",
+						Blocking:       true,
+						Disposition:    api.RuleDispositionWaivable,
+						EvidenceStatus: api.MetadataEvidenceStatusComplete,
+						Message:        "Individual episode upload is ineligible after the 2-hour post-finale window.",
+					}}
+					action.Status = api.RequiredActionStatusPending
+					actions = append(actions, action)
+					status = api.StageStatusBlocked
+				}
+				proj.RequiredActions = []api.RequiredAction{action}
+			}
+			projections = append(projections, proj)
+		}
+		return testCatalog(t), testRuntime(t), api.TrackerSelection{TrackerIDs: trackerIDs}, api.TrackerReleaseProjectionSet{
+			InputFingerprint:  testFingerprint(t, "season-recover-proj-input"),
+			PolicyFingerprint: testFingerprint(t, "season-recover-proj-policy"),
+			ExecutionMode:     api.NormalizeWorkflowExecutionMode(executionMode),
+			Projections:       projections,
+			RequiredActions:   actions,
+			Status:            status,
+		}, nil
+	})
+
+	dupeBuilder := seasonEligibilityDupeBuilder(t)
+	mediaBuilder := seasonEligibilityMediaBuilder(t)
+
+	uploadPlans := &uploadPlanBuilderStub{
+		buildFn: func(
+			_ context.Context,
+			projections api.TrackerReleaseProjectionSet,
+			dupes api.DupeAssessment,
+			media api.MediaArtifactSet,
+			descriptions api.DescriptionSet,
+			options UploadPlanBuildOptions,
+			now time.Time,
+		) (api.UploadPlan, RetainedUploadExecution, error) {
+			inputFP, err := api.CanonicalWorkflowFingerprint(options.AuthorityFingerprint)
+			if err != nil {
+				return api.UploadPlan{}, nil, fmt.Errorf("fingerprint upload plan: %w", err)
+			}
+			trackers := make([]api.UploadPlanTracker, 0, len(projections.Projections))
+			for _, p := range projections.Projections {
+				tr := api.UploadPlanTracker{
+					TrackerID:             p.TrackerID,
+					DisplayName:           p.DisplayName,
+					UploadReleaseName:     p.UploadReleaseName,
+					PreparedOperationID:   api.PublicResourceID("op-" + string(p.TrackerID)),
+					TorrentArtifactID:     api.PublicResourceID("art-" + string(p.TrackerID)),
+					TorrentFingerprint:    testFingerprint(t, string(p.TrackerID)+"-torrent"),
+					SemanticFingerprint:   testFingerprint(t, string(p.TrackerID)+"-semantic"),
+					Eligible:              true,
+					Status:                api.StageStatusReady,
+					ClientInjectionStatus: api.StageStatusSkipped,
+				}
+				if p.TrackerID == "ALPHA" && !now.Before(cutoff) && p.RuleAuthorizationFingerprint != waiverFP {
+					tr.Eligible = false
+					tr.Status = api.StageStatusFailed
+					tr.Failures = []api.WorkflowFailure{{
+						TrackerID: p.TrackerID,
+						Failure: api.OperationFailure{
+							Code:      api.OperationFailureConfirmationRequired,
+							Operation: api.OperationKindUploadDryRun,
+							Message:   "Individual episode upload is ineligible after the 2-hour post-finale window.",
+							Recovery:  api.OperationRecoveryReviewAgain,
+						},
+					}}
+				}
+				trackers = append(trackers, tr)
+			}
+			return api.UploadPlan{
+				InputFingerprint: inputFP,
+				ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
+				Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
+				Media:            &api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
+				Descriptions:     &api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
+				Trackers:         trackers,
+				ExpiresAt:        now.Add(15 * time.Minute),
+			}, &clockCheckingExecution{
+				onExecute: func(_ context.Context, ids []api.TrackerID) ([]api.UploadTrackerResult, error) {
+					results := make([]api.UploadTrackerResult, 0, len(ids))
+					for _, id := range ids {
+						results = append(results, api.UploadTrackerResult{
+							TrackerID:             id,
+							Status:                api.StageStatusCompleted,
+							SubmissionStatus:      api.StageStatusCompleted,
+							ClientInjectionStatus: api.StageStatusSkipped,
+						})
+					}
+					return results, nil
+				},
+			}, nil
+		},
+	}
+
+	module, _ := newTestModule(
+		t,
+		testPreparer(),
+		WithClock(clock),
+		WithTrackerProjectionBuilder(projector),
+		WithTrackerPreflightBuilder(readyPreflightBuilder(t)),
+		WithDupeAssessmentBuilder(dupeBuilder),
+		WithMediaArtifactBuilder(mediaBuilder),
+		WithDescriptionBuilder(&descriptionBuilderFake{testing: t}),
+		WithUploadPlanBuilder(uploadPlans),
+	)
+
+	sourcePath := filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv")
+	result := executeCommand(t, module, CreateWorkflowCommand{WorkflowID: "wf-season-recovery"})
+	result = executeCommand(t, module, PrepareReleaseCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		Input:            api.PrepareInput{SourcePath: sourcePath},
+	})
+	result = executeCommand(t, module, EvaluateInputReadinessCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		TrackerIDs:       []api.TrackerID{"ALPHA"},
+	})
+	result = executeCommand(t, module, ProjectTrackersCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		TrackerIDs:       []api.TrackerID{"ALPHA"},
+	})
+	result = executeCommand(t, module, PreflightTrackersCommand{WorkflowID: result.Workflow.ID, ExpectedRevision: result.Workflow.Revision})
+	result = executeCommand(t, module, CheckDuplicatesCommand{WorkflowID: result.Workflow.ID, ExpectedRevision: result.Workflow.Revision})
+	result = executeCommand(t, module, CaptureMediaCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		Instructions:     api.MediaCaptureInstructions{ScreenshotCount: 1, Purpose: api.ScreenshotPurposeFinal},
+	})
+	result = executeCommand(t, module, GenerateDescriptionsCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		Instructions:     api.DescriptionInstructions{TemplateVersion: "v1"},
+	})
+
+	// Cutoff passes after grace-period projection; upload review fails with rule_expired
+	// and marks the affected projection stale.
+	clock.now = cutoff.Add(5 * time.Minute)
+	reviewed := executeCommand(t, module, DryRunUploadsCommand{
+		WorkflowID:       result.Workflow.ID,
+		ExpectedRevision: result.Workflow.Revision,
+		ReviewOnly:       true,
+		NoSeed:           true,
+	})
+	if reviewed.Projections == nil || reviewed.Projections.Status != api.StageStatusStale ||
+		len(reviewed.Projections.Projections) != 1 || reviewed.Projections.Projections[0].Readiness != api.ReadinessStatusStale {
+		t.Fatalf("expected stale projection after rule expiry, got %#v", reviewed.Projections)
+	}
+
+	current, err := module.Current(t.Context(), testOwnerID, reviewed.Workflow.ID)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	// Both refreshing tracker questions and rerunning duplicate checks with unchanged inputs
+	// must schedule a fresh tracker projection instead of reusing the grace-period projection.
+	unchangedIntent := api.WorkflowIntent{
+		Preparation: &api.PrepareInput{SourcePath: sourcePath},
+		TrackerIDs:  []api.TrackerID{"ALPHA"},
+	}
+	for _, goal := range []api.WorkflowGoal{api.WorkflowGoalTrackersProjected, api.WorkflowGoalDuplicatesDecided} {
+		req := api.ContinueReleaseWorkflowRequest{Goal: goal, Intent: unchangedIntent}
+		if continuationGoalReached(current, req) {
+			t.Fatalf("goal %s unexpectedly satisfied by stale expired projection", goal)
+		}
+		cmd, _ := module.planContinuationCommand(req, current, clock.now, 0)
+		if _, ok := cmd.(ProjectTrackersCommand); !ok {
+			t.Fatalf("goal %s planned %T, want ProjectTrackersCommand", goal, cmd)
+		}
+	}
+
+	// Continue with unchanged inputs rebuilds projections and surfaces an authorize_rules waiver.
+	continued, err := module.Continue(t.Context(), testOwnerID, api.ContinueReleaseWorkflowRequest{
+		Authority:      &api.WorkflowAuthority{WorkflowID: current.Workflow.ID, ExpectedRevision: current.Workflow.Revision},
+		Goal:           api.WorkflowGoalTrackersProjected,
+		IdempotencyKey: "recover-unchanged-inputs",
+		Intent:         unchangedIntent,
+	})
+	if err != nil {
+		t.Fatalf("Continue after rule expiry: %v", err)
+	}
+	if continued.Operation != nil {
+		op := waitForWorkflowOperation(t, module, continued.Workflow.ID, continued.Operation.ID, func(op api.WorkflowOperationStatus) bool {
+			return isTerminalProgressStatus(op.Status)
+		})
+		if op.Status == api.StageStatusFailed {
+			t.Fatalf("reproject operation failed: %#v", op)
+		}
+		continued, err = module.Current(t.Context(), testOwnerID, continued.Workflow.ID)
+		if err != nil {
+			t.Fatalf("Current after reproject: %v", err)
+		}
+	}
+	actionIdx := slices.IndexFunc(continued.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+		return action.Kind == api.RequiredActionAuthorizeRules && action.TrackerID == "ALPHA" && action.Status == api.RequiredActionStatusPending
+	})
+	if actionIdx < 0 {
+		t.Fatalf("expected pending authorize_rules action after unchanged-input reprojection, got actions=%#v projections=%#v op=%#v", continued.Workflow.RequiredActions, continued.Projections, continued.Operation)
+	}
+
+	// Waiving the newly surfaced rule restores readiness and allows dry-run and upload to succeed.
+	confirmed := true
+	waived := executeCommand(t, module, ResolveActionCommand{
+		WorkflowID:       continued.Workflow.ID,
+		ExpectedRevision: continued.Workflow.Revision,
+		Answer: api.RequiredActionAnswer{
+			ActionID:         continued.Workflow.RequiredActions[actionIdx].ID,
+			WorkflowRevision: continued.Workflow.Revision,
+			Confirmed:        &confirmed,
+		},
+	})
+	if waived.Projections == nil || len(waived.Projections.Projections) != 1 ||
+		waived.Projections.Projections[0].RuleAuthorizationFingerprint != waiverFP ||
+		waived.Projections.Projections[0].Readiness != api.ReadinessStatusReady {
+		t.Fatalf("waived projection = %#v", waived.Projections)
+	}
+	waived = executeCommand(t, module, PreflightTrackersCommand{WorkflowID: waived.Workflow.ID, ExpectedRevision: waived.Workflow.Revision})
+	waived = executeCommand(t, module, CheckDuplicatesCommand{WorkflowID: waived.Workflow.ID, ExpectedRevision: waived.Workflow.Revision})
+	waived = executeCommand(t, module, CaptureMediaCommand{
+		WorkflowID:       waived.Workflow.ID,
+		ExpectedRevision: waived.Workflow.Revision,
+		Instructions:     api.MediaCaptureInstructions{ScreenshotCount: 1, Purpose: api.ScreenshotPurposeFinal},
+	})
+	waived = executeCommand(t, module, GenerateDescriptionsCommand{
+		WorkflowID:       waived.Workflow.ID,
+		ExpectedRevision: waived.Workflow.Revision,
+		Instructions:     api.DescriptionInstructions{TemplateVersion: "v1"},
+	})
+	waived = executeCommand(t, module, DryRunUploadsCommand{
+		WorkflowID:       waived.Workflow.ID,
+		ExpectedRevision: waived.Workflow.Revision,
+		NoSeed:           true,
+	})
+	uploaded := executeCommand(t, module, ExecuteUploadsCommand{
+		WorkflowID:       waived.Workflow.ID,
+		ExpectedRevision: waived.Workflow.Revision,
+		NoSeed:           true,
+	})
+	if uploaded.UploadResult == nil || uploaded.UploadResult.Status != api.StageStatusCompleted {
+		t.Fatalf("waived upload result = %#v", uploaded.UploadResult)
+	}
+}
+
+func approveGatedTrackers(t *testing.T, module *Module, current CommandResult, trackerIDs []api.TrackerID) CommandResult {
+	t.Helper()
+	actionIdx := slices.IndexFunc(current.Continuation.RequiredActions, func(action api.RequiredAction) bool {
+		return action.Kind == api.RequiredActionApproveTrackers && action.Status == api.RequiredActionStatusPending
+	})
+	if actionIdx < 0 {
+		t.Fatalf("expected pending approve_trackers action, got %#v", current.Continuation.RequiredActions)
+	}
+	return executeCommand(t, module, ApproveTrackersCommand{
+		WorkflowID:       current.Workflow.ID,
+		ExpectedRevision: current.Workflow.Revision,
+		Approval: api.TrackerApproval{
+			ActionID:         current.Continuation.RequiredActions[actionIdx].ID,
+			Dupes:            *current.Workflow.Dupes,
+			InputFingerprint: current.Dupes.InputFingerprint,
+			TrackerIDs:       trackerIDs,
+		},
+	})
+}
+
+func TestGatedUploadExpiryPreservesApprovalUnrelatedRetryAndClientRecoveryAfterReprojection(t *testing.T) {
+	t.Parallel()
+	t.Run("reconcile before waiver", func(t *testing.T) {
+		t.Parallel()
+		testGatedUploadExpiryClientRecovery(t, false)
+	})
+	t.Run("waiver and restart before reconcile then new source generation", func(t *testing.T) {
+		t.Parallel()
+		testGatedUploadExpiryClientRecovery(t, true)
+	})
+}
+
+func testGatedUploadExpiryClientRecovery(t *testing.T, waiveAndReset bool) {
+	t.Helper()
+
+	finaleAired := time.Date(2026, 5, 20, 1, 0, 0, 0, time.UTC)
+	cutoff := finaleAired.Add(2 * time.Hour)
+	clock := &mutableClock{now: finaleAired.Add(110 * time.Minute)}
+	waiverFP := testFingerprint(t, "gated-season-waiver")
+
+	sourcePath := filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv")
+	betaTorrentPath := filepath.Join(t.TempDir(), "Example.Show.S01E03.BETA.torrent")
+
+	var generation api.PreparedGeneration = 1
+	preparer := testPreparer()
+	basePrepare := preparer.PrepareFunc
+	preparer.PrepareFunc = func(ctx context.Context, input api.PrepareInput) (api.PrepareResult, error) {
+		res, err := basePrepare(ctx, input)
+		if err != nil {
+			return res, err
+		}
+		res.Release.Generation = generation
+		return res, nil
+	}
+
+	projector := trackerProjectionBuilderFunc(func(
+		ctx context.Context,
+		_ api.ReleaseSnapshot,
+		_ api.UploadSubject,
+		trackerIDs []api.TrackerID,
+		_ map[api.TrackerID]api.TrackerProjectionInstructions,
+		authorizations map[api.TrackerID]api.WorkflowFingerprint,
+		executionMode api.WorkflowExecutionMode,
+	) (
+		api.TrackerCatalogSnapshot,
+		api.TrackerRuntimeSnapshot,
+		api.TrackerSelection,
+		api.TrackerReleaseProjectionSet,
+		error,
+	) {
+		evalNow := api.EvaluationTimeFromContext(ctx)
+		projections := make([]api.TrackerReleaseProjection, 0, len(trackerIDs))
+		var actions []api.RequiredAction
+		status := api.StageStatusReady
+		for _, trackerID := range trackerIDs {
+			proj := testProjection(t, trackerID, "Example.Show.S01E03."+string(trackerID)+"-GRP")
+			if trackerID == "ALPHA" && !evalNow.Before(cutoff) && authorizations[trackerID] != waiverFP {
+				proj.WaivableRuleFingerprint = waiverFP
+				proj.Readiness = api.ReadinessStatusBlocked
+				proj.DupeReady, proj.UploadReady = false, false
+				proj.PolicyDecisions = []api.TrackerPolicyDecision{{
+					Code:           "season_episode_ineligible",
+					Decision:       "authorization_required",
+					Blocking:       true,
+					Disposition:    api.RuleDispositionWaivable,
+					EvidenceStatus: api.MetadataEvidenceStatusComplete,
+					Message:        "Individual episode upload is ineligible after the 2-hour post-finale window.",
+				}}
+				action := api.RequiredAction{
+					Kind:      api.RequiredActionAuthorizeRules,
+					TrackerID: trackerID,
+					Status:    api.RequiredActionStatusPending,
+					Prompt:    "Individual episode upload is ineligible after the 2-hour post-finale window.",
+				}
+				proj.RequiredActions = []api.RequiredAction{action}
+				actions = append(actions, action)
+				status = api.StageStatusBlocked
+			}
+			projections = append(projections, proj)
+		}
+		return testCatalog(t), testRuntime(t), api.TrackerSelection{TrackerIDs: trackerIDs}, api.TrackerReleaseProjectionSet{
+			InputFingerprint:  testFingerprint(t, "gated-season-proj-input"),
+			PolicyFingerprint: testFingerprint(t, "gated-season-proj-policy"),
+			ExecutionMode:     api.NormalizeWorkflowExecutionMode(executionMode),
+			Projections:       projections,
+			RequiredActions:   actions,
+			Status:            status,
+		}, nil
+	})
+
+	failFirstTL := true
+	var clientRetries int
+	var executeCalls int
+	uploadPlans := &uploadPlanBuilderStub{
+		retryClientFn: func(ctx context.Context, authority RegisteredArtifactAuthority, targets []api.TrackerID) ([]api.UploadTrackerResult, error) {
+			clientRetries++
+			results := make([]api.UploadTrackerResult, 0, len(targets))
+			for _, id := range targets {
+				torrent, ok := authority.Torrents[id]
+				if !ok || torrent.Path != betaTorrentPath {
+					return nil, fmt.Errorf("registered torrent for %s = %#v, want path %q", id, torrent, betaTorrentPath)
+				}
+				receipt, err := api.BeginWorkflowExternalEffect(ctx, api.WorkflowExternalEffect{
+					Kind:                api.WorkflowExternalEffectClientInjection,
+					ScopeID:             "upload:" + string(id),
+					SemanticFingerprint: testFingerprint(t, string(id)+"-client"),
+				})
+				if err != nil {
+					return nil, fmt.Errorf("begin client injection: %w", err)
+				}
+				if clientRetries == 1 {
+					// Leave the durable effect open, as an inconclusive client check does.
+					results = append(results, api.UploadTrackerResult{
+						TrackerID:              id,
+						Status:                 api.StageStatusPartial,
+						SubmissionStatus:       api.StageStatusCompleted,
+						ClientInjectionStatus:  api.StageStatusFailed,
+						ClientFailureCode:      api.OperationFailureUnknownOutcome,
+						ClientInjectionMessage: "verify the client",
+						Failures: []api.WorkflowFailure{{
+							TrackerID: id,
+							Resource:  "upload:" + string(id),
+							Failure: api.OperationFailure{
+								Code:      api.OperationFailureUnknownOutcome,
+								Operation: api.OperationKindClientInjection,
+								Message:   "verify the client",
+								Recovery:  api.OperationRecoveryConfirm,
+							},
+						}},
+					})
+					continue
+				}
+				if err := api.CompleteWorkflowExternalEffect(ctx, receipt, true); err != nil {
+					return nil, fmt.Errorf("complete client injection: %w", err)
+				}
+				results = append(results, api.UploadTrackerResult{
+					TrackerID:             id,
+					Status:                api.StageStatusCompleted,
+					SubmissionStatus:      api.StageStatusCompleted,
+					ClientInjectionStatus: api.StageStatusCompleted,
+					ClientInjected:        true,
+				})
+			}
+			return results, nil
+		},
+		buildFn: func(
+			_ context.Context,
+			projections api.TrackerReleaseProjectionSet,
+			dupes api.DupeAssessment,
+			media api.MediaArtifactSet,
+			descriptions api.DescriptionSet,
+			options UploadPlanBuildOptions,
+			now time.Time,
+		) (api.UploadPlan, RetainedUploadExecution, error) {
+			inputFP, err := api.CanonicalWorkflowFingerprint(options.AuthorityFingerprint)
+			if err != nil {
+				return api.UploadPlan{}, nil, fmt.Errorf("fingerprint upload plan: %w", err)
+			}
+			trackers := make([]api.UploadPlanTracker, 0, len(projections.Projections))
+			for _, p := range projections.Projections {
+				if len(options.TrackerIDs) > 0 && !uploadTrackerSelected(p.TrackerID, options.TrackerIDs) {
+					continue
+				}
+				trackers = append(trackers, api.UploadPlanTracker{
+					TrackerID:             p.TrackerID,
+					DisplayName:           p.DisplayName,
+					UploadReleaseName:     p.UploadReleaseName,
+					PreparedOperationID:   api.PublicResourceID("op-" + string(p.TrackerID)),
+					TorrentArtifactID:     api.PublicResourceID("art-" + string(p.TrackerID)),
+					TorrentFingerprint:    testFingerprint(t, string(p.TrackerID)+"-torrent"),
+					SemanticFingerprint:   testFingerprint(t, string(p.TrackerID)+"-semantic"),
+					Eligible:              true,
+					Status:                api.StageStatusReady,
+					ClientInjectionStatus: api.StageStatusSkipped,
+				})
+			}
+			plan := api.UploadPlan{
+				InputFingerprint: inputFP,
+				ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
+				Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
+				Media:            &api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
+				Descriptions:     &api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
+				Trackers:         trackers,
+				ExpiresAt:        now.Add(15 * time.Minute),
+			}
+			var exec *clockCheckingExecution
+			exec = &clockCheckingExecution{
+				authority: RegisteredArtifactAuthority{ClientSubject: api.ClientSubject{SourcePath: sourcePath}},
+				onExecute: func(_ context.Context, ids []api.TrackerID) ([]api.UploadTrackerResult, error) {
+					executeCalls++
+					results := make([]api.UploadTrackerResult, 0, len(ids))
+					for _, id := range ids {
+						switch id {
+						case "ALPHA":
+							results = append(results, api.UploadTrackerResult{
+								TrackerID:        id,
+								Status:           api.StageStatusFailed,
+								SubmissionStatus: api.StageStatusFailed,
+								Failures: []api.WorkflowFailure{{
+									TrackerID: id,
+									Failure: api.OperationFailure{
+										Code:      api.OperationFailureConfirmationRequired,
+										Operation: api.OperationKindUploadExecute,
+										Message:   "Individual episode upload is ineligible after the 2-hour post-finale window.",
+										Recovery:  api.OperationRecoveryReviewAgain,
+									},
+								}},
+							})
+						case "BETA":
+							exec.authority.Torrents = map[api.TrackerID]api.TorrentResult{id: {Tracker: string(id), Path: betaTorrentPath}}
+							results = append(results, api.UploadTrackerResult{
+								TrackerID:              id,
+								Status:                 api.StageStatusPartial,
+								SubmissionStatus:       api.StageStatusCompleted,
+								ClientInjectionStatus:  api.StageStatusFailed,
+								ClientFailureCode:      api.OperationFailureClientInjection,
+								ClientInjectionMessage: "client offline",
+								Failures: []api.WorkflowFailure{{
+									TrackerID: id,
+									Failure: api.OperationFailure{
+										Code:      api.OperationFailureClientInjection,
+										Operation: api.OperationKindClientInjection,
+										Message:   "client offline",
+										Recovery:  api.OperationRecoveryRetry,
+									},
+								}},
+							})
+						case "TL":
+							if failFirstTL {
+								failFirstTL = false
+								results = append(results, api.UploadTrackerResult{
+									TrackerID:        id,
+									Status:           api.StageStatusFailed,
+									SubmissionStatus: api.StageStatusFailed,
+									Failures: []api.WorkflowFailure{{
+										TrackerID: id,
+										Failure: api.OperationFailure{
+											Code:      api.OperationFailureInternal,
+											Operation: api.OperationKindUploadExecute,
+											Message:   "transient 502",
+											Recovery:  api.OperationRecoveryRetry,
+										},
+									}},
+								})
+							} else {
+								results = append(results, api.UploadTrackerResult{
+									TrackerID:             id,
+									Status:                api.StageStatusCompleted,
+									SubmissionStatus:      api.StageStatusCompleted,
+									ClientInjectionStatus: api.StageStatusSkipped,
+								})
+							}
+						}
+					}
+					return results, nil
+				},
+			}
+			return plan, exec, nil
+		},
+	}
+
+	module, _ := newTestModule(
+		t,
+		preparer,
+		WithClock(clock),
+		WithTrackerProjectionBuilder(projector),
+		WithTrackerPreflightBuilder(readyPreflightBuilder(t)),
+		WithDupeAssessmentBuilder(seasonEligibilityDupeBuilder(t)),
+		WithMediaArtifactBuilder(seasonEligibilityMediaBuilder(t)),
+		WithDescriptionBuilder(&descriptionBuilderFake{testing: t}),
+		WithUploadPlanBuilder(uploadPlans),
+	)
+
+	// Gated workflow: post-dupe approval selects ALPHA, BETA, TL.
+	res := executeCommand(t, module, CreateWorkflowCommand{
+		WorkflowID:          "wf-gated-expiry",
+		TrackerDecisionMode: TrackerDecisionModePostDupeGate,
+	})
+	res = executeCommand(t, module, PrepareReleaseCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		Input:            api.PrepareInput{SourcePath: sourcePath},
+	})
+	res = executeCommand(t, module, ProjectTrackersCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		TrackerIDs:       []api.TrackerID{"ALPHA", "BETA", "TL"},
+	})
+	res = executeCommand(t, module, PreflightTrackersCommand{WorkflowID: res.Workflow.ID, ExpectedRevision: res.Workflow.Revision})
+	res = executeCommand(t, module, CheckDuplicatesCommand{WorkflowID: res.Workflow.ID, ExpectedRevision: res.Workflow.Revision})
+	current, err := module.Current(t.Context(), testOwnerID, res.Workflow.ID)
+	if err != nil {
+		t.Fatalf("Current before approval: %v", err)
+	}
+	res = approveGatedTrackers(t, module, current, []api.TrackerID{"ALPHA", "BETA", "TL"})
+	res = executeCommand(t, module, CaptureMediaCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		Instructions:     api.MediaCaptureInstructions{ScreenshotCount: 1, Purpose: api.ScreenshotPurposeFinal},
+	})
+	res = executeCommand(t, module, GenerateDescriptionsCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		Instructions:     api.DescriptionInstructions{TemplateVersion: "v1"},
+	})
+	res = executeCommand(t, module, DryRunUploadsCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+	})
+
+	// Cutoff passes before execute: ALPHA expires, BETA succeeds with failed client injection, TL fails transiently.
+	// Gated approval + preflight lineage must stay valid so BETA's accepted submission is saved durably.
+	clock.now = cutoff.Add(2 * time.Minute)
+	executed := executeCommand(t, module, ExecuteUploadsCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+	})
+	if executed.UploadResult == nil || executed.Workflow.TrackerApproval == nil || executed.Workflow.TrackerPreflight == nil {
+		t.Fatalf("expected valid approval+preflight+upload lineage, got workflow=%#v", executed.Workflow)
+	}
+	if executed.Projections == nil || executed.Projections.Status != api.StageStatusStale {
+		t.Fatalf("expected stale projection for ALPHA, got %#v", executed.Projections)
+	}
+
+	// Expired ALPHA must stay blocked from direct submission retry.
+	if _, err := module.Execute(t.Context(), testOwnerID, RetryFailedUploadsCommand{
+		WorkflowID:       executed.Workflow.ID,
+		ExpectedRevision: executed.Workflow.Revision,
+		NoSeed:           true,
+		Retry: api.FailedTrackerRetryRef{
+			Result:     *executed.Workflow.UploadResult,
+			TrackerIDs: []api.TrackerID{"ALPHA"},
+		},
+	}); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("retrying expired ALPHA err = %v, want ErrInvalidTransition", err)
+	}
+
+	// Unchanged failed tracker TL must remain retryable under the preserved gated approval authority.
+	retriedTL := executeCommand(t, module, RetryFailedUploadsCommand{
+		WorkflowID:       executed.Workflow.ID,
+		ExpectedRevision: executed.Workflow.Revision,
+		NoSeed:           true,
+		Retry: api.FailedTrackerRetryRef{
+			Result:     *executed.Workflow.UploadResult,
+			TrackerIDs: []api.TrackerID{"TL"},
+		},
+	})
+	tlIdx := slices.IndexFunc(retriedTL.UploadResult.Results, func(r api.UploadTrackerResult) bool { return r.TrackerID == "TL" })
+	if tlIdx < 0 || retriedTL.UploadResult.Results[tlIdx].SubmissionStatus != api.StageStatusCompleted {
+		t.Fatalf("TL retry result = %#v", retriedTL.UploadResult.Results)
+	}
+	if retriedTL.Projections == nil || retriedTL.Projections.Status != api.StageStatusStale {
+		t.Fatalf("projections after TL retry = %#v, want stale for ALPHA", retriedTL.Projections)
+	}
+	retainedUploadRef := *retriedTL.Workflow.UploadResult
+
+	// Opposite order: user recovers ALPHA FIRST (same-generation reprojection clears downstream refs and surfaces waiver).
+	reprojected := executeCommand(t, module, ProjectTrackersCommand{
+		WorkflowID:       retriedTL.Workflow.ID,
+		ExpectedRevision: retriedTL.Workflow.Revision,
+		TrackerIDs:       []api.TrackerID{"ALPHA", "BETA", "TL"},
+	})
+	if reprojected.Workflow.UploadResult != nil || reprojected.Workflow.Status != api.WorkflowStatusBlocked {
+		t.Fatalf("expected blocked reprojected workflow awaiting ALPHA waiver, got %#v", reprojected.Workflow)
+	}
+	pendingAction := func(workflow api.ReleaseWorkflow, kind api.RequiredActionKind, trackerID api.TrackerID) *api.RequiredAction {
+		for _, action := range workflow.RequiredActions {
+			if action.Kind == kind && action.TrackerID == trackerID && action.Status == api.RequiredActionStatusPending {
+				return &action
+			}
+		}
+		return nil
+	}
+	if pendingAction(reprojected.Workflow, api.RequiredActionAuthorizeRules, "ALPHA") == nil {
+		t.Fatalf("expected ALPHA authorize_rules action after reprojection, got %#v", reprojected.Workflow.RequiredActions)
+	}
+	retryBeta := func(workflow api.ReleaseWorkflow, result api.UploadResultRef, key string) RetryClientInjectionsCommand {
+		return RetryClientInjectionsCommand{
+			WorkflowID:       workflow.ID,
+			ExpectedRevision: workflow.Revision,
+			IdempotencyKey:   key,
+			Retry:            api.ClientInjectionRetryRef{Result: result, TrackerIDs: []api.TrackerID{"BETA"}},
+		}
+	}
+	// The HTTP route only has the accepted operation and Current to learn the outcome from.
+	startRetry := func(command RetryClientInjectionsCommand) (api.WorkflowOperationStatus, CommandResult) {
+		t.Helper()
+		started, err := module.Start(t.Context(), testOwnerID, command)
+		if err != nil {
+			t.Fatalf("start client retry: %v", err)
+		}
+		operation := waitForWorkflowOperation(t, module, command.WorkflowID, started.ID, func(status api.WorkflowOperationStatus) bool {
+			return isTerminalProgressStatus(status.Status)
+		})
+		readback, err := module.Current(t.Context(), testOwnerID, command.WorkflowID)
+		if err != nil {
+			t.Fatalf("Current after client retry: %v", err)
+		}
+		if operation.Result == nil || operation.Result.Kind != api.WorkflowOperationResultUpload ||
+			readback.Operation == nil || readback.Operation.Status != operation.Status || readback.Operation.Result == nil ||
+			*readback.Operation.Result != *operation.Result {
+			t.Fatalf("client retry readback operation=%#v current=%#v", operation, readback.Operation)
+		}
+		return operation, readback
+	}
+
+	// BETA's client-only retry must not resubmit, and an inconclusive outcome must stay
+	// visible and reconcilable beside ALPHA's waiver.
+	executesBeforeClientRetry := executeCalls
+	operation, current := startRetry(retryBeta(reprojected.Workflow, retainedUploadRef, "beta-unknown"))
+	if operation.Status != api.StageStatusPartial || len(operation.Failures) != 1 ||
+		operation.Failures[0].TrackerID != "BETA" || operation.Failures[0].Failure.Code != api.OperationFailureUnknownOutcome {
+		t.Fatalf("inconclusive client retry operation = %#v", operation)
+	}
+	waiver := pendingAction(current.Workflow, api.RequiredActionAuthorizeRules, "ALPHA")
+	if current.Workflow.Status != api.WorkflowStatusBlocked || current.Workflow.UploadResult != nil || waiver == nil ||
+		pendingAction(current.Workflow, api.RequiredActionReconcileSubmission, "BETA") == nil {
+		t.Fatalf("workflow after inconclusive client retry = %#v", current.Workflow)
+	}
+
+	if waiveAndReset {
+		confirmed := true
+		executeCommand(t, module, ResolveActionCommand{
+			WorkflowID:       current.Workflow.ID,
+			ExpectedRevision: current.Workflow.Revision,
+			Answer: api.RequiredActionAnswer{
+				ActionID:         waiver.ID,
+				WorkflowRevision: current.Workflow.Revision,
+				Confirmed:        &confirmed,
+			},
+		})
+		state, err := module.repository.Load(t.Context(), testOwnerID, current.Workflow.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.ProcessEpoch = "previous-process"
+		if err := module.recoverAfterRestart(t.Context(), testOwnerID, &state); err != nil {
+			t.Fatalf("recover after restart: %v", err)
+		}
+		current, err = module.Current(t.Context(), testOwnerID, current.Workflow.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcile := pendingAction(current.Workflow, api.RequiredActionReconcileSubmission, "BETA")
+	if reconcile == nil {
+		t.Fatalf("BETA reconciliation was lost: %#v", current.Workflow)
+	}
+	if current.ClientRetryResult != nil {
+		t.Fatalf("unresolved client injection is retryable: %#v", current.ClientRetryResult)
+	}
+	answer := api.RequiredActionAnswer{
+		ActionID:         reconcile.ID,
+		WorkflowRevision: current.Workflow.Revision,
+		SelectedValues:   []string{api.RequiredActionReconcileNotCompleted},
+	}
+	// Both public paths drop the command result, so only the readback can supply the retry reference.
+	var reconciled CommandResult
+	if waiveAndReset {
+		executeCommand(t, module, ResolveActionCommand{
+			WorkflowID:       current.Workflow.ID,
+			ExpectedRevision: current.Workflow.Revision,
+			Answer:           answer,
+		})
+		reconciled, err = module.Current(t.Context(), testOwnerID, current.Workflow.ID)
+	} else {
+		reconciled, err = module.Continue(t.Context(), testOwnerID, api.ContinueReleaseWorkflowRequest{
+			Authority:      &api.WorkflowAuthority{WorkflowID: current.Workflow.ID, ExpectedRevision: current.Workflow.Revision},
+			Goal:           api.WorkflowGoalUploaded,
+			Intent:         api.WorkflowIntent{Interaction: api.InteractionModeInteractive},
+			Answers:        []api.RequiredActionAnswer{answer},
+			IdempotencyKey: "reconcile-beta",
+		})
+	}
+	if err != nil {
+		t.Fatalf("reconcile client retry: %v", err)
+	}
+	retryResult := reconciled.ClientRetryResult
+	if retryResult == nil || len(retryResult.Results) != 1 || retryResult.Results[0].TrackerID != "BETA" ||
+		!retryResult.Results[0].ClientInjectionRetryable() ||
+		reconciled.UploadResult != nil || reconciled.Workflow.UploadResult != nil ||
+		pendingAction(reconciled.Workflow, api.RequiredActionReconcileSubmission, "BETA") != nil ||
+		(pendingAction(reconciled.Workflow, api.RequiredActionAuthorizeRules, "ALPHA") == nil) != waiveAndReset {
+		t.Fatalf("reconciled client retry = %#v", reconciled)
+	}
+	reconciledRef := api.UploadResultRef{ID: retryResult.ID, Revision: retryResult.Revision}
+
+	if waiveAndReset {
+		// The reference is still retryable, so only the new source generation can reject it.
+		generation = 2
+		reset := executeCommand(t, module, ResetReleaseCommand{
+			WorkflowID:       reconciled.Workflow.ID,
+			ExpectedRevision: reconciled.Workflow.Revision,
+			Input:            api.PrepareInput{SourcePath: sourcePath, Force: true},
+		})
+		if _, err := module.Execute(t.Context(), testOwnerID, retryBeta(reset.Workflow, reconciledRef, "")); !errors.Is(err, ErrInvalidTransition) {
+			t.Fatalf("client retry across source generation change err = %v, want ErrInvalidTransition", err)
+		}
+		afterReset, err := module.Current(t.Context(), testOwnerID, reset.Workflow.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if afterReset.ClientRetryResult != nil {
+			t.Fatalf("client retry crossed source generations: %#v", afterReset.ClientRetryResult)
+		}
+		if clientRetries != 1 {
+			t.Fatalf("client retries after source generation change = %d, want 1", clientRetries)
+		}
+		return
+	}
+
+	clock.now = clock.now.Add(time.Second) // Current reports the most recently started operation.
+	operation, current = startRetry(retryBeta(reconciled.Workflow, reconciledRef, "beta-confirmed"))
+	if operation.Status != api.StageStatusCompleted || len(operation.Failures) != 0 ||
+		clientRetries != 2 || executeCalls != executesBeforeClientRetry {
+		t.Fatalf("confirmed client retry retries=%d executes=%d->%d operation=%#v", clientRetries, executesBeforeClientRetry, executeCalls, operation)
+	}
+	if current.Workflow.Status != api.WorkflowStatusBlocked || current.Workflow.UploadResult != nil || current.ClientRetryResult != nil ||
+		pendingAction(current.Workflow, api.RequiredActionAuthorizeRules, "ALPHA") == nil {
+		t.Fatalf("client retry clobbered ALPHA recovery state: %#v", current.Workflow)
+	}
+	// Replaying the superseded UploadResult ref for BETA must be rejected.
+	if _, err := module.Execute(t.Context(), testOwnerID, retryBeta(current.Workflow, reconciledRef, "")); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("replaying superseded client retry ref err = %v, want ErrInvalidTransition", err)
+	}
+}
+
+func newSeasonEligibilityReadyWorkflow(
+	t *testing.T,
+	wfID api.WorkflowID,
+	clock *mutableClock,
+	cutoff time.Time,
+	sourcePath string,
+	trackerIDs []api.TrackerID,
+	onExecute func(context.Context, []api.TrackerID) ([]api.UploadTrackerResult, error),
+) (*Module, CommandResult) {
+	t.Helper()
+	projector := trackerProjectionBuilderFunc(func(
+		_ context.Context,
+		_ api.ReleaseSnapshot,
+		_ api.UploadSubject,
+		ids []api.TrackerID,
+		_ map[api.TrackerID]api.TrackerProjectionInstructions,
+		_ map[api.TrackerID]api.WorkflowFingerprint,
+		executionMode api.WorkflowExecutionMode,
+	) (
+		api.TrackerCatalogSnapshot,
+		api.TrackerRuntimeSnapshot,
+		api.TrackerSelection,
+		api.TrackerReleaseProjectionSet,
+		error,
+	) {
+		projections := make([]api.TrackerReleaseProjection, 0, len(ids))
+		for _, id := range ids {
+			projections = append(projections, testProjection(t, id, "Example.Show.S01E03."+string(id)+"-GRP"))
+		}
+		return testCatalog(t), testRuntime(t), api.TrackerSelection{TrackerIDs: ids}, api.TrackerReleaseProjectionSet{
+			InputFingerprint:  testFingerprint(t, string(wfID)+"-input"),
+			PolicyFingerprint: testFingerprint(t, string(wfID)+"-policy"),
+			ExecutionMode:     api.NormalizeWorkflowExecutionMode(executionMode),
+			Projections:       projections,
+			Status:            api.StageStatusReady,
+		}, nil
+	})
+	uploadPlans := &uploadPlanBuilderStub{
+		buildFn: func(
+			_ context.Context,
+			projections api.TrackerReleaseProjectionSet,
+			dupes api.DupeAssessment,
+			media api.MediaArtifactSet,
+			descriptions api.DescriptionSet,
+			options UploadPlanBuildOptions,
+			now time.Time,
+		) (api.UploadPlan, RetainedUploadExecution, error) {
+			inputFP, err := api.CanonicalWorkflowFingerprint(options.AuthorityFingerprint)
+			if err != nil {
+				return api.UploadPlan{}, nil, fmt.Errorf("fingerprint upload plan: %w", err)
+			}
+			trackers := make([]api.UploadPlanTracker, 0, len(projections.Projections))
+			for _, p := range projections.Projections {
+				tr := api.UploadPlanTracker{
+					TrackerID:             p.TrackerID,
+					DisplayName:           p.DisplayName,
+					UploadReleaseName:     p.UploadReleaseName,
+					PreparedOperationID:   api.PublicResourceID("op-" + string(p.TrackerID)),
+					TorrentArtifactID:     api.PublicResourceID("art-" + string(p.TrackerID)),
+					TorrentFingerprint:    testFingerprint(t, string(p.TrackerID)+"-torrent"),
+					SemanticFingerprint:   testFingerprint(t, string(p.TrackerID)+"-semantic"),
+					Eligible:              true,
+					Status:                api.StageStatusReady,
+					ClientInjectionStatus: api.StageStatusSkipped,
+				}
+				if p.TrackerID == "ALPHA" && !now.Before(cutoff) {
+					tr.Eligible = false
+					tr.Status = api.StageStatusFailed
+					tr.Failures = []api.WorkflowFailure{{
+						TrackerID: p.TrackerID,
+						Failure: api.OperationFailure{
+							Code:      api.OperationFailureConfirmationRequired,
+							Operation: api.OperationKindUploadDryRun,
+							Message:   "Individual episode upload is ineligible after the 2-hour post-finale window.",
+							Recovery:  api.OperationRecoveryReviewAgain,
+						},
+					}}
+				}
+				trackers = append(trackers, tr)
+			}
+			return api.UploadPlan{
+				InputFingerprint: inputFP,
+				ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: projections.ID, Revision: projections.Revision},
+				Dupes:            api.DupeAssessmentRef{ID: dupes.ID, Revision: dupes.Revision},
+				Media:            &api.MediaArtifactSetRef{ID: media.ID, Revision: media.Revision},
+				Descriptions:     &api.DescriptionSetRef{ID: descriptions.ID, Revision: descriptions.Revision},
+				Trackers:         trackers,
+				ExpiresAt:        now.Add(15 * time.Minute),
+			}, &clockCheckingExecution{onExecute: onExecute}, nil
+		},
+	}
+	module, _ := newTestModule(
+		t,
+		testPreparer(),
+		WithClock(clock),
+		WithTrackerProjectionBuilder(projector),
+		WithTrackerPreflightBuilder(readyPreflightBuilder(t)),
+		WithDupeAssessmentBuilder(seasonEligibilityDupeBuilder(t)),
+		WithMediaArtifactBuilder(seasonEligibilityMediaBuilder(t)),
+		WithDescriptionBuilder(&descriptionBuilderFake{testing: t}),
+		WithUploadPlanBuilder(uploadPlans),
+	)
+	res := executeCommand(t, module, CreateWorkflowCommand{WorkflowID: wfID})
+	res = executeCommand(t, module, PrepareReleaseCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		Input:            api.PrepareInput{SourcePath: sourcePath},
+	})
+	res = executeCommand(t, module, ProjectTrackersCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		TrackerIDs:       trackerIDs,
+	})
+	res = executeCommand(t, module, PreflightTrackersCommand{WorkflowID: res.Workflow.ID, ExpectedRevision: res.Workflow.Revision})
+	res = executeCommand(t, module, CheckDuplicatesCommand{WorkflowID: res.Workflow.ID, ExpectedRevision: res.Workflow.Revision})
+	res = executeCommand(t, module, CaptureMediaCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		Instructions:     api.MediaCaptureInstructions{ScreenshotCount: 1, Purpose: api.ScreenshotPurposeFinal},
+	})
+	res = executeCommand(t, module, GenerateDescriptionsCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		Instructions:     api.DescriptionInstructions{TemplateVersion: "v1"},
+	})
+	return module, res
+}
+
+func TestExpiredDryRunReadbackReplayUnexecutableAndPriorRefReplacement(t *testing.T) {
+	t.Parallel()
+
+	finaleAired := time.Date(2026, 5, 20, 1, 0, 0, 0, time.UTC)
+	cutoff := finaleAired.Add(2 * time.Hour)
+	clock := &mutableClock{now: finaleAired.Add(110 * time.Minute)}
+	sourcePath := filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv")
+
+	var executeCalls int
+	onExecute := func(_ context.Context, ids []api.TrackerID) ([]api.UploadTrackerResult, error) {
+		executeCalls++
+		results := make([]api.UploadTrackerResult, 0, len(ids))
+		for _, id := range ids {
+			results = append(results, api.UploadTrackerResult{
+				TrackerID:             id,
+				Status:                api.StageStatusCompleted,
+				SubmissionStatus:      api.StageStatusCompleted,
+				ClientInjectionStatus: api.StageStatusSkipped,
+			})
+		}
+		return results, nil
+	}
+
+	// Subcase 1 (DOehn): Partial expired dry-run (ALPHA expires, BETA passes) is readable via Current,
+	// stays current on idempotent Start replay, and its released plan is NOT executable.
+	module, res := newSeasonEligibilityReadyWorkflow(t, "wf-partial-expired-dryrun", clock, cutoff, sourcePath, []api.TrackerID{"ALPHA", "BETA"}, onExecute)
+	clock.now = cutoff.Add(5 * time.Minute)
+	dryRunCmd := DryRunUploadsCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		NoSeed:           true,
+		IdempotencyKey:   "partial-expired-dryrun-key",
+	}
+	started, err := module.Start(t.Context(), testOwnerID, dryRunCmd)
+	if err != nil {
+		t.Fatalf("Start(DryRunUploadsCommand): %v", err)
+	}
+	op := waitForWorkflowOperation(t, module, res.Workflow.ID, started.ID, func(s api.WorkflowOperationStatus) bool {
+		return isTerminalProgressStatus(s.Status)
+	})
+	if op.Status != api.StageStatusPartial || op.Result == nil || op.Result.Kind != api.WorkflowOperationResultDryRun {
+		t.Fatalf("expired partial dry-run op = %#v, want partial dry-run result", op)
+	}
+	current, err := module.Current(t.Context(), testOwnerID, res.Workflow.ID)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	if current.DryRun == nil || string(current.DryRun.ID) != op.Result.RefID || current.DryRun.Status != api.StageStatusPartial {
+		t.Fatalf("Current().DryRun = %#v, want partial report %s", current.DryRun, op.Result.RefID)
+	}
+	betaReportIdx := slices.IndexFunc(current.DryRun.Reports, func(r api.TrackerDryRunReport) bool {
+		return r.TrackerID == "BETA" && r.Status == api.StageStatusCompleted
+	})
+	if betaReportIdx < 0 {
+		t.Fatalf("expected BETA completed review in Current().DryRun, got %#v", current.DryRun.Reports)
+	}
+	if current.Projections == nil || current.Projections.Status != api.StageStatusStale {
+		t.Fatalf("Current().Projections = %#v, want stale", current.Projections)
+	}
+	replayed, err := module.Start(t.Context(), testOwnerID, dryRunCmd)
+	if err != nil {
+		t.Fatalf("idempotent replay Start(DryRunUploadsCommand): %v", err)
+	}
+	if replayed.ID != op.ID || replayed.Status != api.StageStatusPartial {
+		t.Fatalf("replayed op = %#v, want partial (not stale)", replayed)
+	}
+	// Released plan must NOT be executable.
+	if _, err := module.Execute(t.Context(), testOwnerID, ExecuteUploadsCommand{
+		WorkflowID:       current.Workflow.ID,
+		ExpectedRevision: current.Workflow.Revision,
+		NoSeed:           true,
+	}); err == nil {
+		t.Fatal("expected ExecuteUploadsCommand to reject expired diagnostic dry-run")
+	} else if opErr, ok := errors.AsType[*api.OperationError](err); !ok || opErr.Failure().Code != api.OperationFailureStaleReview {
+		t.Fatalf("ExecuteUploadsCommand err = %v, want OperationFailureStaleReview", err)
+	}
+	if executeCalls != 0 {
+		t.Fatalf("expired diagnostic dry-run executed %d times, want 0", executeCalls)
+	}
+
+	// Subcase 2 (DOehl): Workflow with retained UploadResult creates fresh dry-run before cutoff,
+	// then a second dry-run after cutoff detects expiry: prior dry-run ref must be replaced (not stale readback)
+	// while retaining UploadResult.
+	clock.now = finaleAired.Add(110 * time.Minute)
+	module2, res2 := newSeasonEligibilityReadyWorkflow(t, "wf-retained-upload-dryrun", clock, cutoff, sourcePath, []api.TrackerID{"ALPHA", "BETA"}, onExecute)
+	res2 = executeCommand(t, module2, DryRunUploadsCommand{
+		WorkflowID:       res2.Workflow.ID,
+		ExpectedRevision: res2.Workflow.Revision,
+		NoSeed:           true,
+	})
+	res2 = executeCommand(t, module2, ExecuteUploadsCommand{
+		WorkflowID:       res2.Workflow.ID,
+		ExpectedRevision: res2.Workflow.Revision,
+		NoSeed:           true,
+	})
+	retainedUploadID := res2.UploadResult.ID
+	priorDryRun := executeCommand(t, module2, DryRunUploadsCommand{
+		WorkflowID:       res2.Workflow.ID,
+		ExpectedRevision: res2.Workflow.Revision,
+		NoSeed:           true,
+	})
+	priorDryRunID := priorDryRun.DryRun.ID
+
+	clock.now = cutoff.Add(5 * time.Minute)
+	expiredDryRun := executeCommand(t, module2, DryRunUploadsCommand{
+		WorkflowID:       priorDryRun.Workflow.ID,
+		ExpectedRevision: priorDryRun.Workflow.Revision,
+		NoSeed:           true,
+	})
+	current2, err := module2.Current(t.Context(), testOwnerID, expiredDryRun.Workflow.ID)
+	if err != nil {
+		t.Fatalf("Current after retained-upload dry-run expiry: %v", err)
+	}
+	if current2.UploadResult == nil || current2.UploadResult.ID != retainedUploadID {
+		t.Fatalf("retained UploadResult lost: got %#v, want %s", current2.UploadResult, retainedUploadID)
+	}
+	if current2.DryRun == nil || current2.DryRun.ID == priorDryRunID || current2.DryRun.ID != expiredDryRun.DryRun.ID {
+		t.Fatalf("Current().DryRun = %#v, want replacement %s (not obsolete %s)", current2.DryRun, expiredDryRun.DryRun.ID, priorDryRunID)
+	}
+	if _, err := module2.private.Get(testOwnerID, current2.Workflow.ID, uploadPlanPrivateResourceID(priorDryRunID), clock.now); err == nil {
+		t.Fatal("prior dry-run private plan was not deleted")
+	}
+}
+
+func TestDirectUploadExpiryPreservesTypedFailureAndMarksProjectionStale(t *testing.T) {
+	t.Parallel()
+
+	finaleAired := time.Date(2026, 5, 20, 1, 0, 0, 0, time.UTC)
+	cutoff := finaleAired.Add(2 * time.Hour)
+	sourcePath := filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv")
+
+	for _, tc := range []struct {
+		name     string
+		trackers []api.TrackerID
+	}{
+		{name: "single expired lane", trackers: []api.TrackerID{"ALPHA"}},
+		{name: "mixed explicit selection", trackers: []api.TrackerID{"ALPHA", "BETA"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localClock := &mutableClock{now: finaleAired.Add(110 * time.Minute)}
+			var executeCalls int
+			module, res := newSeasonEligibilityReadyWorkflow(
+				t,
+				api.WorkflowID("wf-direct-expiry-"+tc.name),
+				localClock,
+				cutoff,
+				sourcePath,
+				tc.trackers,
+				func(_ context.Context, _ []api.TrackerID) ([]api.UploadTrackerResult, error) {
+					executeCalls++
+					return nil, errors.New("plan must not execute")
+				},
+			)
+
+			// Cutoff passes; direct upload (no prior dry-run) must return typed confirmation_required/review_again,
+			// NOT execute, and persist stale projection so unchanged-input continuation reprojects for waiver.
+			localClock.now = cutoff.Add(5 * time.Minute)
+			_, err := module.Execute(t.Context(), testOwnerID, ExecuteUploadsCommand{
+				WorkflowID:       res.Workflow.ID,
+				ExpectedRevision: res.Workflow.Revision,
+				NoSeed:           true,
+				TrackerIDs:       tc.trackers,
+			})
+			if !errors.Is(err, ErrInvalidTransition) {
+				t.Fatalf("direct expired upload err = %v, want ErrInvalidTransition", err)
+			}
+			opErr, ok := errors.AsType[*api.OperationError](err)
+			if !ok || opErr.Failure().Code != api.OperationFailureConfirmationRequired || opErr.Failure().Recovery != api.OperationRecoveryReviewAgain {
+				t.Fatalf("direct expired upload failure = %#v, want confirmation_required/review_again", err)
+			}
+			if executeCalls != 0 {
+				t.Fatalf("direct expired upload executed %d times, want 0", executeCalls)
+			}
+			current, err := module.Current(t.Context(), testOwnerID, res.Workflow.ID)
+			if err != nil {
+				t.Fatalf("Current after direct expired upload: %v", err)
+			}
+			if current.Projections == nil || current.Projections.Status != api.StageStatusStale {
+				t.Fatalf("Current().Projections = %#v, want stale", current.Projections)
+			}
+			req := api.ContinueReleaseWorkflowRequest{
+				Goal: api.WorkflowGoalTrackersProjected,
+				Intent: api.WorkflowIntent{
+					Preparation: &api.PrepareInput{SourcePath: sourcePath},
+					TrackerIDs:  tc.trackers,
+				},
+			}
+			if continuationGoalReached(current, req) {
+				t.Fatal("stale direct-upload expiry projection unexpectedly satisfied TrackersProjected goal")
+			}
+			if cmd, _ := module.planContinuationCommand(req, current, localClock.now, 0); cmd == nil {
+				t.Fatal("expected ProjectTrackersCommand after direct upload expiry")
+			} else if _, ok := cmd.(ProjectTrackersCommand); !ok {
+				t.Fatalf("planned %T, want ProjectTrackersCommand", cmd)
+			}
+		})
+	}
+}
+
+func TestValidateUploadExecutionSurfacesRuleExpiryFailure(t *testing.T) {
+	t.Parallel()
+
+	_, err := validateUploadExecutionTrackerIDs([]api.UploadPlanTracker{{
+		TrackerID: "BLU",
+		Eligible:  false,
+		Status:    api.StageStatusFailed,
+		Failures: []api.WorkflowFailure{{
+			TrackerID: "BLU",
+			Failure: api.OperationFailure{
+				Code:      api.OperationFailureConfirmationRequired,
+				Operation: api.OperationKindUploadDryRun,
+				Message:   "Individual episode upload is ineligible after the 2-hour post-finale window.",
+				Recovery:  api.OperationRecoveryReviewAgain,
+			},
+		}},
+	}}, nil)
+	if !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("error = %v, want ErrInvalidTransition", err)
+	}
+	opErr, ok := errors.AsType[*api.OperationError](err)
+	if !ok || opErr.Failure().Code != api.OperationFailureConfirmationRequired || opErr.Failure().Recovery != api.OperationRecoveryReviewAgain {
+		t.Fatalf("expected OperationFailureConfirmationRequired, got %#v", err)
+	}
+}
+
+func TestDuplicateWaiverDoesNotConferSeasonRuleAuthorization(t *testing.T) {
+	t.Parallel()
+
+	// Unwaived season_episode_ineligible keeps UploadReady=false / Readiness=blocked,
+	// so ignoring a duplicate finding cannot make the tracker eligible for upload.
+	blockedProjection := api.TrackerReleaseProjection{
+		TrackerID:               "BLU",
+		Readiness:               api.ReadinessStatusBlocked,
+		UploadReady:             false,
+		WaivableRuleFingerprint: testFingerprint(t, "season-episode-ineligible"),
+		PolicyDecisions: []api.TrackerPolicyDecision{{
+			Code:           "season_episode_ineligible",
+			Decision:       "authorization_required",
+			Blocking:       true,
+			Disposition:    api.RuleDispositionWaivable,
+			EvidenceStatus: api.MetadataEvidenceStatusComplete,
+			Message:        "Individual episode upload is ineligible after the 2-hour post-finale window.",
+		}},
+	}
+	ignoredDupe := api.TrackerDupeAssessment{
+		TrackerID: "BLU",
+		Status:    api.StageStatusCompleted,
+		Decision:  api.DupeDecisionIgnored,
+	}
+	eligibility, reason := ProjectionDownstreamEligibility(blockedProjection, ignoredDupe, true)
+	if eligibility != api.UploadEligibilitySkipped || reason != api.UploadSkipReasonNotReady {
+		t.Fatalf("eligibility=%s reason=%s, want skipped/not_ready", eligibility, reason)
+	}
+
+	// Conversely, an authorized rule projection is still blocked by an existing same-season pack duplicate.
+	readyProjection := blockedProjection
+	readyProjection.Readiness = api.ReadinessStatusReady
+	readyProjection.UploadReady = true
+	readyProjection.RuleAuthorizationFingerprint = readyProjection.WaivableRuleFingerprint
+	acceptedPackDupe := api.TrackerDupeAssessment{
+		TrackerID: "BLU",
+		Status:    api.StageStatusCompleted,
+		Decision:  api.DupeDecisionAccepted,
+	}
+	eligibility, reason = ProjectionDownstreamEligibility(readyProjection, acceptedPackDupe, true)
+	if eligibility != api.UploadEligibilitySkipped || reason != api.UploadSkipReasonDuplicateFound {
+		t.Fatalf("existing pack eligibility=%s reason=%s, want skipped/duplicate_found", eligibility, reason)
+	}
+}
+
+type uploadPlanBuilderStub struct {
+	buildFn func(
+		ctx context.Context,
+		projections api.TrackerReleaseProjectionSet,
+		dupes api.DupeAssessment,
+		media api.MediaArtifactSet,
+		descriptions api.DescriptionSet,
+		options UploadPlanBuildOptions,
+		now time.Time,
+	) (api.UploadPlan, RetainedUploadExecution, error)
+	retryClientFn func(context.Context, RegisteredArtifactAuthority, []api.TrackerID) ([]api.UploadTrackerResult, error)
+}
+
+func (s *uploadPlanBuilderStub) Fingerprint(
+	_ context.Context,
+	_ api.TrackerReleaseProjectionSet,
+	_ api.DupeAssessment,
+	_ api.MediaArtifactSet,
+	_ api.DescriptionSet,
+	options UploadPlanBuildOptions,
+) (api.WorkflowFingerprint, error) {
+	fp, err := api.CanonicalWorkflowFingerprint(options.AuthorityFingerprint)
+	if err != nil {
+		return "", fmt.Errorf("fingerprint upload plan authority: %w", err)
+	}
+	return fp, nil
+}
+
+func (s *uploadPlanBuilderStub) Build(
+	ctx context.Context,
+	projections api.TrackerReleaseProjectionSet,
+	dupes api.DupeAssessment,
+	_ any,
+	media api.MediaArtifactSet,
+	_ any,
+	descriptions api.DescriptionSet,
+	_ any,
+	options UploadPlanBuildOptions,
+	now time.Time,
+) (api.UploadPlan, RetainedUploadExecution, error) {
+	return s.buildFn(ctx, projections, dupes, media, descriptions, options, now)
+}
+
+func (s *uploadPlanBuilderStub) RetryClientInjections(ctx context.Context, authority RegisteredArtifactAuthority, targets []api.TrackerID) ([]api.UploadTrackerResult, error) {
+	if s.retryClientFn != nil {
+		return s.retryClientFn(ctx, authority, targets)
+	}
+	return nil, nil
+}
+
+type clockCheckingExecution struct {
+	onExecute func(context.Context, []api.TrackerID) ([]api.UploadTrackerResult, error)
+	authority RegisteredArtifactAuthority
+}
+
+func (e *clockCheckingExecution) Execute(ctx context.Context, trackerIDs []api.TrackerID) ([]api.UploadTrackerResult, error) {
+	return e.onExecute(ctx, trackerIDs)
+}
+
+func (*clockCheckingExecution) ResolveAction(context.Context, api.TrackerID, api.RequiredActionKind, bool) (api.UploadPlanTracker, error) {
+	return api.UploadPlanTracker{}, ErrInvalidTransition
+}
+
+func (e *clockCheckingExecution) RegisteredArtifactAuthority() RegisteredArtifactAuthority {
+	return e.authority
+}
+
+func (*clockCheckingExecution) Release() error { return nil }
+
+func seasonEligibilityDupeBuilder(t *testing.T) DupeAssessmentBuilder {
+	t.Helper()
+	return dupeAssessmentBuilderFunc(func(
+		_ context.Context,
+		_ api.DuplicateSubject,
+		projections api.TrackerReleaseProjectionSet,
+		_ api.TrackerPreflightAssessment,
+		now time.Time,
+		_ bool,
+	) (api.DupeAssessment, any, error) {
+		results := make([]api.TrackerDupeAssessment, 0, len(projections.Projections))
+		for _, projection := range projections.Projections {
+			fp, err := api.CanonicalWorkflowFingerprint(projection)
+			if err != nil {
+				return api.DupeAssessment{}, nil, fmt.Errorf("fingerprint dupe projection: %w", err)
+			}
+			results = append(results, api.TrackerDupeAssessment{
+				TrackerID:             projection.TrackerID,
+				UploadReleaseName:     projection.UploadReleaseName,
+				ProjectionFingerprint: fp,
+				CriteriaFingerprint:   projection.CriteriaFingerprint,
+				Criteria:              projection.DuplicateCriteria,
+				Decision:              api.DupeDecisionNoMatch,
+				Status:                api.StageStatusCompleted,
+				CheckedAt:             now,
+				FreshUntil:            now.Add(time.Hour),
+			})
+		}
+		return api.DupeAssessment{
+			InputFingerprint: testFingerprint(t, "season-clock-dupes"),
+			Results:          results,
+			ExpiresAt:        now.Add(time.Hour),
+		}, struct{}{}, nil
+	})
+}
+
+func seasonEligibilityMediaBuilder(t *testing.T) MediaArtifactBuilder {
+	t.Helper()
+	return mediaArtifactBuilderFunc(func(
+		_ context.Context,
+		_ api.ReleaseRef,
+		projections api.TrackerReleaseProjectionSet,
+		_ api.MediaCaptureInstructions,
+		_ time.Time,
+	) (api.MediaArtifactSet, any, error) {
+		requirements, err := mediaRequirementsFingerprint(projections.Projections)
+		if err != nil {
+			return api.MediaArtifactSet{}, nil, err
+		}
+		return api.MediaArtifactSet{
+			CaptureFingerprint:      testFingerprint(t, "season-clock-media"),
+			RequirementsFingerprint: requirements,
+			Artifacts: []api.MediaArtifact{{
+				ID:       "artifact-1",
+				Kind:     api.MediaArtifactScreenshot,
+				Purpose:  api.ScreenshotPurposeFinal,
+				Selected: true,
+			}},
+			Status: api.StageStatusCompleted,
+		}, struct{}{}, nil
+	})
+}

@@ -197,6 +197,10 @@ func (b workflowUploadPlanBuilder) Build(
 	if b.resolver == nil || b.trackers == nil {
 		return api.UploadPlan{}, nil, errors.New("workflow upload plan: retained tracker preparation is unavailable")
 	}
+	if !api.HasEvaluationClock(ctx) && !now.IsZero() {
+		fixedNow := now.UTC()
+		ctx = api.WithEvaluationClock(ctx, func() time.Time { return fixedNow })
+	}
 	dupeEvidence, ok := privateDupes.(workflowDupePrivateEvidence)
 	if !ok {
 		return api.UploadPlan{}, nil, errors.New("workflow upload plan: duplicate evidence is incompatible")
@@ -521,13 +525,19 @@ func (b workflowUploadPlanBuilder) Build(
 			if message == "" {
 				message = "Tracker operation could not be prepared. Review prerequisites and retry."
 			}
+			failureCode := api.OperationFailureMissingPreparedTracker
+			recovery := api.OperationRecoveryReprepare
+			if preparation.Failure.Code == trackers.SubmissionFailureCodeRuleExpired {
+				failureCode = api.OperationFailureConfirmationRequired
+				recovery = api.OperationRecoveryReviewAgain
+			}
 			tracker.Warnings = []string{message}
 			tracker.Failures = []api.WorkflowFailure{{
 				Failure: api.OperationFailure{
-					Code:      api.OperationFailureMissingPreparedTracker,
+					Code:      failureCode,
 					Operation: api.OperationKindUploadDryRun,
 					Message:   message,
-					Recovery:  api.OperationRecoveryReprepare,
+					Recovery:  recovery,
 				},
 				TrackerID: projection.TrackerID,
 			}}
@@ -1605,7 +1615,11 @@ func (e *workflowUploadExecution) Execute(
 			recovery := api.OperationRecoveryRetry
 			message := strings.TrimSpace(logging.SanitizeMessage(result.Failure.Message))
 			submissionStatus := api.StageStatusFailed
-			if result.Failure.Code == "unknown_outcome" {
+			switch {
+			case result.Failure.Code == trackers.SubmissionFailureCodeRuleExpired:
+				failureCode = api.OperationFailureConfirmationRequired
+				recovery = api.OperationRecoveryReviewAgain
+			case result.Failure.Code == "unknown_outcome":
 				failureCode = api.OperationFailureUnknownOutcome
 				recovery = api.OperationRecoveryNone
 				if result.SubmissionReceiptID != "" && result.SubmissionOperationID != "" {
@@ -1617,7 +1631,7 @@ func (e *workflowUploadExecution) Execute(
 				}
 				message = warning
 				submissionStatus = api.StageStatusUnavailable
-			} else if message == "" {
+			case message == "":
 				message = "Tracker upload failed. Review the tracker result and retry after correcting the failure."
 			}
 			public = append(public, api.UploadTrackerResult{

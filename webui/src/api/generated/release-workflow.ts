@@ -859,6 +859,7 @@ export type EpisodeFacts = Readonly<{
   Overview: string;
   Pack: boolean;
   Season: number;
+  SeasonFinale: SeasonFinaleEvidence;
   SeasonLabel: string;
   Title: string;
   Year: number;
@@ -2231,6 +2232,7 @@ export type ReleaseWorkflowCapabilityTracker = Readonly<{
 export type ReleaseWorkflowCurrent = Readonly<{
   audioAnalysis?: AudioAnalysisResult | null;
   catalog?: TrackerCatalogSnapshot | null;
+  clientRetryResult?: UploadResult | null;
   continuation: WorkflowContinuation;
   corrections?: ReleaseCorrectionsSnapshot | null;
   descriptions?: DescriptionSet | null;
@@ -2690,6 +2692,16 @@ export type ScreenshotSelection = Readonly<{
   Index: number;
   Source: string;
   TimestampSeconds: number;
+}>;
+
+export type SeasonFinaleEvidence = Readonly<{
+  AirDate: string;
+  AiredAt: string;
+  Episode: number;
+  Reason: string;
+  Season: number;
+  Source: string;
+  Status: MetadataEvidenceStatus;
 }>;
 
 export type SelectReleaseWorkflowHDRComparisonRequest = Readonly<{

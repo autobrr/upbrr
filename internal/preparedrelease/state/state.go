@@ -268,6 +268,7 @@ type State struct {
 	EpisodeInt                           int
 	MultipleEpisodes                     bool
 	EpisodeCoverage                      api.EpisodeCoverage
+	SeasonFinale                         api.SeasonFinaleEvidence
 	SeasonStr                            string
 	EpisodeStr                           string
 	TVDBAiredDate                        string

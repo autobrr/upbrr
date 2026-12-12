@@ -417,32 +417,16 @@ func (m *Module) settleRecoveryActions(ctx context.Context, ownerID string, work
 			continue
 		}
 		settledCount++
+		prior, hasUploadResult := clientInjectionResultForAction(state, action)
 		switch {
 		case action.EffectKind == api.WorkflowExternalEffectTrackerSubmission && retainedSubmissionConfirmsAction(&state, action):
 			// A completed effect can precede a failed workflow save; replay keeps
 			// its accepted result and registered authority rather than invalidating them.
 		case action.EffectKind == api.WorkflowExternalEffectImageHosting:
 			finishUnavailableImageHostingReconciliation(&state.Workflow, action)
-		case action.EffectKind == api.WorkflowExternalEffectClientInjection &&
-			strings.HasPrefix(action.EffectScopeID, "upload:") && state.Workflow.UploadResult != nil:
-			priorRef := *state.Workflow.UploadResult
-			prior, ok := state.UploadResults[priorRef.ID]
-			if !ok || prior.Revision != priorRef.Revision {
-				invalidateUploadPlan(&state.Workflow)
-				break
-			}
-			for _, result := range prior.Results {
-				if !slices.ContainsFunc(result.Failures, func(failure api.WorkflowFailure) bool {
-					return failure.Failure.Code == api.OperationFailureUnknownOutcome &&
-						failure.Failure.Operation == api.OperationKindClientInjection && failure.Resource == action.EffectScopeID
-				}) {
-					continue
-				}
-				action.TrackerID = result.TrackerID
-				if _, err := m.reconcileClientInjectionResult(ownerID, &state, nextRevision, now, action); err != nil {
-					return false, fmt.Errorf("release workflow settle discarded client injection: %w", err)
-				}
-				break
+		case hasUploadResult:
+			if _, err := m.reconcileClientInjectionResult(ownerID, &state, nextRevision, now, prior, action); err != nil {
+				return false, fmt.Errorf("release workflow settle discarded client injection: %w", err)
 			}
 		default:
 			if state.Workflow.DryRun != nil {
@@ -468,7 +452,7 @@ func (m *Module) settleRecoveryActions(ctx context.Context, ownerID string, work
 		})
 	}
 	if settledCount != 0 {
-		if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, now); err != nil {
+		if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, state.DryRuns, now); err != nil {
 			return false, fmt.Errorf("release workflow settle private authority: %w", err)
 		}
 		state.Workflow.Revision = nextRevision

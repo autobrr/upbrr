@@ -2289,3 +2289,30 @@ func TestWorkflowDebugResolutionRefreshesValidationButRetainsPolicyFailure(t *te
 		}
 	}
 }
+
+func TestWorkflowUploadExecutionMapsRuleExpiredToConfirmationRequired(t *testing.T) {
+	t.Parallel()
+
+	execution := &workflowUploadExecution{
+		plan: &workflowRetainedUploadPlanFake{
+			results: []trackers.RetainedTrackerResult{{
+				Tracker: "BLU",
+				Failure: &trackers.TrackerFailure{
+					Tracker: "BLU",
+					Code:    trackers.SubmissionFailureCodeRuleExpired,
+					Message: "Individual episode upload is ineligible after the 2-hour post-finale window.",
+				},
+			}},
+		},
+	}
+	results, err := execution.Execute(t.Context(), []api.TrackerID{"BLU"})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(results) != 1 || results[0].SubmissionStatus != api.StageStatusFailed ||
+		len(results[0].Failures) != 1 ||
+		results[0].Failures[0].Failure.Code != api.OperationFailureConfirmationRequired ||
+		results[0].Failures[0].Failure.Recovery != api.OperationRecoveryReviewAgain {
+		t.Fatalf("mapped rule_expired result = %#v", results)
+	}
+}
