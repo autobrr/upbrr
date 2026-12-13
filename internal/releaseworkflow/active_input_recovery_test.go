@@ -1095,12 +1095,20 @@ func TestClientInjectionRecoveryPreservesSubmittedTracker(t *testing.T) {
 		expectedFailureCode api.OperationFailureCode
 		newResult           bool
 		manual              bool
+		staleProjection     bool
 	}{
 		{
 			name:                "published unknown outcome",
 			priorFailureCode:    api.OperationFailureUnknownOutcome,
 			expectedFailureCode: api.OperationFailureMissingExactTorrent,
 			newResult:           true,
+		},
+		{
+			name:                "published unknown outcome beside an expired tracker",
+			priorFailureCode:    api.OperationFailureUnknownOutcome,
+			expectedFailureCode: api.OperationFailureMissingExactTorrent,
+			newResult:           true,
+			staleProjection:     true,
 		},
 		{
 			name:                "interrupted client retry",
@@ -1193,6 +1201,15 @@ func TestClientInjectionRecoveryPreservesSubmittedTracker(t *testing.T) {
 				t.Fatalf("valid prior result: %v", err)
 			}
 			state.UploadResults[prior.ID] = prior
+			wantStatus := api.WorkflowStatusCompleted
+			if test.staleProjection {
+				wantStatus = api.WorkflowStatusActive
+				state.Projections[prior.ProjectionSet.ID] = api.TrackerReleaseProjectionSet{
+					ID:       prior.ProjectionSet.ID,
+					Revision: prior.ProjectionSet.Revision,
+					Status:   api.StageStatusStale,
+				}
+			}
 			if err := repository.Save(ctx, testOwnerID, previousRevision, state); err != nil {
 				t.Fatal(err)
 			}
@@ -1239,7 +1256,7 @@ func TestClientInjectionRecoveryPreservesSubmittedTracker(t *testing.T) {
 			}
 			if state.Workflow.UploadResult == nil || (state.Workflow.UploadResult.ID != prior.ID) != test.newResult ||
 				len(state.Workflow.RequiredActions) != 0 || len(state.Workflow.Failures) != 0 ||
-				state.Workflow.Status != api.WorkflowStatusCompleted {
+				state.Workflow.Status != wantStatus {
 				t.Fatalf("settled client workflow = %#v", state.Workflow)
 			}
 			current := state.UploadResults[state.Workflow.UploadResult.ID]

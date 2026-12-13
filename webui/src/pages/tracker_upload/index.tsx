@@ -121,9 +121,6 @@ export default function TrackerUploadPage({ facet }: Props) {
   const failedTrackers = (view.result?.results || [])
     .filter(canRetrySubmission)
     .map((result) => result.trackerId);
-  const clientInjectionFailures = (view.result?.results || [])
-    .filter(canRetryClientInjection)
-    .map((result) => result.trackerId);
 
   const toggleTrackerDetails = (key: string) => {
     setExpandedTrackers((current) => ({ ...current, [key]: !current[key] }));
@@ -211,6 +208,7 @@ export default function TrackerUploadPage({ facet }: Props) {
             type="button"
             disabled={
               view.questionnaireDirty ||
+              Boolean(view.uploadBlockedReason) ||
               view.workflowBusy ||
               view.dryRunStatus === "running" ||
               !hasDryRunCandidate
@@ -224,6 +222,7 @@ export default function TrackerUploadPage({ facet }: Props) {
             type="button"
             disabled={
               view.questionnaireDirty ||
+              Boolean(view.uploadBlockedReason) ||
               view.workflowBusy ||
               !view.mutationsAllowed ||
               uploadRunning ||
@@ -248,17 +247,10 @@ export default function TrackerUploadPage({ facet }: Props) {
               Retry failed uploads
             </button>
           ) : null}
-          {clientInjectionFailures.length ? (
-            <button
-              className="ghost"
-              type="button"
-              disabled={view.workflowBusy || !view.mutationsAllowed}
-              onClick={() => void facet.retryClientInjection()}
-            >
-              Retry client injection
-            </button>
-          ) : null}
         </div>
+        {view.uploadBlockedReason && !view.workflowBusy ? (
+          <p role="status">{view.uploadBlockedReason}</p>
+        ) : null}
         {view.error ? (
           <p className={pageStyle.error} role="alert">
             {view.error}
@@ -414,44 +406,67 @@ export default function TrackerUploadPage({ facet }: Props) {
         </section>
       ) : null}
 
-      {view.result ? (
-        <section className={`${pageStyle.panel} grid gap-2`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2>Workflow upload result</h2>
-            <span className="text-muted-foreground">{view.result.status}</span>
-          </div>
-          {view.result.results.map((result) => (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted p-2 text-foreground"
-              key={result.trackerId}
-            >
-              <span>{result.trackerId}</span>
-              <span
-                className={
-                  result.submissionStatus === "failed" || result.clientInjectionStatus === "failed"
-                    ? "error"
-                    : "muted"
-                }
-              >
-                Submission: {result.submissionStatus || result.status}
-                {" · "}
-                Client injection: {result.clientInjectionStatus || "unavailable"}
-                {result.clientInjectionMessage ? ` · ${result.clientInjectionMessage}` : ""}
-              </span>
-              {result.failures
-                ?.filter((failure) => failure.failure.Message !== result.clientInjectionMessage)
-                .map((failure, index) => (
-                  <p
-                    className={`${pageStyle.error} basis-full`}
-                    key={`${failure.failure.Code}-${index}`}
+      {[view.result, ...view.clientRetryResults].map((upload) => {
+        if (!upload) return null;
+        const clientRetryTrackers = upload.results
+          .filter(canRetryClientInjection)
+          .map((result) => result.trackerId);
+        return (
+          <section className={`${pageStyle.panel} grid gap-2`} key={upload.id}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2>
+                {upload === view.result ? "Workflow upload result" : "Client injection to retry"}
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted-foreground">{upload.status}</span>
+                {clientRetryTrackers.length ? (
+                  <button
+                    className="ghost"
+                    type="button"
+                    disabled={view.workflowBusy || !view.mutationsAllowed}
+                    onClick={() =>
+                      void facet.retryClientInjection({ id: upload.id, revision: upload.revision })
+                    }
                   >
-                    {failure.failure.Message}
-                  </p>
-                ))}
+                    {`Retry client injection (${clientRetryTrackers.join(", ")})`}
+                  </button>
+                ) : null}
+              </div>
             </div>
-          ))}
-        </section>
-      ) : null}
+            {upload.results.map((result) => (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted p-2 text-foreground"
+                key={result.trackerId}
+              >
+                <span>{result.trackerId}</span>
+                <span
+                  className={
+                    result.submissionStatus === "failed" ||
+                    result.clientInjectionStatus === "failed"
+                      ? "error"
+                      : "muted"
+                  }
+                >
+                  Submission: {result.submissionStatus || result.status}
+                  {" · "}
+                  Client injection: {result.clientInjectionStatus || "unavailable"}
+                  {result.clientInjectionMessage ? ` · ${result.clientInjectionMessage}` : ""}
+                </span>
+                {result.failures
+                  ?.filter((failure) => failure.failure.Message !== result.clientInjectionMessage)
+                  .map((failure, index) => (
+                    <p
+                      className={`${pageStyle.error} basis-full`}
+                      key={`${failure.failure.Code}-${index}`}
+                    >
+                      {failure.failure.Message}
+                    </p>
+                  ))}
+              </div>
+            ))}
+          </section>
+        );
+      })}
     </section>
   );
 }

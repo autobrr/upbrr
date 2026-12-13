@@ -288,14 +288,22 @@ func TestPreparedSeasonCorrectionScopesEpisodeEvidence(t *testing.T) {
 			value:  new("2"),
 			season: 2,
 			title:  "The Returning Signal",
-			delta:  map[string]int{"/3/tv/555001/season/2/episode/1": 1, "/v1/search/word:Example Series S02E01": 1},
+			delta: map[string]int{
+				"/3/tv/555001/season/2":                 1,
+				"/3/tv/555001/season/2/episode/1":       1,
+				"/v1/search/word:Example Series S02E01": 1,
+			},
 		},
 		{
 			name:   "change",
 			value:  new("S03"),
 			season: 3,
 			title:  "The Final Signal",
-			delta:  map[string]int{"/3/tv/555001/season/3/episode/1": 1, "/v1/search/word:Example Series S03E01": 1},
+			delta: map[string]int{
+				"/3/tv/555001/season/3":                 1,
+				"/3/tv/555001/season/3/episode/1":       1,
+				"/v1/search/word:Example Series S03E01": 1,
+			},
 		},
 		{
 			name:  "clear",
@@ -408,6 +416,7 @@ func TestPreparedTMDBIDCorrectionRestoresAutomaticEvidence(t *testing.T) {
 		"/3/tv/555002/videos":             1,
 		"/3/tv/555002/keywords":           1,
 		"/3/tv/555002/credits":            1,
+		"/3/tv/555002/season/1":           1,
 		"/3/tv/555002/season/1/episode/1": 1,
 		"/3/tv/555002/images":             1,
 	})
@@ -1498,12 +1507,20 @@ func newCorrectionEvidenceFixtureForSource(t *testing.T, filename string) *corre
 			}
 		case key == "/3/tv/555002":
 			body = `{"id":555002,"name":"Alternate Series","original_name":"Alternate Series","first_air_date":"2026-01-01","original_language":"en","type":"Scripted"}`
+		case key == "/3/tv/555002/season/1":
+			body = `{"id":555210,"season_number":1,"episodes":[{"episode_number":1,"air_date":"2026-01-01"}]}`
 		case key == "/3/tv/555002/season/1/episode/1":
 			body = `{"id":555201,"name":"The Other Signal","season_number":1,"episode_number":1,"air_date":"2026-01-01"}`
 		case key == "/3/tv/555001/season/1":
 			body = `{"id":555010,"season_number":1,"episodes":[{"episode_number":1,"air_date":"2026-01-01"},{"episode_number":2,"air_date":"2026-01-02"},{"episode_number":3,"air_date":"2026-01-03"}]}`
 		case key == "/3/tv/555001/season/2":
 			body = `{"id":555020,"season_number":2,"episodes":[{"episode_number":1,"air_date":"2026-02-01"}]}`
+		case key == "/3/tv/555001/season/3":
+			body = `{"id":555030,"season_number":3,"episodes":[{"episode_number":1,"air_date":"2026-03-01"}]}`
+		case key == "/3/tv/555001/season/4":
+			body = `{"id":555040,"season_number":4,"episodes":[{"episode_number":1,"air_date":"2026-04-01"}]}`
+		case key == "/3/tv/555001/season/5":
+			body = `{"id":555050,"season_number":5,"episodes":[{"episode_number":1,"air_date":"2026-05-05"},{"episode_number":5,"air_date":"2026-05-05"}]}`
 		case key == "/3/tv/555001/season/1/episode/3":
 			body = `{"id":555103,"name":"The Third Signal","season_number":1,"episode_number":3,"air_date":"2026-01-03"}`
 		case key == "/3/tv/555001/season/2/episode/1":
@@ -2354,10 +2371,10 @@ func TestPrepareSelectedSeriesMALDisagreementBlocksSiblings(t *testing.T) {
 		wantIMDb int
 	}{
 		{
-name: "providers agree",
- tvdbMAL: 444,
- wantIMDb: 555002,
-},
+			name:     "providers agree",
+			tvdbMAL:  444,
+			wantIMDb: 555002,
+		},
 		{name: "providers disagree", tvdbMAL: 445},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -2367,10 +2384,10 @@ name: "providers agree",
 			fixture.tvdb = tvdb.NewClient(fixture.http, nil, "synthetic-api-key", "")
 			fixture.tvdbRemoteIDs = fmt.Sprintf(`[{"id":"%d","sourceName":"MyAnimeList"},{"id":"tt0555002","sourceName":"IMDB"}]`, test.tvdbMAL)
 			fixture.imdb = &stubIMDB{info: imdb.Info{
-IMDbID: "tt0555002",
- Title: "Example Series",
- Type: "tvSeries",
-}}
+				IMDbID: "tt0555002",
+				Title:  "Example Series",
+				Type:   "tvSeries",
+			}}
 			input := fixture.input
 			input.Instructions.Identity = api.ExternalIDOverrides{
 				TMDBID:   new(555001),
@@ -2408,11 +2425,11 @@ func TestPrepareTVDBDerivedTMDBCannotCorroborateMALWithDailyMapping(t *testing.T
 	}{
 		{name: "TMDB supplied by TVDB", wantRank: "none"},
 		{
-name: "manual TMDB",
- manualTMDB: new(555001),
- wantMAL: 445,
- wantRank: "S02",
-},
+			name:       "manual TMDB",
+			manualTMDB: new(555001),
+			wantMAL:    445,
+			wantRank:   "S02",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

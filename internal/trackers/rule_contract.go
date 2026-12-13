@@ -10,13 +10,29 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
 // ValidationContractID versions shared eligibility semantics independently of site policies.
-const ValidationContractID = "tracker-validation-debug-diagnostics-v7"
+const ValidationContractID = "tracker-validation-season-episode-eligibility-v8"
+
+const (
+	// SeasonEpisodeIneligibleRule identifies a single TV episode blocked after the
+	// confirmed season finale grace window on participating trackers.
+	SeasonEpisodeIneligibleRule = "season_episode_ineligible"
+	// SeasonEpisodeGuidanceRule identifies non-blocking season-finale timing or
+	// uncertainty guidance for individual TV episodes.
+	SeasonEpisodeGuidanceRule = "guidance_season_episode_eligibility"
+	// SeasonEpisodeGraceWindow is the eligibility window after a confirmed season
+	// finale airs before individual episode uploads become ineligible.
+	SeasonEpisodeGraceWindow = 2 * time.Hour
+	// SubmissionFailureCodeRuleExpired marks a tracker blocked when a time-sensitive
+	// rule activates before submission without an exact matching waiver.
+	SubmissionFailureCodeRuleExpired = "rule_expired"
+)
 
 // ValidationCheck returns keyed tracker-specific constructibility or policy
 // failures without performing I/O or reading runtime secrets.
@@ -195,6 +211,9 @@ func EvaluatePreparationRules(
 	fallback ValidationPolicyBinding,
 ) ([]api.RuleFailure, error) {
 	ApplyValidationConfig(&subject, input.TrackerConfig)
+	if subject.EvaluatedAt.IsZero() {
+		subject.EvaluatedAt = api.EvaluationTimeFromContext(ctx)
+	}
 	if input.Projection != nil {
 		subject.FinalizedUploadName = input.Projection.UploadReleaseName
 	}
@@ -251,6 +270,7 @@ func FirstBlockingRuleFailure(
 	projection *api.TrackerReleaseProjection,
 ) (*api.RuleFailure, error) {
 	authorized := false
+	priorAuthorizedWithoutExpiry := false
 	if projection != nil && projection.RuleAuthorizationFingerprint != "" {
 		trackerFailures := slices.DeleteFunc(slices.Clone(failures), sharedModifiedReleaseFailure)
 		fingerprint, err := WaivableRuleFailureFingerprint(tracker, trackerFailures)
@@ -260,11 +280,27 @@ func FirstBlockingRuleFailure(
 		authorized = fingerprint != "" &&
 			projection.WaivableRuleFingerprint == fingerprint &&
 			projection.RuleAuthorizationFingerprint == fingerprint
+		if !authorized && slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+			return f.Rule == SeasonEpisodeIneligibleRule && RuleFailureBlocksExecution(f, mode, false)
+		}) {
+			withoutExpiry := slices.DeleteFunc(trackerFailures, func(f api.RuleFailure) bool {
+				return f.Rule == SeasonEpisodeIneligibleRule
+			})
+			priorFP, err := WaivableRuleFailureFingerprint(tracker, withoutExpiry)
+			if err != nil {
+				return nil, err
+			}
+			priorAuthorizedWithoutExpiry = priorFP != "" &&
+				projection.WaivableRuleFingerprint == priorFP &&
+				projection.RuleAuthorizationFingerprint == priorFP
+		}
 	}
 	for index := range failures {
 		ruleAuthorized := authorized
 		if sharedModifiedReleaseFailure(failures[index]) {
 			ruleAuthorized = projection != nil && projection.ModifiedReleaseDecision != nil && *projection.ModifiedReleaseDecision
+		} else if priorAuthorizedWithoutExpiry && failures[index].Rule != SeasonEpisodeIneligibleRule {
+			ruleAuthorized = true
 		}
 		if RuleFailureBlocksExecution(failures[index], mode, ruleAuthorized) {
 			return &failures[index], nil
@@ -332,4 +368,7 @@ type RuleSet struct {
 	BlockGroupUnlessType map[string][]string
 	// RequireSceneNFO requires an NFO for scene releases.
 	RequireSceneNFO bool
+	// BlockPostFinaleEpisodes makes single TV episodes waivably ineligible two
+	// hours after a confirmed season finale airs.
+	BlockPostFinaleEpisodes bool
 }

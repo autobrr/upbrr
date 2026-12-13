@@ -285,6 +285,7 @@ func mapCollectedFacts(meta preparationstate.State) CollectedFacts {
 			AirTimezone:       meta.TVDBAirsTimezone,
 			AirTimezoneSource: meta.TVDBAirsTimezoneSource,
 			DateMatched:       meta.TMDBDateMatch,
+			SeasonFinale:      meta.SeasonFinale,
 		},
 		Media: api.MediaFacts{
 			EditionRuntimeSeconds:                meta.EditionRuntimeSeconds,

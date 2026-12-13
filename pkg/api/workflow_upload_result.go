@@ -88,7 +88,17 @@ func (r UploadTrackerResult) DerivedStatus() StageStatus {
 // offer for this retained result.
 func (r UploadTrackerResult) SubmissionRetryable() bool {
 	return r.EffectiveSubmissionStatus() == StageStatusFailed && !r.hasFailureCode(OperationFailureUnknownOutcome) &&
-		!r.hasFailureCode(OperationFailureReceiptRetention)
+		!r.hasFailureCode(OperationFailureReceiptRetention) && !r.requiresReviewAgain()
+}
+
+func (r UploadTrackerResult) requiresReviewAgain() bool {
+	for _, failure := range r.Failures {
+		if failure.Failure.Code == OperationFailureConfirmationRequired &&
+			failure.Failure.Recovery == OperationRecoveryReviewAgain {
+			return true
+		}
+	}
+	return false
 }
 
 // ClientInjectionRetryable reports whether retained registered-artifact

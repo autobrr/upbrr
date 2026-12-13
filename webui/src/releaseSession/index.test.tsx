@@ -2191,6 +2191,70 @@ describe("useReleaseSession", () => {
     },
   );
 
+  it.each([false, true])(
+    "excludes expired review_again trackers from failed upload retries, with transient sibling=%s",
+    async (withTransient) => {
+      const workflowID = "workflow-expired-retry";
+      const retained = {
+        ...workflowCurrent(workflowID, 7),
+        uploadResult: {
+          id: "expired-result",
+          revision: 1,
+          results: [
+            {
+              trackerId: "ALPHA",
+              status: "failed",
+              submissionStatus: "failed",
+              failures: [
+                {
+                  failure: {
+                    Code: "confirmation_required",
+                    Operation: "upload_execute",
+                    Recovery: "review_again",
+                  },
+                },
+              ],
+            },
+            ...(withTransient
+              ? [{ trackerId: "TL", status: "failed", submissionStatus: "failed" }]
+              : []),
+          ],
+        },
+      } as unknown as ReleaseWorkflowCurrent;
+      const retryFailedUploads = vi.fn(async () => retained);
+      const { result, unmount } = renderHook(useReleaseSession, {
+        wrapper: wrapperFor(
+          portsFor({
+            resumeWorkflowID: workflowID,
+            workflow: workflowPorts({ current: async () => retained, retryFailedUploads }),
+          }),
+        ),
+      });
+      await waitFor(() => expect(result.current.workflow.view.status).toBe("ready"));
+      await act(async () => {
+        expect(await result.current.upload.retry()).toBe(withTransient);
+        expect(await result.current.workflow.retryFailedUploads()).toBe(withTransient);
+      });
+      if (withTransient) {
+        expect(retryFailedUploads).toHaveBeenCalledTimes(2);
+        for (const call of [1, 2]) {
+          expect(retryFailedUploads).toHaveBeenNthCalledWith(
+            call,
+            expect.anything(),
+            { id: "expired-result", revision: 1 },
+            ["TL"],
+            expect.any(Boolean),
+            expect.any(String),
+            expect.any(AbortSignal),
+          );
+        }
+      } else {
+        expect(retryFailedUploads).not.toHaveBeenCalled();
+      }
+      unmount();
+    },
+  );
+
   it.each([true, false])("blocks retained mutation actions with liveTest=%s", async (liveTest) => {
     const workflowID = "workflow-live-test";
     window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);

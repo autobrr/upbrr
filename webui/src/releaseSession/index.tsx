@@ -35,6 +35,7 @@ import type {
   ComparisonSource,
   ComparisonPlan,
   FramePreview,
+  UploadResultRef,
   WorkflowResourceRef,
 } from "../api/generated/release-workflow";
 import type { ReleaseSessionPorts } from "./ports";
@@ -48,7 +49,12 @@ import {
   sessionReducer,
   type SessionState,
 } from "./reducer";
-import { canExecuteUpload, canRetrySubmission, canRetryClientInjection } from "./uploadEligibility";
+import {
+  canExecuteUpload,
+  canRetrySubmission,
+  canRetryClientInjection,
+  clientRetrySources,
+} from "./uploadEligibility";
 import { routeAccess, type TrackerWorkflowRequirements } from "./navigation";
 import {
   cloneIntent,
@@ -3149,8 +3155,41 @@ export function ReleaseSessionProvider({
     );
   });
 
+  const uploadReviewGoal = workflowView.current?.continuation?.availableGoals.find(
+    (goal) => goal.goal === "upload_reviewed",
+  );
+  // A client retry can open Upload before another submission may be prepared.
+  const uploadBlockedReason =
+    workflowView.current?.dryRun || uploadReviewGoal?.available
+      ? ""
+      : uploadReviewGoal?.reason || "Workflow state is not ready yet.";
+
+  const retryClientInjections = async (resultRef?: UploadResultRef): Promise<boolean> => {
+    if (!mutationsAllowed) return false;
+    const sources = clientRetrySources(workflowView.current);
+    const result = resultRef
+      ? sources.find((item) => item.id === resultRef.id && item.revision === resultRef.revision)
+      : sources[0];
+    if (!result) return false;
+    const trackerIDs = result.results.filter(canRetryClientInjection).map((item) => item.trackerId);
+    return runBackendWorkflow((current, commandID, signal) =>
+      activePorts.workflow.retryClientInjections(
+        current,
+        { id: result.id, revision: result.revision },
+        trackerIDs,
+        commandID,
+        signal,
+      ),
+    );
+  };
+
   const runDryRun = async (): Promise<boolean> => {
-    if (!workflowView.current || questionnaireDirty || !hasDryRunCandidate(workflowView.current))
+    if (
+      !workflowView.current ||
+      questionnaireDirty ||
+      uploadBlockedReason ||
+      !hasDryRunCandidate(workflowView.current)
+    )
       return false;
     return runBackendWorkflow((current, commandID, signal) =>
       continueBackendGoal(
@@ -3164,7 +3203,7 @@ export function ReleaseSessionProvider({
   };
 
   const executeExactUpload = async (): Promise<boolean> => {
-    if (!mutationsAllowed || questionnaireDirty) return false;
+    if (!mutationsAllowed || questionnaireDirty || uploadBlockedReason) return false;
     if (
       !workflowView.current ||
       controllers.current.workflow ||
@@ -3302,6 +3341,7 @@ export function ReleaseSessionProvider({
           ),
           Boolean(workflowView.current?.release?.display.hdrTargets?.length),
           workflowView.current?.release?.release ?? null,
+          clientRetrySources(workflowView.current).length > 0,
         );
   const ordinaryMediaGoal = workflowView.current?.continuation.availableGoals.find(
     (goal) => goal.goal === "media_ready",
@@ -3874,24 +3914,7 @@ export function ReleaseSessionProvider({
           ),
         );
       },
-      retryClientInjections: () => {
-        if (!mutationsAllowed) return Promise.resolve(false);
-        const result = workflowView.current?.uploadResult;
-        if (!result) return Promise.resolve(false);
-        const trackerIDs = result.results
-          .filter(canRetryClientInjection)
-          .map((item) => item.trackerId);
-        if (trackerIDs.length === 0) return Promise.resolve(false);
-        return runBackendWorkflow((current, commandID, signal) =>
-          activePorts.workflow.retryClientInjections(
-            current,
-            { id: result.id, revision: result.revision },
-            trackerIDs,
-            commandID,
-            signal,
-          ),
-        );
-      },
+      retryClientInjections,
       invalidateTrackers: (trackerIDs, reason) =>
         runBackendWorkflow((current, commandID, signal) =>
           activePorts.workflow.invalidateTrackers(current, trackerIDs, reason, commandID, signal),
@@ -4703,6 +4726,7 @@ export function ReleaseSessionProvider({
         selectedTrackers: state.selectedTrackers,
         projections: workflowView.current?.projections || null,
         questionnaireDirty,
+        uploadBlockedReason,
         workflowBusy: Boolean(controllers.current.workflow),
         options: uploadOptions,
         liveTest,
@@ -4711,6 +4735,7 @@ export function ReleaseSessionProvider({
         uploadStatus: workflowUploadStatus,
         dryRunResult: workflowView.current?.dryRun || null,
         result: workflowView.current?.uploadResult || null,
+        clientRetryResults: workflowView.current?.clientRetryResults || [],
         trackerOutcomes: workflowView.current?.continuation?.trackerOutcomes || [],
         submissionExclusions: workflowView.current?.workflow.submissionExclusions || [],
         error: workflowView.failure?.Message || workflowView.error || state.uploadError || "",
@@ -4765,23 +4790,7 @@ export function ReleaseSessionProvider({
           ),
         );
       },
-      retryClientInjection: async () => {
-        if (!mutationsAllowed) return false;
-        const result = workflowView.current?.uploadResult;
-        const trackerIDs = (result?.results || [])
-          .filter(canRetryClientInjection)
-          .map((item) => item.trackerId);
-        if (!result || trackerIDs.length === 0) return false;
-        return runBackendWorkflow((current, commandID, signal) =>
-          activePorts.workflow.retryClientInjections(
-            current,
-            { id: result.id, revision: result.revision },
-            trackerIDs,
-            commandID,
-            signal,
-          ),
-        );
-      },
+      retryClientInjection: retryClientInjections,
     },
   };
 

@@ -28,7 +28,7 @@ func Profile() standalone.Profile {
 		DescriptionGroup:          "hdb",
 		UploadContentMode:         trackers.UploadContentModeDescription,
 		ReleaseNamePolicy:         releaseNamePolicy(),
-		Rules:                     &trackers.RuleSet{MinResolution: "720p"},
+		Rules:                     &trackers.RuleSet{MinResolution: "720p", BlockPostFinaleEpisodes: true},
 		ValidationPolicy:          trackers.WithLanguageAssessment(validationPolicy(), languageAssessment),
 		PrepareDescription:        prepareDescription,
 		DescriptionDefaultsLayout: descriptionDefaultsLayout,
