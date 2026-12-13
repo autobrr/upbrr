@@ -196,14 +196,14 @@ func TestDescriptionPreservesComparisonEvidenceMarkup(t *testing.T) {
 }
 
 func TestAppendMissingScreenshotIgnoresComparisonLink(t *testing.T) {
-	screenshot := api.ScreenshotImage{
+	screenshot, _ := oeFullSizeImage(api.ScreenshotImage{
 		WebURL: "https://img.example/full",
 		ImgURL: "https://img.example/thumb.png",
 		RawURL: "https://img.example/full.png",
-	}
+	})
 	comparison := "[spoiler=Comparisons][url=" + screenshot.WebURL + "][img]" + screenshot.RawURL + "[/img][/url][/spoiler]"
 	description := oeAppendMissingScreenshotLinks(comparison, []api.ScreenshotImage{screenshot}, 350)
-	if !strings.Contains(description, comparison) || strings.Count(description, screenshot.RawURL) != 2 || strings.Contains(description, screenshot.ImgURL) {
+	if !strings.Contains(description, comparison) || strings.Count(description, screenshot.RawURL) != 2 || strings.Contains(description, "thumb.png") {
 		t.Fatalf("comparison link satisfied separately selected screenshot or used thumbnail: %q", description)
 	}
 }

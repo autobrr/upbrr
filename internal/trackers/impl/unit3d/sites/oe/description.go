@@ -74,7 +74,7 @@ func buildDescription(
 		cfg,
 		logger,
 		base,
-		descriptionunit3d.FullSizeImages(menuImages),
+		oeFullSizeImages(menuImages),
 		preparedScreenshots,
 	)
 	if err != nil {
@@ -95,7 +95,7 @@ func oeRenderableScreenshots(screenshots []api.ScreenshotImage) ([]api.Screensho
 	prepared := make([]api.ScreenshotImage, 0, len(screenshots))
 	seen := make(map[string]struct{}, len(screenshots))
 	for _, screenshot := range screenshots {
-		key := cmp.Or(strings.TrimSpace(screenshot.RawURL), strings.TrimSpace(screenshot.ImgURL))
+		screenshot, key := oeFullSizeImage(screenshot)
 		if key == "" {
 			continue
 		}
@@ -109,14 +109,32 @@ func oeRenderableScreenshots(screenshots []api.ScreenshotImage) ([]api.Screensho
 		if strings.TrimSpace(screenshot.RawURL) == "" {
 			screenshot.RawURL = key
 		}
-		// OE requires full-size image URLs sized down in BBCode rather than hosted thumbnails.
-		screenshot.ImgURL = key
 		prepared = append(prepared, screenshot)
 	}
 	if len(prepared) < oeMinimumScreenshots {
 		return nil, fmt.Errorf("OE requires at least %d unique renderable screenshots", oeMinimumScreenshots)
 	}
 	return prepared, nil
+}
+
+// oeFullSizeImages applies OE's full-size image policy to disc menu images.
+func oeFullSizeImages(images []api.ScreenshotImage) []api.ScreenshotImage {
+	prepared := make([]api.ScreenshotImage, len(images))
+	for i, image := range images {
+		prepared[i], _ = oeFullSizeImage(image)
+	}
+	return prepared
+}
+
+// oeFullSizeImage embeds the URL that identifies the image: OE requires
+// full-size images sized down in BBCode rather than hosted thumbnails, so the
+// direct RawURL is preferred and the hosted ImgURL remains the fallback.
+func oeFullSizeImage(image api.ScreenshotImage) (api.ScreenshotImage, string) {
+	key := cmp.Or(strings.TrimSpace(image.RawURL), strings.TrimSpace(image.ImgURL))
+	if key != "" {
+		image.ImgURL = key
+	}
+	return image, key
 }
 
 func oeAppendMissingScreenshotLinks(description string, screenshots []api.ScreenshotImage, thumbnailSize int) string {
@@ -138,16 +156,18 @@ func oeAppendMissingScreenshotLinks(description string, screenshots []api.Screen
 			"[url=%s][img=%d]%s[/img][/url]",
 			screenshot.WebURL,
 			thumbnailSize,
-			cmp.Or(strings.TrimSpace(screenshot.RawURL), strings.TrimSpace(screenshot.ImgURL)),
+			screenshot.ImgURL,
 		))
 	}
 	return strings.TrimSpace(description) + "\n\n[center]" + strings.Join(links, "") + "[/center]"
 }
 
+// oeHasLinkedScreenshot reports whether a prepared screenshot already appears
+// as its linked full-size image outside comparison blocks.
 func oeHasLinkedScreenshot(description string, screenshot api.ScreenshotImage) bool {
 	description = comparison.RemoveComparisonBlocks(description)
 	linkPrefix := "[url=" + screenshot.WebURL + "][img"
-	fullURL := cmp.Or(strings.TrimSpace(screenshot.RawURL), strings.TrimSpace(screenshot.ImgURL))
+	fullURL := strings.TrimSpace(screenshot.ImgURL)
 	for remaining := description; ; {
 		start := strings.Index(remaining, linkPrefix)
 		if start < 0 {
