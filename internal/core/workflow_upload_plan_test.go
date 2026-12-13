@@ -2315,4 +2315,40 @@ func TestWorkflowUploadExecutionMapsRuleExpiredToConfirmationRequired(t *testing
 		results[0].Failures[0].Failure.Recovery != api.OperationRecoveryReviewAgain {
 		t.Fatalf("mapped rule_expired result = %#v", results)
 	}
+
+	t.Run("preserves_expiry_failure_when_receipt_retention_also_fails", func(t *testing.T) {
+		t.Parallel()
+
+		execWithReceiptFailure := &workflowUploadExecution{
+			plan: &workflowRetainedUploadPlanFake{
+				results: []trackers.RetainedTrackerResult{{
+					Tracker:               "BLU",
+					SubmissionOutcome:     submission.NotSent,
+					SubmissionReceiptID:   "eff-blu-expired",
+					SubmissionOperationID: "op-blu-expired",
+					ReceiptFailure: &trackers.TrackerFailure{
+						Tracker: "BLU",
+						Code:    "receipt_retention",
+						Message: "disk full",
+					},
+					Failure: &trackers.TrackerFailure{
+						Tracker: "BLU",
+						Code:    trackers.SubmissionFailureCodeRuleExpired,
+						Message: "Individual episode upload is ineligible after the 2-hour post-finale window.",
+					},
+				}},
+			},
+		}
+		got, err := execWithReceiptFailure.Execute(t.Context(), []api.TrackerID{"BLU"})
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if len(got) != 1 || got[0].SubmissionStatus != api.StageStatusFailed || got[0].SubmissionRetryable() ||
+			len(got[0].Failures) != 2 ||
+			got[0].Failures[0].Failure.Code != api.OperationFailureReceiptRetention ||
+			got[0].Failures[1].Failure.Code != api.OperationFailureConfirmationRequired ||
+			got[0].Failures[1].Failure.Recovery != api.OperationRecoveryReviewAgain {
+			t.Fatalf("combined receipt+expiry result = %#v", got)
+		}
+	})
 }

@@ -411,20 +411,22 @@ describe("App shell", () => {
           createdAt: "2026-08-05T00:00:00Z",
           updatedAt: "2026-08-05T00:00:00Z",
         },
-        clientRetryResult: {
-          id: "earlier-result",
-          revision: 5,
-          status: "partial",
-          results: [
-            {
-              trackerId: "AITHER",
-              status: "partial",
-              submissionStatus: "completed",
-              clientInjectionStatus: "failed",
-              clientFailureCode: "client_injection_failed",
-            },
-          ],
-        },
+        clientRetryResults: [
+          {
+            id: "earlier-result",
+            revision: 5,
+            status: "partial",
+            results: [
+              {
+                trackerId: "AITHER",
+                status: "partial",
+                submissionStatus: "completed",
+                clientInjectionStatus: "failed",
+                clientFailureCode: "client_injection_failed",
+              },
+            ],
+          },
+        ],
       } as unknown as ReleaseWorkflowCurrent;
       setAppRequestHandlerForTests(async (method, body) => {
         if (method === "GetActiveInput")
@@ -457,7 +459,9 @@ describe("App shell", () => {
       await waitFor(() => expect(upload).toBeEnabled());
       fireEvent.click(upload);
 
-      const retryButton = await screen.findByRole("button", { name: "Retry client injection" });
+      const retryButton = await screen.findByRole("button", {
+        name: "Retry client injection (AITHER)",
+      });
       expect(screen.getByText(reason)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Run dry run" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Start upload" })).toBeDisabled();
@@ -471,6 +475,102 @@ describe("App shell", () => {
             retry: {
               result: { id: "earlier-result", revision: 5 },
               trackerIds: ["AITHER"],
+            },
+          }),
+        ),
+      );
+    },
+  );
+
+  it.each(["current_and_detached", "two_detached"] as const)(
+    "retries the earlier BETA client injection when ALPHA remains failed (%s)",
+    async (mode) => {
+      const retry = vi.fn();
+      const sourcePath = "/media/Example.Movie.2026.1080p-GRP.mkv";
+      const alphaResult = {
+        id: "alpha-result",
+        revision: 6,
+        status: "partial",
+        results: [
+          {
+            trackerId: "ALPHA",
+            status: "partial",
+            submissionStatus: "completed",
+            clientInjectionStatus: "failed",
+            clientFailureCode: "client_injection_failed",
+          },
+        ],
+      };
+      const betaResult = {
+        id: "beta-result",
+        revision: 3,
+        status: "partial",
+        results: [
+          {
+            trackerId: "BETA",
+            status: "partial",
+            submissionStatus: "completed",
+            clientInjectionStatus: "failed",
+            clientFailureCode: "client_injection_failed",
+          },
+        ],
+      };
+      const current = {
+        continuation: {
+          availableGoals: [
+            { goal: "upload_reviewed", available: false, reasonCode: "descriptions_required" },
+          ],
+          trackerOutcomes: [{ trackerId: "ALPHA", uploadEligibility: "eligible" }],
+        },
+        workflow: {
+          id: "workflow-multi-client-retry",
+          revision: 8,
+          status: "blocked",
+          factInstructions: { id: "facts-multi-client-retry", revision: 1 },
+          createdAt: "2026-08-05T00:00:00Z",
+          updatedAt: "2026-08-05T00:00:00Z",
+        },
+        ...(mode === "current_and_detached"
+          ? { uploadResult: alphaResult, clientRetryResults: [betaResult] }
+          : { clientRetryResults: [alphaResult, betaResult] }),
+      } as unknown as ReleaseWorkflowCurrent;
+      setAppRequestHandlerForTests(async (method, body) => {
+        if (method === "GetActiveInput")
+          return {
+            state: "ready",
+            revision: 1,
+            inputId: "input-multi-client-retry",
+            sourceVersion: "source-one",
+            sourcePath,
+            current,
+          };
+        if (method === "GetApplicationInfo") return applicationInfo();
+        if (method === "GetConfig" || method === "GetDefaultConfig") return "{}";
+        if (method === "ListTrackerCatalog") return trackerCatalog();
+        if (method === "RetryReleaseWorkflowClientInjection") {
+          retry(body);
+          return current;
+        }
+        throw new Error(`unexpected app request: ${method}`);
+      });
+      render(createElement(App));
+      const upload = await screen.findByRole("button", { name: "Upload" });
+      await waitFor(() => expect(upload).toBeEnabled());
+      fireEvent.click(upload);
+
+      const betaRetryButton = await screen.findByRole("button", {
+        name: "Retry client injection (BETA)",
+      });
+      expect(screen.getByRole("button", { name: "Retry client injection (ALPHA)" })).toBeEnabled();
+      await waitFor(() => expect(betaRetryButton).toBeEnabled());
+      fireEvent.click(betaRetryButton);
+      await waitFor(() =>
+        expect(retry).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            workflowId: "workflow-multi-client-retry",
+            retry: {
+              result: { id: "beta-result", revision: 3 },
+              trackerIds: ["BETA"],
             },
           }),
         ),

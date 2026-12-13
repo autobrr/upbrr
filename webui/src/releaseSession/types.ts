@@ -58,6 +58,7 @@ import type {
   TrackerProjectionInstructions,
   UploadDryRunResult,
   UploadResult,
+  UploadResultRef,
   WorkflowOperationItem,
 } from "../api/generated/release-workflow";
 
@@ -517,8 +518,8 @@ export type UploadFacet = Readonly<{
     uploadStatus: FacetStatus;
     dryRunResult: UploadDryRunResult | null;
     result: UploadResult | null;
-    /** Earlier upload outcomes that still allow only a client injection retry. */
-    clientRetryResult: UploadResult | null;
+    /** Earlier upload outcomes that still allow only a client injection retry, newest first. */
+    clientRetryResults: readonly UploadResult[];
     /** Backend-owned per-tracker downstream decision; never derived in views. */
     trackerOutcomes: readonly TrackerLaneOutcome[];
     /** Backend evidence for tracker lanes excluded because submission was already recorded. */
@@ -531,7 +532,7 @@ export type UploadFacet = Readonly<{
   start(): Promise<boolean>;
   cancel(): Promise<boolean>;
   retry(): Promise<boolean>;
-  retryClientInjection(): Promise<boolean>;
+  retryClientInjection(resultRef?: UploadResultRef): Promise<boolean>;
 }>;
 
 /** Authoritative backend workflow state and intent-only transition methods. */
@@ -563,7 +564,7 @@ export type WorkflowFacet = Readonly<{
   confirmAction(action: RequiredAction, confirmed?: boolean): Promise<boolean>;
   /** Settles the current torrent-source decision without submitting an upload. */
   retryFailedUploads(): Promise<boolean>;
-  retryClientInjections(): Promise<boolean>;
+  retryClientInjections(resultRef?: UploadResultRef): Promise<boolean>;
   invalidateTrackers(trackerIDs: readonly string[], reason: string): Promise<boolean>;
 }>;
 

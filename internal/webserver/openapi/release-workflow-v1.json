@@ -8926,15 +8926,11 @@
               }
             ]
           },
-          "clientRetryResult": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/UploadResult"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "clientRetryResults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UploadResult"
+            }
           },
           "continuation": {
             "$ref": "#/components/schemas/WorkflowContinuation"

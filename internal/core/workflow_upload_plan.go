@@ -1600,7 +1600,21 @@ func (e *workflowUploadExecution) Execute(
 				}
 			case submission.NotSent, submission.Rejected:
 				outcome.SubmissionStatus = api.StageStatusFailed
-				if result.Failure != nil {
+				if result.Failure != nil && result.Failure.Code == trackers.SubmissionFailureCodeRuleExpired {
+					message := strings.TrimSpace(logging.SanitizeMessage(result.Failure.Message))
+					if message == "" {
+						message = "Tracker upload failed. Review the tracker result and retry after correcting the failure."
+					}
+					outcome.Failures = append(outcome.Failures, api.WorkflowFailure{
+						TrackerID: trackerID,
+						Failure: api.OperationFailure{
+							Code:      api.OperationFailureConfirmationRequired,
+							Operation: api.OperationKindUploadExecute,
+							Message:   message,
+							Recovery:  api.OperationRecoveryReviewAgain,
+						},
+					})
+				} else if result.Failure != nil {
 					outcome.Failures[0].Failure.Message += " " + logging.SanitizeMessage(result.Failure.Message)
 				}
 			case submission.Unknown:

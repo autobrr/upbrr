@@ -2849,7 +2849,7 @@ func (m *Module) Current(ctx context.Context, ownerID string, workflowID api.Wor
 	if ref := state.Workflow.UploadResult; ref != nil {
 		result.UploadResult = currentSnapshot(state.UploadResults, ref.ID)
 	}
-	result.ClientRetryResult = m.detachedClientRetryResult(ownerID, state)
+	result.ClientRetryResults = m.detachedClientRetries(ownerID, state)
 	result.Continuation = projectWorkflowContinuationForState(result, &state, m.clock.Now().UTC())
 	result.Workflow.RequiredActions = append(
 		[]api.RequiredAction(nil),
@@ -8833,6 +8833,9 @@ func (m *Module) executeUploads(
 		if len(expiredTrackers) > 0 {
 			staleProjections := markStaleTrackerProjections(state, expiredTrackers, nextRevision, now, true)
 			setWorkflowStageStatus(&state.Workflow, api.StageStatusStale, nil, expiredFailures)
+			if _, ok := api.AsOperationFailure(err); !ok {
+				return CommandResult{Projections: staleProjections}, api.NewOperationError(expiredFailures[0].Failure, err)
+			}
 			return CommandResult{Projections: staleProjections}, err
 		}
 		return CommandResult{}, err
@@ -9147,7 +9150,10 @@ func preparedUploadsForRetriedResult(state *State, result api.UploadResult) (pre
 }
 
 func uploadResultMatchesCurrent(result api.UploadResult, workflow api.ReleaseWorkflow) bool {
-	return workflow.TrackerProjections != nil && result.ProjectionSet == *workflow.TrackerProjections &&
+	return workflow.UploadResult != nil &&
+		result.ID == workflow.UploadResult.ID &&
+		result.Revision == workflow.UploadResult.Revision &&
+		workflow.TrackerProjections != nil && result.ProjectionSet == *workflow.TrackerProjections &&
 		uploadResultDownstreamMatchesCurrent(result, workflow)
 }
 
@@ -9362,17 +9368,17 @@ func uploadResultHasUnsupersededClientRetry(state State, result api.UploadResult
 	})
 }
 
-// detachedClientRetryResult projects the newest same-generation result that the
-// workflow no longer references but whose exact registered torrents can still be
-// injected. Other tracker outcomes are dropped so they cannot look current.
-func (m *Module) detachedClientRetryResult(ownerID string, state State) *api.UploadResult {
+// detachedClientRetries projects all same-generation results that the workflow
+// no longer references whose exact registered torrents can still be injected,
+// ordered newest first. Other tracker outcomes are dropped so they cannot look current.
+func (m *Module) detachedClientRetries(ownerID string, state State) []api.UploadResult {
 	if state.Workflow.Status == api.WorkflowStatusCanceled {
 		return nil
 	}
-	var newest *api.UploadResult
+	now := m.clock.Now().UTC()
+	var results []api.UploadResult
 	for _, result := range state.UploadResults {
 		if ref := state.Workflow.UploadResult; (ref != nil && ref.ID == result.ID) ||
-			(newest != nil && newest.Revision > result.Revision) ||
 			!uploadResultMatchesCurrentReleaseGeneration(state, result) {
 			continue
 		}
@@ -9385,13 +9391,16 @@ func (m *Module) detachedClientRetryResult(ownerID string, state State) *api.Upl
 		if len(result.Results) == 0 {
 			continue
 		}
-		if _, ok := m.registeredArtifactAuthority(ownerID, state.Workflow.ID, result.ID, m.clock.Now().UTC()); !ok {
+		if _, ok := m.registeredArtifactAuthority(ownerID, state.Workflow.ID, result.ID, now); !ok {
 			continue
 		}
 		result.Status = derivedUploadResultStatus(result.Results)
-		newest = &result
+		results = append(results, result)
 	}
-	return newest
+	slices.SortFunc(results, func(a, b api.UploadResult) int {
+		return cmp.Or(cmp.Compare(b.Revision, a.Revision), cmp.Compare(a.ID, b.ID))
+	})
+	return results
 }
 
 func retainedSameGenerationUploadResultCurrent(result *api.WorkflowOperationResult, state State) bool {
@@ -10028,7 +10037,8 @@ func (m *Module) resolveAction(
 				return CommandResult{}, err
 			}
 			resolvedUploadResult = &reconciled
-		} else {
+		} else if action.EffectKind != api.WorkflowExternalEffectClientInjection ||
+			!strings.HasPrefix(action.EffectScopeID, "upload:") {
 			invalidateUploadPlan(&state.Workflow)
 		}
 		state.Workflow.Failures = slices.DeleteFunc(state.Workflow.Failures, func(failure api.WorkflowFailure) bool {

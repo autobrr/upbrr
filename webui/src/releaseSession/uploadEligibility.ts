@@ -5,6 +5,7 @@ import type {
   ReleaseWorkflowCurrent,
   TrackerLaneOutcome,
   UploadDryRunResult,
+  UploadResult,
   UploadTrackerResult,
 } from "../api/generated/release-workflow";
 
@@ -51,10 +52,12 @@ export function canRetryClientInjection(result: UploadTrackerResult): boolean {
   );
 }
 
-/** Picks the current upload, then an earlier one, that still allows a client-only retry. */
-export function clientRetrySource(current: ReleaseWorkflowCurrent | null | undefined) {
-  return [current?.uploadResult, current?.clientRetryResult].find((result) =>
-    result?.results.some(canRetryClientInjection),
+/** Returns the current upload and any earlier detached uploads that still allow a client-only retry. */
+export function clientRetrySources(
+  current: ReleaseWorkflowCurrent | null | undefined,
+): UploadResult[] {
+  return [current?.uploadResult, ...(current?.clientRetryResults ?? [])].filter(
+    (result): result is UploadResult => Boolean(result?.results.some(canRetryClientInjection)),
   );
 }
 

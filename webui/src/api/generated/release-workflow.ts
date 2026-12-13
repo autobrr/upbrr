@@ -2232,7 +2232,7 @@ export type ReleaseWorkflowCapabilityTracker = Readonly<{
 export type ReleaseWorkflowCurrent = Readonly<{
   audioAnalysis?: AudioAnalysisResult | null;
   catalog?: TrackerCatalogSnapshot | null;
-  clientRetryResult?: UploadResult | null;
+  clientRetryResults?: readonly UploadResult[];
   continuation: WorkflowContinuation;
   corrections?: ReleaseCorrectionsSnapshot | null;
   descriptions?: DescriptionSet | null;

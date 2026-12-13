@@ -35,6 +35,7 @@ import type {
   ComparisonSource,
   ComparisonPlan,
   FramePreview,
+  UploadResultRef,
   WorkflowResourceRef,
 } from "../api/generated/release-workflow";
 import type { ReleaseSessionPorts } from "./ports";
@@ -52,7 +53,7 @@ import {
   canExecuteUpload,
   canRetrySubmission,
   canRetryClientInjection,
-  clientRetrySource,
+  clientRetrySources,
 } from "./uploadEligibility";
 import { routeAccess, type TrackerWorkflowRequirements } from "./navigation";
 import {
@@ -3163,9 +3164,12 @@ export function ReleaseSessionProvider({
       ? ""
       : uploadReviewGoal?.reason || "Workflow state is not ready yet.";
 
-  const retryClientInjections = async (): Promise<boolean> => {
+  const retryClientInjections = async (resultRef?: UploadResultRef): Promise<boolean> => {
     if (!mutationsAllowed) return false;
-    const result = clientRetrySource(workflowView.current);
+    const sources = clientRetrySources(workflowView.current);
+    const result = resultRef
+      ? sources.find((item) => item.id === resultRef.id && item.revision === resultRef.revision)
+      : sources[0];
     if (!result) return false;
     const trackerIDs = result.results.filter(canRetryClientInjection).map((item) => item.trackerId);
     return runBackendWorkflow((current, commandID, signal) =>
@@ -3337,7 +3341,7 @@ export function ReleaseSessionProvider({
           ),
           Boolean(workflowView.current?.release?.display.hdrTargets?.length),
           workflowView.current?.release?.release ?? null,
-          Boolean(clientRetrySource(workflowView.current)),
+          clientRetrySources(workflowView.current).length > 0,
         );
   const ordinaryMediaGoal = workflowView.current?.continuation.availableGoals.find(
     (goal) => goal.goal === "media_ready",
@@ -4731,7 +4735,7 @@ export function ReleaseSessionProvider({
         uploadStatus: workflowUploadStatus,
         dryRunResult: workflowView.current?.dryRun || null,
         result: workflowView.current?.uploadResult || null,
-        clientRetryResult: workflowView.current?.clientRetryResult || null,
+        clientRetryResults: workflowView.current?.clientRetryResults || [],
         trackerOutcomes: workflowView.current?.continuation?.trackerOutcomes || [],
         submissionExclusions: workflowView.current?.workflow.submissionExclusions || [],
         error: workflowView.failure?.Message || workflowView.error || state.uploadError || "",

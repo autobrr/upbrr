@@ -121,9 +121,6 @@ export default function TrackerUploadPage({ facet }: Props) {
   const failedTrackers = (view.result?.results || [])
     .filter(canRetrySubmission)
     .map((result) => result.trackerId);
-  const hasClientInjectionRetry = [view.result, view.clientRetryResult].some((upload) =>
-    upload?.results.some(canRetryClientInjection),
-  );
 
   const toggleTrackerDetails = (key: string) => {
     setExpandedTrackers((current) => ({ ...current, [key]: !current[key] }));
@@ -248,16 +245,6 @@ export default function TrackerUploadPage({ facet }: Props) {
               onClick={() => void facet.retry()}
             >
               Retry failed uploads
-            </button>
-          ) : null}
-          {hasClientInjectionRetry ? (
-            <button
-              className="ghost"
-              type="button"
-              disabled={view.workflowBusy || !view.mutationsAllowed}
-              onClick={() => void facet.retryClientInjection()}
-            >
-              Retry client injection
             </button>
           ) : null}
         </div>
@@ -419,14 +406,32 @@ export default function TrackerUploadPage({ facet }: Props) {
         </section>
       ) : null}
 
-      {[view.result, view.clientRetryResult].map((upload) =>
-        upload ? (
+      {[view.result, ...view.clientRetryResults].map((upload) => {
+        if (!upload) return null;
+        const clientRetryTrackers = upload.results
+          .filter(canRetryClientInjection)
+          .map((result) => result.trackerId);
+        return (
           <section className={`${pageStyle.panel} grid gap-2`} key={upload.id}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2>
                 {upload === view.result ? "Workflow upload result" : "Client injection to retry"}
               </h2>
-              <span className="text-muted-foreground">{upload.status}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted-foreground">{upload.status}</span>
+                {clientRetryTrackers.length ? (
+                  <button
+                    className="ghost"
+                    type="button"
+                    disabled={view.workflowBusy || !view.mutationsAllowed}
+                    onClick={() =>
+                      void facet.retryClientInjection({ id: upload.id, revision: upload.revision })
+                    }
+                  >
+                    {`Retry client injection (${clientRetryTrackers.join(", ")})`}
+                  </button>
+                ) : null}
+              </div>
             </div>
             {upload.results.map((result) => (
               <div
@@ -460,8 +465,8 @@ export default function TrackerUploadPage({ facet }: Props) {
               </div>
             ))}
           </section>
-        ) : null,
-      )}
+        );
+      })}
     </section>
   );
 }

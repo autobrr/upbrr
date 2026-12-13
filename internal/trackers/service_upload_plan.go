@@ -289,7 +289,7 @@ func (s *Service) prepareUploadPlans(
 			slot.plan = plan.withLiveTestPolicy(s.liveTest).withExecutionMode(mode)
 			if rules, hasRules := s.registry.LookupRules(tracker); hasRules && rules.BlockPostFinaleEpisodes {
 				slot.recheckPreSubmission = func(checkCtx context.Context, now time.Time) (*api.RuleFailure, error) {
-					return s.recheckPreSubmissionRules(checkCtx, input, now)
+					return recheckPreSubmissionRules(checkCtx, input, now)
 				}
 			}
 			slots[idx] = slot
@@ -1040,21 +1040,11 @@ enqueue:
 	}
 }
 
-// submissionFenceAuthority binds one exact prepared submission scope to the
-// canonical registered tracker site. Tracker credentials deliberately do not
-// participate in the site identity.
-func (s *Service) recheckPreSubmissionRules(
+func recheckPreSubmissionRules(
 	ctx context.Context,
 	input PreparationInput,
 	now time.Time,
 ) (*api.RuleFailure, error) {
-	if s == nil || s.registry == nil {
-		return nil, nil
-	}
-	rules, ok := s.registry.LookupRules(input.Tracker)
-	if !ok || !rules.BlockPostFinaleEpisodes {
-		return nil, nil
-	}
 	subject := api.NewTrackerValidationSubject(input.Meta, input.Tracker)
 	subject.EvaluatedAt = now.UTC()
 	seasonFailures := evaluateSeasonEpisodeEligibility(ctx, RuleSubjectFromValidation(subject))
@@ -1068,6 +1058,9 @@ func (s *Service) recheckPreSubmissionRules(
 	return FirstBlockingRuleFailure(input.Tracker, failures, input.ExecutionMode, input.Projection)
 }
 
+// submissionFenceAuthority binds one exact prepared submission scope to the
+// canonical registered tracker site. Tracker credentials deliberately do not
+// participate in the site identity.
 func (s *Service) submissionFenceAuthority(
 	ctx context.Context,
 	meta api.UploadSubject,
