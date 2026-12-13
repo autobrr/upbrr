@@ -346,7 +346,11 @@ func findBTNodeByID(n *html.Node, id string) *html.Node {
 }
 
 func findBTGroupIDs(table *html.Node) (map[int][]string, bool) {
-	base := url.URL{Scheme: "https", Host: siteHost, Path: "/torrents.php"}
+	base := url.URL{
+		Scheme: "https",
+		Host:   siteHost,
+		Path:   "/torrents.php",
+	}
 	groups := make(map[int][]string)
 	valid := true
 	links := findBTAllNodes(table, func(n *html.Node) bool {

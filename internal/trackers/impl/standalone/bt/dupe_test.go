@@ -157,7 +157,11 @@ func TestSearchFailsWhenAuthenticationIsRequired(t *testing.T) {
 		status   int
 	}{
 		{name: "login form on results page", page: login},
-		{name: "forbidden login form on results page", page: login, status: http.StatusForbidden},
+		{
+			name:   "forbidden login form on results page",
+			page:   login,
+			status: http.StatusForbidden,
+		},
 		{name: "redirect from results page to login", redirect: true},
 		{name: "session expires during group search", page: results},
 	} {

@@ -552,8 +552,8 @@
     "sha256": "9fd7c220b81e390707354a4e53eac98ea9588652552567c445c88422bbc7539f"
   },
   "internal/trackers/impl/standalone/bt/dupe.go:dupeSearcher.Search": {
-    "reason": "Detects signed-out and explicit empty search responses without changing the provider-value helpers, manual metadata precedence, or search filters.",
-    "sha256": "81e49d68e9026b06b1a72b6f4da0c44f1c3eb50a87634234191787108d4337a2"
+    "reason": "Search checks the returned term, session and group coverage. It still uses the selected IMDb ID or the reviewed anime title. Clearing the anime title manually still skips the request.",
+    "sha256": "72182644fb0f6119f1c0a66608433955e234446f782187f49fe01ec00dc2fed2"
   },
   "internal/trackers/impl/standalone/bt/media.go:resolveRuntime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
