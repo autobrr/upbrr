@@ -8936,8 +8936,7 @@ func (m *Module) retryFailedUploads(
 	command RetryFailedUploadsCommand,
 ) (CommandResult, error) {
 	prior, ok := state.UploadResults[command.Retry.Result.ID]
-	if !ok || prior.Revision != command.Retry.Result.Revision ||
-		(!uploadResultMatchesCurrent(prior, state.Workflow) && !uploadResultMatchesStaleProjection(prior, *state)) {
+	if !ok || prior.Revision != command.Retry.Result.Revision {
 		return CommandResult{}, fmt.Errorf("%w: prior upload result is stale", ErrInvalidTransition)
 	}
 	failed := make(map[api.TrackerID]struct{})
@@ -9304,8 +9303,15 @@ func (m *Module) clientInjectionReconciliationUnresolved(
 	if _, unresolved := unresolvedClientInjectionResult(state, action); unresolved {
 		return true, nil
 	}
-	// An upload result supersedes a dry run's client injection.
-	if m.durability == nil || (state.Workflow.UploadResult != nil && !strings.HasPrefix(action.EffectScopeID, "upload:")) {
+	if m.durability == nil {
+		return false, nil
+	}
+	// An accepted upload supersedes only its own tracker's dry-run client injection.
+	if ref := state.Workflow.UploadResult; ref != nil &&
+		slices.ContainsFunc(state.UploadResults[ref.ID].Results, func(result api.UploadTrackerResult) bool {
+			return result.EffectiveSubmissionStatus() == api.StageStatusCompleted &&
+				"dry-run:"+string(result.TrackerID) == action.EffectScopeID
+		}) {
 		return false, nil
 	}
 	record, err := m.durability.LoadLatestEffect(ctx, ownerID, state.Workflow.ID, action.EffectKind, action.EffectScopeID, "")
@@ -9508,13 +9514,14 @@ func completeUploadExecutionResults(
 					}},
 				})
 			case api.StageStatusFailed:
-				if len(tracker.Failures) > 0 {
+				// Only an expired rule is a submission failure; a failed dry-run injection is reconciled separately.
+				if _, failures := appendExpiredRuleFailures(nil, nil, tracker.TrackerID, tracker.Failures); len(failures) > 0 {
 					completed = append(completed, api.UploadTrackerResult{
 						TrackerID:             tracker.TrackerID,
 						Status:                api.StageStatusFailed,
 						SubmissionStatus:      api.StageStatusFailed,
 						ClientInjectionStatus: api.StageStatusPending,
-						Failures:              slices.Clone(tracker.Failures),
+						Failures:              failures,
 					})
 				}
 			case api.StageStatusPending, api.StageStatusQueued, api.StageStatusReady, api.StageStatusStale,
@@ -10059,7 +10066,8 @@ func (m *Module) resolveAction(
 				return CommandResult{}, err
 			}
 			resolvedUploadResult = &reconciled
-		} else if action.EffectKind != api.WorkflowExternalEffectClientInjection || dryRunReportsUnknownInjection(*state, action.EffectScopeID) {
+		} else if action.EffectKind != api.WorkflowExternalEffectClientInjection ||
+			(state.Workflow.UploadResult == nil && dryRunReportsUnknownInjection(*state, action.EffectScopeID)) {
 			invalidateUploadPlan(&state.Workflow)
 		}
 		state.Workflow.Failures = slices.DeleteFunc(state.Workflow.Failures, func(failure api.WorkflowFailure) bool {

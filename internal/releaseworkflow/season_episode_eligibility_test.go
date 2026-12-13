@@ -1279,9 +1279,11 @@ func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		expired bool
+		upload  bool
 	}{
 		{name: "expired dry run then reprojection", expired: true},
 		{name: "unexpired dry run then newer review"},
+		{name: "unexpired dry run then sibling upload", upload: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1294,7 +1296,14 @@ func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
 				cutoff,
 				filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv"),
 				[]api.TrackerID{"ALPHA", "BETA"},
-				nil,
+				func(context.Context, []api.TrackerID) ([]api.UploadTrackerResult, error) {
+					return []api.UploadTrackerResult{{
+						TrackerID:             "ALPHA",
+						Status:                api.StageStatusCompleted,
+						SubmissionStatus:      api.StageStatusCompleted,
+						ClientInjectionStatus: api.StageStatusSkipped,
+					}}, nil
+				},
 			)
 			builder := requireUploadPlanBuilderStub(t, module)
 			build := builder.buildFn
@@ -1312,6 +1321,18 @@ func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
 					if plan.Trackers[i].TrackerID == "BETA" && !options.NoSeed {
 						plan.Trackers[i].ClientInjectionStatus = api.StageStatusFailed
 						plan.Trackers[i].ClientFailureCode = api.OperationFailureUnknownOutcome
+						plan.Trackers[i].Eligible = false
+						plan.Trackers[i].Status = api.StageStatusFailed
+						plan.Trackers[i].Failures = []api.WorkflowFailure{{
+							TrackerID: "BETA",
+							Resource:  "dry-run:BETA",
+							Failure: api.OperationFailure{
+								Code:      api.OperationFailureUnknownOutcome,
+								Operation: api.OperationKindClientInjection,
+								Message:   "Client injection could not be verified.",
+								Recovery:  api.OperationRecoveryConfirm,
+							},
+						}}
 					}
 				}
 				return plan, exec, err
@@ -1346,9 +1367,16 @@ func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
 					TrackerIDs:       []api.TrackerID{"ALPHA", "BETA"},
 				})
 			}
-			if tc.expired {
+			switch {
+			case tc.expired:
 				reproject()
-			} else {
+			case tc.upload:
+				res = executeCommand(t, module, ExecuteUploadsCommand{
+					WorkflowID:       res.Workflow.ID,
+					ExpectedRevision: res.Workflow.Revision,
+					TrackerIDs:       []api.TrackerID{"ALPHA"},
+				})
+			default:
 				res = executeCommand(t, module, DryRunUploadsCommand{
 					WorkflowID:       res.Workflow.ID,
 					ExpectedRevision: res.Workflow.Revision,
@@ -1357,9 +1385,10 @@ func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
 				})
 			}
 			review := res.Workflow.DryRun
+			upload := res.Workflow.UploadResult
 			reconcile := pendingAction(res.Workflow, api.RequiredActionReconcileSubmission, "BETA")
-			if reconcile == nil || res.Workflow.Status != api.WorkflowStatusBlocked || (review == nil) != tc.expired {
-				t.Fatalf("workflow = (%s, review %#v, actions %#v), want blocked on BETA reconciliation", res.Workflow.Status, review, res.Workflow.RequiredActions)
+			if reconcile == nil || res.Workflow.Status != api.WorkflowStatusBlocked || (review == nil) != tc.expired || (upload != nil) != tc.upload {
+				t.Fatalf("workflow = (%s, review %#v, upload %#v, actions %#v), want blocked on BETA reconciliation", res.Workflow.Status, review, upload, res.Workflow.RequiredActions)
 			}
 
 			res = executeCommand(t, module, ResolveActionCommand{
@@ -1373,6 +1402,9 @@ func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
 			})
 			if review != nil && (res.Workflow.DryRun == nil || *res.Workflow.DryRun != *review) {
 				t.Fatalf("review after reconciliation = %#v, want %#v", res.Workflow.DryRun, review)
+			}
+			if upload != nil && (res.Workflow.UploadResult == nil || *res.Workflow.UploadResult != *upload || res.Workflow.Status != api.WorkflowStatusCompleted) {
+				t.Fatalf("workflow after reconciliation = (%s, upload %#v), want completed with %#v", res.Workflow.Status, res.Workflow.UploadResult, upload)
 			}
 			latest, err := module.durability.LoadLatestEffect(t.Context(), testOwnerID, res.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BETA", "")
 			if err != nil || latest.Status != api.WorkflowEffectStatusFailed {
