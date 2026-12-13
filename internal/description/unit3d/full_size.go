@@ -11,23 +11,6 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-// FullSizeImages returns copies of images that embed their direct RawURL
-// instead of a hosted thumbnail. Images without a RawURL are unchanged.
-func FullSizeImages(images []api.ScreenshotImage) []api.ScreenshotImage {
-	if len(images) == 0 {
-		return images
-	}
-	prepared := make([]api.ScreenshotImage, len(images))
-	for i, image := range images {
-		if rawURL := strings.TrimSpace(image.RawURL); rawURL != "" {
-			image.RawURL = rawURL
-			image.ImgURL = rawURL
-		}
-		prepared[i] = image
-	}
-	return prepared
-}
-
 // ReplaceThumbnailURLs swaps the known hosted thumbnails of images for their
 // RawURL inside image tags, so builders that embed full-size images recognize
 // screenshots already present in the description. Unsized [img] tags receive
