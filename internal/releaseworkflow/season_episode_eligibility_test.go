@@ -678,15 +678,19 @@ func TestGatedUploadExpiryPreservesApprovalUnrelatedRetryAndClientRecoveryAfterR
 	t.Parallel()
 	t.Run("reconcile before waiver", func(t *testing.T) {
 		t.Parallel()
-		testGatedUploadExpiryClientRecovery(t, false)
+		testGatedUploadExpiryClientRecovery(t, false, false)
+	})
+	t.Run("reconcile before reprojection", func(t *testing.T) {
+		t.Parallel()
+		testGatedUploadExpiryClientRecovery(t, false, true)
 	})
 	t.Run("waiver and restart before reconcile then new source generation", func(t *testing.T) {
 		t.Parallel()
-		testGatedUploadExpiryClientRecovery(t, true)
+		testGatedUploadExpiryClientRecovery(t, true, false)
 	})
 }
 
-func testGatedUploadExpiryClientRecovery(t *testing.T, waiveAndReset bool) {
+func testGatedUploadExpiryClientRecovery(t *testing.T, waiveAndReset, reconcileFirst bool) {
 	t.Helper()
 
 	finaleAired := time.Date(2026, 5, 20, 1, 0, 0, 0, time.UTC)
@@ -1028,20 +1032,6 @@ func testGatedUploadExpiryClientRecovery(t *testing.T, waiveAndReset bool) {
 	if retriedTL.Projections == nil || retriedTL.Projections.Status != api.StageStatusStale {
 		t.Fatalf("projections after TL retry = %#v, want stale for ALPHA", retriedTL.Projections)
 	}
-	retainedUploadRef := *retriedTL.Workflow.UploadResult
-
-	// Opposite order: user recovers ALPHA FIRST (same-generation reprojection clears downstream refs and surfaces waiver).
-	reprojected := executeCommand(t, module, ProjectTrackersCommand{
-		WorkflowID:       retriedTL.Workflow.ID,
-		ExpectedRevision: retriedTL.Workflow.Revision,
-		TrackerIDs:       []api.TrackerID{"ALPHA", "BETA", "TL"},
-	})
-	if reprojected.Workflow.UploadResult != nil || reprojected.Workflow.Status != api.WorkflowStatusBlocked {
-		t.Fatalf("expected blocked reprojected workflow awaiting ALPHA waiver, got %#v", reprojected.Workflow)
-	}
-	if pendingAction(reprojected.Workflow, api.RequiredActionAuthorizeRules, "ALPHA") == nil {
-		t.Fatalf("expected ALPHA authorize_rules action after reprojection, got %#v", reprojected.Workflow.RequiredActions)
-	}
 	retryBeta := func(workflow api.ReleaseWorkflow, result api.UploadResultRef, key string) RetryClientInjectionsCommand {
 		return RetryClientInjectionsCommand{
 			WorkflowID:       workflow.ID,
@@ -1070,6 +1060,56 @@ func testGatedUploadExpiryClientRecovery(t *testing.T, waiveAndReset bool) {
 			t.Fatalf("client retry readback operation=%#v current=%#v", operation, readback.Operation)
 		}
 		return operation, readback
+	}
+	beforeReprojection := retriedTL.Workflow
+	if reconcileFirst {
+		_, unknown := startRetry(retryBeta(beforeReprojection, *beforeReprojection.UploadResult, "beta-unknown"))
+		reconcile := pendingAction(unknown.Workflow, api.RequiredActionReconcileSubmission, "BETA")
+		if reconcile == nil {
+			t.Fatalf("inconclusive BETA retry offered no reconciliation: %#v", unknown.Workflow)
+		}
+		executeCommand(t, module, ResolveActionCommand{
+			WorkflowID:       unknown.Workflow.ID,
+			ExpectedRevision: unknown.Workflow.Revision,
+			Answer: api.RequiredActionAnswer{
+				ActionID:         reconcile.ID,
+				WorkflowRevision: unknown.Workflow.Revision,
+				SelectedValues:   []string{api.RequiredActionReconcileNotCompleted},
+			},
+		})
+		current, err = module.Current(t.Context(), testOwnerID, unknown.Workflow.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assessment := findGoalAvailability(t, projectWorkflowContinuation(current).AvailableGoals, api.WorkflowGoalTrackersAssessed)
+		if current.Workflow.Status != api.WorkflowStatusActive || !assessment.Available {
+			t.Fatalf("workflow after BETA reconciliation = (%s, assessment %#v), want active with assessment available", current.Workflow.Status, assessment)
+		}
+		beforeReprojection = current.Workflow
+	}
+	retainedUploadRef := *beforeReprojection.UploadResult
+
+	// Reprojecting ALPHA in the same generation clears downstream refs and surfaces its waiver.
+	reprojected := executeCommand(t, module, ProjectTrackersCommand{
+		WorkflowID:       beforeReprojection.ID,
+		ExpectedRevision: beforeReprojection.Revision,
+		TrackerIDs:       []api.TrackerID{"ALPHA", "BETA", "TL"},
+	})
+	if reprojected.Workflow.UploadResult != nil || reprojected.Workflow.Status != api.WorkflowStatusBlocked {
+		t.Fatalf("expected blocked reprojected workflow awaiting ALPHA waiver, got %#v", reprojected.Workflow)
+	}
+	if pendingAction(reprojected.Workflow, api.RequiredActionAuthorizeRules, "ALPHA") == nil {
+		t.Fatalf("expected ALPHA authorize_rules action after reprojection, got %#v", reprojected.Workflow.RequiredActions)
+	}
+	if reconcileFirst {
+		executes := executeCalls
+		retried := executeCommand(t, module, retryBeta(reprojected.Workflow, retainedUploadRef, "beta-confirmed"))
+		if clientRetries != 2 || executeCalls != executes || len(retried.UploadResult.Results) != 1 ||
+			!retried.UploadResult.Results[0].ClientInjected ||
+			pendingAction(retried.Workflow, api.RequiredActionAuthorizeRules, "ALPHA") == nil {
+			t.Fatalf("BETA client retry after reprojection = %#v", retried)
+		}
+		return
 	}
 
 	// BETA's client-only retry must not resubmit, and an inconclusive outcome must stay
@@ -1230,6 +1270,120 @@ func pendingAction(workflow api.ReleaseWorkflow, kind api.RequiredActionKind, tr
 		}
 	}
 	return nil
+}
+
+func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
+	t.Parallel()
+
+	cutoff := time.Date(2026, 5, 20, 3, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		expired bool
+	}{
+		{name: "expired dry run then reprojection", expired: true},
+		{name: "unexpired dry run then newer review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := &mutableClock{now: cutoff.Add(-10 * time.Minute)}
+			module, res := newSeasonEligibilityReadyWorkflow(
+				t,
+				"wf-dry-run-reconcile",
+				clock,
+				cutoff,
+				filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv"),
+				[]api.TrackerID{"ALPHA", "BETA"},
+				nil,
+			)
+			builder := requireUploadPlanBuilderStub(t, module)
+			build := builder.buildFn
+			builder.buildFn = func(
+				ctx context.Context,
+				projections api.TrackerReleaseProjectionSet,
+				dupes api.DupeAssessment,
+				media api.MediaArtifactSet,
+				descriptions api.DescriptionSet,
+				options UploadPlanBuildOptions,
+				now time.Time,
+			) (api.UploadPlan, RetainedUploadExecution, error) {
+				plan, exec, err := build(ctx, projections, dupes, media, descriptions, options, now)
+				for i := range plan.Trackers {
+					if plan.Trackers[i].TrackerID == "BETA" && !options.NoSeed {
+						plan.Trackers[i].ClientInjectionStatus = api.StageStatusFailed
+						plan.Trackers[i].ClientFailureCode = api.OperationFailureUnknownOutcome
+					}
+				}
+				return plan, exec, err
+			}
+			effect, _, err := module.durability.BeginEffect(t.Context(), api.ReleaseWorkflowEffectRecord{
+				OwnerID:             testOwnerID,
+				WorkflowID:          res.Workflow.ID,
+				OperationID:         "op-dry-run-beta",
+				EffectID:            "eff-dry-run-beta",
+				Kind:                string(api.WorkflowExternalEffectClientInjection),
+				ScopeID:             "dry-run:BETA",
+				SemanticFingerprint: testFingerprint(t, "dry-run-beta"),
+				Status:              api.WorkflowEffectStatusStarted,
+				StartedAt:           clock.now,
+				UpdatedAt:           clock.now,
+			})
+			if err != nil {
+				t.Fatalf("BeginEffect: %v", err)
+			}
+			if err := module.durability.MarkOperationEffectsUnknown(t.Context(), testOwnerID, res.Workflow.ID, effect.OperationID, clock.now); err != nil {
+				t.Fatalf("MarkOperationEffectsUnknown: %v", err)
+			}
+			if tc.expired {
+				clock.now = cutoff.Add(5 * time.Minute)
+			}
+			res = executeCommand(t, module, DryRunUploadsCommand{WorkflowID: res.Workflow.ID, ExpectedRevision: res.Workflow.Revision})
+			reproject := func() {
+				t.Helper()
+				res = executeCommand(t, module, ProjectTrackersCommand{
+					WorkflowID:       res.Workflow.ID,
+					ExpectedRevision: res.Workflow.Revision,
+					TrackerIDs:       []api.TrackerID{"ALPHA", "BETA"},
+				})
+			}
+			if tc.expired {
+				reproject()
+			} else {
+				res = executeCommand(t, module, DryRunUploadsCommand{
+					WorkflowID:       res.Workflow.ID,
+					ExpectedRevision: res.Workflow.Revision,
+					ReviewOnly:       true,
+					NoSeed:           true,
+				})
+			}
+			review := res.Workflow.DryRun
+			reconcile := pendingAction(res.Workflow, api.RequiredActionReconcileSubmission, "BETA")
+			if reconcile == nil || res.Workflow.Status != api.WorkflowStatusBlocked || (review == nil) != tc.expired {
+				t.Fatalf("workflow = (%s, review %#v, actions %#v), want blocked on BETA reconciliation", res.Workflow.Status, review, res.Workflow.RequiredActions)
+			}
+
+			res = executeCommand(t, module, ResolveActionCommand{
+				WorkflowID:       res.Workflow.ID,
+				ExpectedRevision: res.Workflow.Revision,
+				Answer: api.RequiredActionAnswer{
+					ActionID:         reconcile.ID,
+					WorkflowRevision: res.Workflow.Revision,
+					SelectedValues:   []string{api.RequiredActionReconcileNotCompleted},
+				},
+			})
+			if review != nil && (res.Workflow.DryRun == nil || *res.Workflow.DryRun != *review) {
+				t.Fatalf("review after reconciliation = %#v, want %#v", res.Workflow.DryRun, review)
+			}
+			latest, err := module.durability.LoadLatestEffect(t.Context(), testOwnerID, res.Workflow.ID, api.WorkflowExternalEffectClientInjection, "dry-run:BETA", "")
+			if err != nil || latest.Status != api.WorkflowEffectStatusFailed {
+				t.Fatalf("BETA receipt after resolve = (%s, %v), want failed", latest.Status, err)
+			}
+			reproject()
+			if action := pendingAction(res.Workflow, api.RequiredActionReconcileSubmission, "BETA"); action != nil {
+				t.Fatalf("resolved BETA reconciliation was re-added: %#v", action)
+			}
+		})
+	}
 }
 
 func newSeasonEligibilityReadyWorkflow(
@@ -1527,8 +1681,9 @@ func TestDirectUploadExpiryPreservesTypedFailureAndMarksProjectionStale(t *testi
 				t.Fatalf("direct expired upload err = %v, want ErrInvalidTransition", err)
 			}
 			opErr, ok := errors.AsType[*api.OperationError](err)
-			if !ok || opErr.Failure().Code != api.OperationFailureConfirmationRequired || opErr.Failure().Recovery != api.OperationRecoveryReviewAgain {
-				t.Fatalf("direct expired upload failure = %#v, want confirmation_required/review_again", err)
+			if !ok || opErr.Failure().Code != api.OperationFailureConfirmationRequired || opErr.Failure().Recovery != api.OperationRecoveryReviewAgain ||
+				opErr.Failure().Operation != api.OperationKindUploadExecute {
+				t.Fatalf("direct expired upload failure = %#v, want upload_execute confirmation_required/review_again", err)
 			}
 			if executeCalls != 0 {
 				t.Fatalf("direct expired upload executed %d times, want 0", executeCalls)
@@ -1633,8 +1788,9 @@ func TestDirectUploadExpiryPersistsRegardlessOfTrackerOrder(t *testing.T) {
 				t.Fatalf("ExecuteUploadsCommand err = %v, want ErrInvalidTransition", err)
 			}
 			failure, ok := api.AsOperationFailure(err)
-			if !ok || failure.Code != api.OperationFailureConfirmationRequired || failure.Recovery != api.OperationRecoveryReviewAgain {
-				t.Fatalf("ExecuteUploadsCommand failure = (%#v, %v), want confirmation_required/review_again", failure, ok)
+			if !ok || failure.Code != api.OperationFailureConfirmationRequired || failure.Recovery != api.OperationRecoveryReviewAgain ||
+				failure.Operation != api.OperationKindUploadExecute {
+				t.Fatalf("ExecuteUploadsCommand failure = (%#v, %v), want upload_execute confirmation_required/review_again", failure, ok)
 			}
 			if tc.requested[0] == "BETA" && !strings.Contains(errors.Unwrap(err).Error(), "BETA") {
 				t.Fatalf("unwrapped cause = %v, want original BETA selection error", errors.Unwrap(err))

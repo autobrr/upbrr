@@ -302,13 +302,8 @@ func (m *Module) publishLegacyRecoveryActions(
 	}
 	if hasPendingRequiredAction(state.Workflow.RequiredActions) {
 		state.Workflow.Status = api.WorkflowStatusBlocked
-	} else if state.Workflow.Status == api.WorkflowStatusBlocked {
-		if state.Workflow.UploadResult != nil {
-			state.Workflow.Status = api.WorkflowStatusCompleted
-		} else {
-			state.Workflow.Status = api.WorkflowStatusActive
-		}
 	}
+	unblockWithoutPendingActions(&state)
 	if err := state.Workflow.Validate(); err != nil {
 		return fmt.Errorf("release workflow validate legacy recovery actions: %w", err)
 	}
@@ -460,13 +455,7 @@ func (m *Module) settleRecoveryActions(ctx context.Context, ownerID string, work
 		for index := range state.Workflow.RequiredActions {
 			state.Workflow.RequiredActions[index].WorkflowRevision = state.Workflow.Revision
 		}
-		if state.Workflow.Status == api.WorkflowStatusBlocked && !hasPendingRequiredAction(state.Workflow.RequiredActions) {
-			if state.Workflow.UploadResult != nil {
-				state.Workflow.Status = api.WorkflowStatusCompleted
-			} else {
-				state.Workflow.Status = api.WorkflowStatusActive
-			}
-		}
+		unblockWithoutPendingActions(&state)
 		state.ProcessEpoch = m.processEpoch
 		if err := state.Workflow.Validate(); err != nil {
 			return false, fmt.Errorf("release workflow validate completed recovery: %w", err)
