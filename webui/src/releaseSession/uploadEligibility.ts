@@ -28,7 +28,11 @@ export function canRetrySubmission(result: UploadTrackerResult): boolean {
   return (
     submissionStatus(result) === "failed" &&
     !hasFailure(result, "unknown_submission_outcome") &&
-    !hasFailure(result, "receipt_retention")
+    !hasFailure(result, "receipt_retention") &&
+    !result.failures?.some(
+      (item) =>
+        item.failure.Code === "confirmation_required" && item.failure.Recovery === "review_again",
+    )
   );
 }
 

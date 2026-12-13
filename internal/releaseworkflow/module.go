@@ -475,7 +475,10 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 			return CommandResult{}, err
 		}
 	}
-	retainClientInjectionReconciliations(&state, priorActions, nextRevision)
+	if err := m.retainClientInjectionReconciliations(ctx, ownerID, &state, priorActions, nextRevision); err != nil {
+		m.cleanupUncommittedResult(ownerID, priorWorkflow, result)
+		return CommandResult{}, err
+	}
 	state.Workflow.Revision = nextRevision
 	state.Workflow.UpdatedAt = now
 	result.Workflow = state.Workflow
@@ -607,7 +610,7 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 
 func retainsExpiredUploadProjection(command mutation, result CommandResult, err error) bool {
 	_, ok := command.(ExecuteUploadsCommand)
-	return ok && isExpiredRuleError(err) && result.Projections != nil && result.Projections.Status == api.StageStatusStale
+	return ok && errors.Is(err, ErrInvalidTransition) && result.Projections != nil && result.Projections.Status == api.StageStatusStale
 }
 
 func retainsStoppedAudioAnalysis(command mutation, result CommandResult) bool {
@@ -3537,6 +3540,16 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 		workflow.TrackerPreflight = nil
 		invalidateDupeAndDownstream(workflow)
 	}
+	retainedClientReconciliations := make(map[api.RequiredActionID]struct{})
+	for _, action := range workflow.RequiredActions {
+		unresolved, err := m.clientInjectionReconciliationUnresolved(ctx, ownerID, *state, action)
+		if err != nil {
+			return err
+		}
+		if unresolved {
+			retainedClientReconciliations[action.ID] = struct{}{}
+		}
+	}
 	workflow.Revision = nextRevision
 	workflow.UpdatedAt = now
 	workflow.RequiredActions = slices.DeleteFunc(workflow.RequiredActions, func(action api.RequiredAction) bool {
@@ -3559,7 +3572,7 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 			if action.EffectKind == api.WorkflowExternalEffectClientInjection && strings.HasPrefix(action.EffectScopeID, "dry-run:") {
 				return false
 			}
-			if _, unresolved := unresolvedClientInjectionResult(*state, action); unresolved {
+			if _, retained := retainedClientReconciliations[action.ID]; retained {
 				return false
 			}
 			return workflow.UploadResult == nil && workflow.Media == nil
@@ -8817,7 +8830,7 @@ func (m *Module) executeUploads(
 			}
 			expiredTrackers, expiredFailures = appendExpiredRuleFailures(expiredTrackers, expiredFailures, tracker.TrackerID, tracker.Failures)
 		}
-		if len(expiredTrackers) > 0 && isExpiredRuleError(err) {
+		if len(expiredTrackers) > 0 {
 			staleProjections := markStaleTrackerProjections(state, expiredTrackers, nextRevision, now, true)
 			setWorkflowStageStatus(&state.Workflow, api.StageStatusStale, nil, expiredFailures)
 			return CommandResult{Projections: staleProjections}, err
@@ -9051,6 +9064,7 @@ func (m *Module) retryClientInjections(
 		byTracker[result.TrackerID] = result
 	}
 	merged := append([]api.UploadTrackerResult(nil), prior.Results...)
+	detached := make([]api.UploadTrackerResult, 0, len(targets))
 	for index, result := range merged {
 		retryResult, exists := byTracker[result.TrackerID]
 		if !exists {
@@ -9060,12 +9074,13 @@ func (m *Module) retryClientInjections(
 		result.ClientInjectionMessage = retryResult.ClientInjectionMessage
 		result.ClientFailureCode = retryResult.ClientFailureCode
 		result.ClientInjected = retryResult.ClientInjected
-		result.Failures = slices.DeleteFunc(result.Failures, func(failure api.WorkflowFailure) bool {
+		result.Failures = slices.DeleteFunc(slices.Clone(result.Failures), func(failure api.WorkflowFailure) bool {
 			return failure.Failure.Operation == api.OperationKindClientInjection
 		})
 		result.Failures = append(result.Failures, retryResult.Failures...)
 		result.Status = result.DerivedStatus()
 		merged[index] = result
+		detached = append(detached, result)
 		delete(byTracker, result.TrackerID)
 	}
 	if len(byTracker) > 0 {
@@ -9076,7 +9091,7 @@ func (m *Module) retryClientInjections(
 		return CommandResult{}, err
 	}
 	if !isCurrentResult {
-		snapshot, err := m.recordUploadResultSnapshot(ctx, ownerID, state, nextRevision, now, prepared, merged, authority)
+		snapshot, err := m.recordUploadResultSnapshot(ctx, ownerID, state, nextRevision, now, prepared, detached, authority)
 		if err != nil {
 			return CommandResult{}, err
 		}
@@ -9258,21 +9273,78 @@ func clientInjectionResultForAction(state State, action api.RequiredAction) (api
 	return result, ok && result.Revision == ref.Revision
 }
 
+func (m *Module) clientInjectionReconciliationUnresolved(
+	ctx context.Context,
+	ownerID string,
+	state State,
+	action api.RequiredAction,
+) (bool, error) {
+	if action.Kind != api.RequiredActionReconcileSubmission ||
+		action.EffectKind != api.WorkflowExternalEffectClientInjection {
+		return false, nil
+	}
+	if state.effectResolution != nil &&
+		state.effectResolution.Kind == action.EffectKind &&
+		state.effectResolution.ScopeID == action.EffectScopeID {
+		return false, nil
+	}
+	if _, unresolved := unresolvedClientInjectionResult(state, action); unresolved {
+		return true, nil
+	}
+	if !strings.HasPrefix(action.EffectScopeID, "upload:") || m.durability == nil {
+		return false, nil
+	}
+	record, err := m.durability.LoadLatestEffect(ctx, ownerID, state.Workflow.ID, action.EffectKind, action.EffectScopeID, "")
+	if errors.Is(err, ErrWorkflowNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("release workflow check unresolved client injection effect: %w", err)
+	}
+	return record.Status == api.WorkflowEffectStatusStarted || record.Status == api.WorkflowEffectStatusUnknown, nil
+}
+
 // retainClientInjectionReconciliations keeps unresolved client injections
 // actionable when a later stage replaces the workflow's required actions.
-func retainClientInjectionReconciliations(state *State, prior []api.RequiredAction, revision api.WorkflowRevision) {
+func (m *Module) retainClientInjectionReconciliations(
+	ctx context.Context,
+	ownerID string,
+	state *State,
+	prior []api.RequiredAction,
+	revision api.WorkflowRevision,
+) error {
+	if state.Workflow.Status == api.WorkflowStatusCanceled {
+		return nil
+	}
 	for _, action := range prior {
-		if _, unresolved := unresolvedClientInjectionResult(*state, action); !unresolved ||
-			action.Status != api.RequiredActionStatusPending ||
+		if action.Status != api.RequiredActionStatusPending ||
 			slices.ContainsFunc(state.Workflow.RequiredActions, func(current api.RequiredAction) bool {
 				return current.EffectKind == action.EffectKind && current.EffectScopeID == action.EffectScopeID
 			}) {
+			continue
+		}
+		unresolved, err := m.clientInjectionReconciliationUnresolved(ctx, ownerID, *state, action)
+		if err != nil {
+			return err
+		}
+		if !unresolved {
 			continue
 		}
 		action.WorkflowRevision = revision
 		state.Workflow.RequiredActions = append(state.Workflow.RequiredActions, action)
 		blockOnPendingActions(&state.Workflow)
 	}
+	return nil
+}
+
+func hasPendingClientInjectionReconciliation(actions []api.RequiredAction, trackerID api.TrackerID) bool {
+	scopeID := "upload:" + string(trackerID)
+	return slices.ContainsFunc(actions, func(action api.RequiredAction) bool {
+		return action.Kind == api.RequiredActionReconcileSubmission &&
+			action.Status == api.RequiredActionStatusPending &&
+			action.EffectKind == api.WorkflowExternalEffectClientInjection &&
+			action.EffectScopeID == scopeID
+	})
 }
 
 // blockOnPendingActions preserves the already-uploaded terminal state, which is
@@ -9305,8 +9377,10 @@ func (m *Module) detachedClientRetryResult(ownerID string, state State) *api.Upl
 			continue
 		}
 		result.Results = slices.DeleteFunc(slices.Clone(result.Results), func(tracker api.UploadTrackerResult) bool {
+			trackerID := normalizeDownstreamTrackerID(tracker.TrackerID)
 			return !tracker.ClientInjectionRetryable() ||
-				uploadResultTrackerSuperseded(state, result, normalizeDownstreamTrackerID(tracker.TrackerID))
+				uploadResultTrackerSuperseded(state, result, trackerID) ||
+				hasPendingClientInjectionReconciliation(state.Workflow.RequiredActions, trackerID)
 		})
 		if len(result.Results) == 0 {
 			continue
@@ -9999,12 +10073,13 @@ func (m *Module) reconcileClientInjectionResult(
 		return api.UploadResult{}, err
 	}
 	authority, authorityAvailable := m.registeredArtifactAuthority(ownerID, state.Workflow.ID, prior.ID, now)
+	isCurrentResult := state.Workflow.UploadResult != nil && state.Workflow.UploadResult.ID == prior.ID
 	snapshot := prior
 	snapshot.ID = api.UploadResultID(id)
 	snapshot.Revision = nextRevision
 	snapshot.CreatedAt = now
 	snapshot.Results = append([]api.UploadTrackerResult(nil), prior.Results...)
-	updated := false
+	var detached []api.UploadTrackerResult
 	for index, result := range snapshot.Results {
 		result.Failures = append([]api.WorkflowFailure(nil), result.Failures...)
 		failureUpdated := false
@@ -10035,12 +10110,15 @@ func (m *Module) reconcileClientInjectionResult(
 		result.ClientInjectionStatus = api.StageStatusFailed
 		result.Status = result.DerivedStatus()
 		snapshot.Results[index] = result
-		updated = true
+		detached = append(detached, result)
 	}
-	if !updated {
+	if len(detached) == 0 {
 		// An interrupted retry can persist its effect before publishing a new
 		// aggregate. Its prior submitted result remains authoritative.
 		return prior, nil
+	}
+	if !isCurrentResult {
+		snapshot.Results = detached
 	}
 	snapshot.Status = derivedUploadResultStatus(snapshot.Results)
 	if err := snapshot.Validate(); err != nil {
@@ -10058,7 +10136,7 @@ func (m *Module) reconcileClientInjectionResult(
 		}
 	}
 	state.UploadResults[snapshot.ID] = snapshot
-	if ref := state.Workflow.UploadResult; ref != nil && ref.ID == prior.ID {
+	if isCurrentResult {
 		state.Workflow.UploadResult = &api.UploadResultRef{ID: snapshot.ID, Revision: snapshot.Revision}
 	}
 	return snapshot, nil

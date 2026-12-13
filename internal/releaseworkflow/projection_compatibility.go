@@ -4,7 +4,6 @@
 package releaseworkflow
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -108,15 +107,6 @@ func markStaleTrackerProjections(
 func isExpiredRuleFailure(failure api.WorkflowFailure) bool {
 	return failure.Failure.Code == api.OperationFailureConfirmationRequired &&
 		failure.Failure.Recovery == api.OperationRecoveryReviewAgain
-}
-
-func isExpiredRuleError(err error) bool {
-	if !errors.Is(err, ErrInvalidTransition) {
-		return false
-	}
-	failure, ok := api.AsOperationFailure(err)
-	return ok && failure.Code == api.OperationFailureConfirmationRequired &&
-		failure.Recovery == api.OperationRecoveryReviewAgain
 }
 
 func dryRunHasExpiredRuleFailure(snapshot api.UploadDryRunResult) bool {

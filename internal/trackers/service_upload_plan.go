@@ -288,9 +288,8 @@ func (s *Service) prepareUploadPlans(
 			slot.torrentPath = trackerMeta.TorrentPath
 			slot.plan = plan.withLiveTestPolicy(s.liveTest).withExecutionMode(mode)
 			if rules, hasRules := s.registry.LookupRules(tracker); hasRules && rules.BlockPostFinaleEpisodes {
-				recheckInput := input
 				slot.recheckPreSubmission = func(checkCtx context.Context, now time.Time) (*api.RuleFailure, error) {
-					return s.recheckPreSubmissionRules(checkCtx, recheckInput, now)
+					return s.recheckPreSubmissionRules(checkCtx, input, now)
 				}
 			}
 			slots[idx] = slot
