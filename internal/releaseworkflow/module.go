@@ -8973,8 +8973,13 @@ func (m *Module) retryFailedUploads(
 		return CommandResult{}, err
 	}
 	defer func() { _ = prepared.execution.Release() }()
-	retried, executionErr := prepared.execution.Execute(ctx, prepared.trackerIDs)
-	retried = completeUploadExecutionResults(prepared.plan.Trackers, retried, executionErr, prepared.trackerIDs)
+	// The plan is already scoped to the retry targets. Record failures even if none are ready.
+	trackerIDs, executionErr := validateUploadExecutionTrackerIDs(prepared.plan.Trackers, nil)
+	var retried []api.UploadTrackerResult
+	if len(trackerIDs) > 0 {
+		retried, executionErr = prepared.execution.Execute(ctx, trackerIDs)
+	}
+	retried = completeUploadExecutionResults(prepared.plan.Trackers, retried, executionErr, trackerIDs)
 	byTracker := make(map[api.TrackerID]api.UploadTrackerResult, len(retried))
 	for _, result := range retried {
 		byTracker[result.TrackerID] = result
@@ -9357,16 +9362,6 @@ func (m *Module) retainClientInjectionReconciliations(
 	return nil
 }
 
-func hasPendingClientInjectionReconciliation(actions []api.RequiredAction, trackerID api.TrackerID) bool {
-	scopeID := "upload:" + string(trackerID)
-	return slices.ContainsFunc(actions, func(action api.RequiredAction) bool {
-		return action.Kind == api.RequiredActionReconcileSubmission &&
-			action.Status == api.RequiredActionStatusPending &&
-			action.EffectKind == api.WorkflowExternalEffectClientInjection &&
-			action.EffectScopeID == scopeID
-	})
-}
-
 // blockOnPendingActions preserves the already-uploaded terminal state, which is
 // the only record that no tracker remains to project.
 func blockOnPendingActions(workflow *api.ReleaseWorkflow) {
@@ -9412,9 +9407,15 @@ func (m *Module) detachedClientRetries(ownerID string, state State) []api.Upload
 		}
 		result.Results = slices.DeleteFunc(slices.Clone(result.Results), func(tracker api.UploadTrackerResult) bool {
 			trackerID := normalizeDownstreamTrackerID(tracker.TrackerID)
+			scopeID := "upload:" + string(trackerID)
 			return !tracker.ClientInjectionRetryable() ||
 				uploadResultTrackerSuperseded(state, result, trackerID) ||
-				hasPendingClientInjectionReconciliation(state.Workflow.RequiredActions, trackerID)
+				slices.ContainsFunc(state.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+					return action.Kind == api.RequiredActionReconcileSubmission &&
+						action.Status == api.RequiredActionStatusPending &&
+						action.EffectKind == api.WorkflowExternalEffectClientInjection &&
+						action.EffectScopeID == scopeID
+				})
 		})
 		if len(result.Results) == 0 {
 			continue
@@ -9514,8 +9515,14 @@ func completeUploadExecutionResults(
 					}},
 				})
 			case api.StageStatusFailed:
-				// Only an expired rule is a submission failure; a failed dry-run injection is reconciled separately.
-				if _, failures := appendExpiredRuleFailures(nil, nil, tracker.TrackerID, tracker.Failures); len(failures) > 0 {
+				// Dry-run client injection failures belong to the dry run and its reconciliation.
+				if tracker.ClientInjectionStatus == api.StageStatusFailed && tracker.ClientFailureCode != "" {
+					continue
+				}
+				failures := slices.DeleteFunc(slices.Clone(tracker.Failures), func(failure api.WorkflowFailure) bool {
+					return failure.Failure.Operation == api.OperationKindClientInjection
+				})
+				if len(failures) > 0 {
 					completed = append(completed, api.UploadTrackerResult{
 						TrackerID:             tracker.TrackerID,
 						Status:                api.StageStatusFailed,

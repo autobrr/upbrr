@@ -1418,6 +1418,97 @@ func TestUnresolvedDryRunInjectionStaysActionableUntilReconciled(t *testing.T) {
 	}
 }
 
+func TestMixedUploadReportsAndRetriesTrackerPreparationFailure(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.July, 8, 12, 0, 0, 0, time.UTC)
+	var submissions [][]api.TrackerID
+	module, res := newSeasonEligibilityReadyWorkflow(
+		t, "wf-retry-preparation", &mutableClock{now: now}, now.Add(time.Hour),
+		filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p-GRP.mkv"),
+		[]api.TrackerID{"ALPHA", "BETA", "GAMMA"},
+		func(_ context.Context, ids []api.TrackerID) ([]api.UploadTrackerResult, error) {
+			submissions = append(submissions, slices.Clone(ids))
+			return []api.UploadTrackerResult{{
+				TrackerID:             ids[0],
+				Status:                api.StageStatusCompleted,
+				SubmissionStatus:      api.StageStatusCompleted,
+				ClientInjectionStatus: api.StageStatusSkipped,
+			}}, nil
+		},
+	)
+	failure := api.WorkflowFailure{TrackerID: "BETA", Failure: api.OperationFailure{
+		Code:      api.OperationFailureMissingExactTorrent,
+		Operation: api.OperationKindUploadDryRun,
+		Message:   "No exact prepared tracker torrent is available.",
+		Recovery:  api.OperationRecoveryReprepare,
+	}}
+	prepareBeta := false
+	builder := requireUploadPlanBuilderStub(t, module)
+	build := builder.buildFn
+	builder.buildFn = func(ctx context.Context, projections api.TrackerReleaseProjectionSet, dupes api.DupeAssessment,
+		media api.MediaArtifactSet, descriptions api.DescriptionSet, options UploadPlanBuildOptions, now time.Time,
+	) (api.UploadPlan, RetainedUploadExecution, error) {
+		plan, execution, err := build(ctx, projections, dupes, media, descriptions, options, now)
+		for i := range plan.Trackers {
+			tracker := &plan.Trackers[i]
+			if tracker.TrackerID == "BETA" && !prepareBeta {
+				tracker.Eligible, tracker.Status = false, api.StageStatusFailed
+				tracker.TorrentArtifactID, tracker.TorrentFingerprint = "", ""
+				tracker.Failures = []api.WorkflowFailure{failure}
+			}
+			if tracker.TrackerID == "GAMMA" && options.DryRun {
+				tracker.Eligible, tracker.Status = false, api.StageStatusFailed
+				tracker.ClientInjectionStatus = api.StageStatusFailed
+				tracker.ClientFailureCode = api.OperationFailureDryRunClientInjection
+				tracker.ClientInjectionMessage = "Client injection failed. Review client settings and retry."
+				tracker.Failures = []api.WorkflowFailure{{TrackerID: tracker.TrackerID, Failure: api.OperationFailure{
+					Code:      tracker.ClientFailureCode,
+					Operation: api.OperationKindUploadDryRun,
+					Message:   tracker.ClientInjectionMessage,
+					Recovery:  api.OperationRecoveryRetry,
+				}}}
+			}
+		}
+		return plan, execution, err
+	}
+	res = executeCommand(t, module, DryRunUploadsCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+	})
+	res = executeCommand(t, module, ExecuteUploadsCommand{
+		WorkflowID:       res.Workflow.ID,
+		ExpectedRevision: res.Workflow.Revision,
+		NoSeed:           true,
+	})
+	for attempt := range 2 {
+		if res.UploadResult == nil || res.UploadResult.Status != api.StageStatusFailed || len(res.UploadResult.Results) != 2 ||
+			res.UploadResult.Results[0].TrackerID != "ALPHA" || res.UploadResult.Results[0].EffectiveSubmissionStatus() != api.StageStatusCompleted ||
+			res.UploadResult.Results[1].TrackerID != "BETA" || !res.UploadResult.Results[1].SubmissionRetryable() ||
+			!slices.Equal(res.UploadResult.Results[1].Failures, []api.WorkflowFailure{failure}) ||
+			len(submissions) != 1 || !slices.Equal(submissions[0], []api.TrackerID{"ALPHA"}) {
+			t.Fatalf("attempt %d: upload result = %#v, submissions = %v", attempt, res.UploadResult, submissions)
+		}
+		prepareBeta = attempt == 1
+		var retryTargets []api.TrackerID
+		for _, result := range res.UploadResult.Results {
+			if result.SubmissionRetryable() {
+				retryTargets = append(retryTargets, result.TrackerID)
+			}
+		}
+		res = executeCommand(t, module, RetryFailedUploadsCommand{
+			WorkflowID:       res.Workflow.ID,
+			ExpectedRevision: res.Workflow.Revision,
+			NoSeed:           true,
+			Retry:            api.FailedTrackerRetryRef{Result: *res.Workflow.UploadResult, TrackerIDs: retryTargets},
+		})
+	}
+	if res.UploadResult == nil || res.UploadResult.Status != api.StageStatusCompleted || len(res.UploadResult.Results) != 2 ||
+		len(submissions) != 2 || !slices.Equal(submissions[1], []api.TrackerID{"BETA"}) {
+		t.Fatalf("recovered upload result = %#v, submissions = %v", res.UploadResult, submissions)
+	}
+}
+
 func newSeasonEligibilityReadyWorkflow(
 	t *testing.T,
 	wfID api.WorkflowID,
