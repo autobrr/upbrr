@@ -44,8 +44,9 @@ func (b workflowPreflightBuilder) assessTitleSearchRules(
 		}
 		policy := provider.TitleSearchPolicy()
 		trackerSubject := trackers.FilterImportedScreenshotEvidenceForTrackerWithRegistry(b.registry, b.config, string(projection.TrackerID), subject)
-		validation := api.NewTrackerValidationSubject(trackerSubject, string(projection.TrackerID))
 		trackerConfig, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, string(projection.TrackerID))
+		trackerSubject, _ = trackers.ApplyGroupPolicy(trackerConfig, trackerSubject)
+		validation := api.NewTrackerValidationSubject(trackerSubject, string(projection.TrackerID))
 		trackers.ApplyValidationConfig(&validation, trackerConfig)
 		validation.FinalizedUploadName = projection.UploadReleaseName
 		if policy.ID == "" || policy.Required == nil || !policy.Required(validation) {

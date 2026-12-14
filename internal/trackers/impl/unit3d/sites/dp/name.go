@@ -18,7 +18,7 @@ import (
 )
 
 func namePolicy() trackers.ReleaseNamePolicyBinding {
-	return trackers.StructuredReleaseNamePolicy("unit3d/dp/v20", trackers.StructuredNamePolicy{
+	return trackers.StructuredReleaseNamePolicy("unit3d/dp/v21", trackers.StructuredNamePolicy{
 		Defaults: applyDPNameDefaults,
 	})
 }
@@ -37,7 +37,7 @@ func applyDPNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ 
 		return err
 	}
 	if trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
-		return applyDPLegacyAudioLabel(editor, meta)
+		return nil
 	}
 	subject := api.NewTrackerValidationSubject(meta, "DP")
 	label, established, err := audioLabelForFacts(subject)
@@ -107,19 +107,6 @@ func audioLabelRole(label string) api.ReleaseNameRole {
 	return api.NameRoleDualAudio
 }
 
-// applyDPLegacyAudioLabel preserves full-disc behavior outside issue 606.
-func applyDPLegacyAudioLabel(editor *trackers.NameEditor, meta api.UploadSubject) error {
-	if unit3d.IsDiscType(meta.DiscType) {
-		return nil
-	}
-	if label := audioLabel(meta.AudioLanguages); label != "" {
-		if err := editor.Set(api.NameRoleDualAudio, label); err != nil {
-			return fmt.Errorf("preserve DP audio label: %w", err)
-		}
-	}
-	return nil
-}
-
 func applyDPTVDBDisambiguation(editor *trackers.NameEditor, meta api.UploadSubject) error {
 	if unit3d.Category(meta) != "TV" {
 		return nil
@@ -161,28 +148,6 @@ func applyDPTVDBDisambiguation(editor *trackers.NameEditor, meta api.UploadSubje
 		}
 	}
 	return nil
-}
-
-func audioLabel(values []string) string {
-	unique := map[string]struct{}{}
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			unique[strings.ToUpper(value)] = struct{}{}
-		}
-	}
-	switch len(unique) {
-	case 0:
-		return ""
-	case 1:
-		for value := range unique {
-			return value
-		}
-		return ""
-	case 2:
-		return "Dual-Audio"
-	default:
-		return "MULTi"
-	}
 }
 
 // audioLabelForFacts applies established DP rows. A false boolean identifies an

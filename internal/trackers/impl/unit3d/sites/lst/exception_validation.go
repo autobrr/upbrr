@@ -86,6 +86,10 @@ func containerFileSubject(subject api.TrackerValidationSubject, file api.MediaFi
 	if !file.Primary || file.ResourceID == "" || strings.TrimSpace(file.Source) != "" {
 		subject.Source = file.Source
 	}
+	if !file.Primary {
+		// MediaFileFact does not carry per-file 3D evidence; do not borrow primary Is3D.
+		subject.Is3D = ""
+	}
 	subject.VideoCodec, subject.VideoEncoder = file.VideoCodec, file.VideoEncoder
 	subject.MediaFileFacts = api.MediaFileFacts{}
 	subject.HDRFacts = file.HDRFacts
@@ -110,13 +114,20 @@ func singleContainerException(subject api.TrackerValidationSubject) string {
 			return "unresolved_broadcast"
 		}
 	case "mp4":
+		profile, _, _ := strings.Cut(strings.TrimSpace(subject.HDRFacts.DolbyVisionProfile), ".")
 		if strings.EqualFold(subject.Type, "WEBDL") &&
 			(subject.Source == "" || normalizedLSTSource(subject.Source) == "WEBDL" || normalizedLSTSource(subject.Source) == "WEB") &&
 			subject.HDRFacts.Status == api.HDREvidenceComplete &&
-			subject.HDRFacts.DolbyVisionProfile == "5" &&
 			slices.Contains(subject.HDRFacts.Formats, api.HDRFormatDolbyVision) &&
 			len(subject.HDRFacts.Contradictions) == 0 {
-			return "profile5"
+			switch profile {
+			case "5":
+				return "profile5"
+			case "20":
+				if strings.EqualFold(strings.TrimSpace(subject.Is3D), "3D") {
+					return "profile20"
+				}
+			}
 		}
 	}
 	return ""
@@ -214,9 +225,9 @@ func exceptionQuestionKey(subject api.TrackerValidationSubject) string {
 
 func exceptionFingerprint(subject api.TrackerValidationSubject) string {
 	fingerprint, _ := api.CanonicalWorkflowFingerprint(struct {
-		Container, Codec, Encoder string
-		HDR                       api.HDRFacts
-		Files                     api.MediaFileFacts
-	}{subject.Container, subject.VideoCodec, subject.VideoEncoder, subject.HDRFacts, subject.MediaFileFacts})
+		Container, Codec, Encoder, Is3D string
+		HDR                             api.HDRFacts
+		Files                           api.MediaFileFacts
+	}{subject.Container, subject.VideoCodec, subject.VideoEncoder, subject.Is3D, subject.HDRFacts, subject.MediaFileFacts})
 	return string(fingerprint)
 }

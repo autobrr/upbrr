@@ -62,7 +62,11 @@ func TestDuplicateGuidanceRetiresQuestionsAndAnswerAuthority(t *testing.T) {
 	if policy.Questionnaire != nil && len(policy.Questionnaire(trackers.PreparationInput{Meta: meta})) != 0 {
 		t.Fatal("duplicate reassurance questions remain")
 	}
-	want := api.DupeReleaseEvidence{PersonalRelease: true, Group: "GRP"}
+	want := api.DupeReleaseEvidence{
+		PersonalRelease: true,
+		InternalStatus:  "non_internal",
+		Group:           "GRP",
+	}
 	for _, change := range []func(){
 		func() {},
 		func() { meta.Identity.Generation++ },

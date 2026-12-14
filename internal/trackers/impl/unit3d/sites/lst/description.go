@@ -5,6 +5,7 @@ package lst
 
 import (
 	"errors"
+	"fmt"
 	"html"
 	"net/url"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 
 	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
 	"github.com/autobrr/upbrr/internal/metadata/discparse"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -46,6 +48,11 @@ func validateFinalDescription(meta api.UploadSubject, description, mediaInfo, bd
 		}
 		if !descriptionunit3d.ContainsDVDVOBMediaInfoBlock(description, api.NewDescriptionSubject(meta)) {
 			return errors.New("LST: include the main DVD VOB MediaInfo inside its description spoiler")
+		}
+	}
+	if (meta.PersonalRelease || meta.Internal) && !trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
+		if missing := missingSourceDocumentation(meta.Type, description); len(missing) > 0 {
+			return fmt.Errorf("LST: the final description is missing %s", strings.Join(missing, ", "))
 		}
 	}
 	return nil

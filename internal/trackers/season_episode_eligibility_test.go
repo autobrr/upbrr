@@ -246,7 +246,15 @@ func TestSeasonEpisodeEligibilityClockBoundariesAndEdgeCases(t *testing.T) {
 		{
 			name:    "partial season pack preserved",
 			tracker: "BHD",
-			mutate:  func(s *api.RuleSubject) { s.EpisodeCoverage.Part = "Part.1" },
+			mutate: func(s *api.RuleSubject) {
+				s.TVPack = true
+				s.EpisodeInt = 0
+				s.EpisodeCoverage = api.EpisodeCoverage{
+					Status:   api.MetadataEvidenceStatusComplete,
+					Part:     "Part.1",
+					Episodes: []int{1, 2, 3, 4},
+				}
+			},
 		},
 		{
 			name:    "special season zero permitted",
@@ -599,4 +607,123 @@ func TestRetainedPlanRechecksSeasonEpisodeExpiryBeforeSubmission(t *testing.T) {
 		t.Fatal("expected debug retained plan execution to be rejected")
 	}
 	_ = debugPlan.Release()
+}
+
+func TestLSTRetainedPlanRequiresSeasonPackFromFinaleAirtime(t *testing.T) {
+	t.Parallel()
+
+	rules, ok := impl.MustNewRegistry().LookupRules("LST")
+	if !ok {
+		t.Fatal("missing LST rules")
+	}
+	finaleAired := time.Date(2026, 5, 20, 1, 0, 0, 0, time.UTC)
+	sourcePath := filepath.Join(t.TempDir(), "Example.Show.S01E03.1080p.WEB-DL-GRP.mkv")
+	multiEpisode := func(m *api.UploadSubject) { m.EpisodeCoverage.Episodes = []int{3, 4} }
+	partialSeasonFolder := func(m *api.UploadSubject) {
+		m.TVPack = true
+		m.EpisodeInt = 0
+		m.EpisodeCoverage = api.EpisodeCoverage{
+			Status:   api.MetadataEvidenceStatusComplete,
+			Part:     "Part.1",
+			Episodes: []int{1, 2, 3, 4},
+		}
+	}
+	wholeSeasonPack := func(m *api.UploadSubject) {
+		m.TVPack = true
+		m.EpisodeInt = 0
+		m.EpisodeCoverage = api.EpisodeCoverage{
+			Status:   api.MetadataEvidenceStatusComplete,
+			Episodes: []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+		}
+	}
+
+	for _, tc := range []struct {
+		name               string
+		mutate             func(*api.UploadSubject)
+		prepareAt, execute time.Duration
+		approve            bool
+		wantSubmits        int32
+	}{
+		{"unapproved before airtime", nil, -2 * time.Minute, -time.Minute, false, 1},
+		{"unapproved crossing airtime", nil, -time.Minute, 0, false, 0},
+		{"unapproved multi-episode crossing airtime", multiEpisode, -time.Minute, time.Minute, false, 0},
+		{"unapproved partial season folder crossing airtime", partialSeasonFolder, -time.Minute, time.Minute, false, 0},
+		{"approved partial season folder crossing two hours", partialSeasonFolder, time.Minute, 125 * time.Minute, true, 1},
+		{"whole season pack crossing airtime", wholeSeasonPack, -time.Minute, time.Minute, false, 1},
+		{"approved crossing two hours", nil, time.Minute, 125 * time.Minute, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var submits atomic.Int32
+			registry := trackers.NewRegistry()
+			if err := registry.Register(&fakePreSubmitDefinition{
+				name:     "LST",
+				rules:    &rules,
+				onSubmit: func() { submits.Add(1) },
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Config{}
+			cfg.MainSettings.DBPath = filepath.Join(t.TempDir(), "test.db")
+			cfg.Trackers.Trackers = map[string]config.TrackerConfig{"LST": {APIKey: "test-key"}}
+			svc := trackers.NewServiceWithRegistry(cfg, api.NopLogger{}, nil, registry)
+			meta := api.UploadSubject{
+				SourcePath:  sourcePath,
+				Identity:    api.ExternalIdentity{SourcePath: sourcePath, Category: api.CanonicalCategoryTV},
+				SeasonInt:   1,
+				EpisodeInt:  3,
+				Assessments: api.ReleaseAssessments{MediaInfoEncodeSettings: api.EncodeSettingsStatusPresent},
+				SeasonFinale: api.SeasonFinaleEvidence{
+					Status:  api.MetadataEvidenceStatusComplete,
+					Season:  1,
+					Episode: 10,
+					AiredAt: finaleAired.Format(time.RFC3339),
+				},
+			}
+			if tc.mutate != nil {
+				tc.mutate(&meta)
+			}
+			now := finaleAired.Add(tc.prepareAt)
+			ctx := api.WithEvaluationClock(t.Context(), func() time.Time { return now })
+			projection := api.TrackerReleaseProjection{
+				TrackerID:   "LST",
+				DisplayName: "LST",
+				Readiness:   api.ReadinessStatusReady,
+				UploadReady: true,
+				DupeReady:   true,
+			}
+			if tc.approve {
+				subject := api.NewTrackerValidationSubject(meta, "LST")
+				subject.EvaluatedAt = now
+				failures, err := trackers.EvaluateTrackerValidationWithRegistry(ctx, registry, "LST", subject, api.NopLogger{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				fingerprint, err := trackers.WaivableRuleFailureFingerprint("LST", failures)
+				if err != nil || fingerprint == "" {
+					t.Fatalf("fingerprint=%q err=%v", fingerprint, err)
+				}
+				projection.WaivableRuleFingerprint = fingerprint
+				projection.RuleAuthorizationFingerprint = fingerprint
+			}
+			plan, err := svc.PrepareRetainedUploadPlan(ctx, meta, []api.TrackerReleaseProjection{projection}, api.WorkflowExecutionModeNormal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if preps := plan.Preparations(); len(preps) != 1 || preps[0].Failure != nil {
+				t.Fatalf("preparation = %+v, want ready", preps)
+			}
+			now = finaleAired.Add(tc.execute)
+			results, err := plan.Execute(api.WithWorkflowExternalEffectReporter(ctx, &recordingEffectReporter{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(results) != 1 || submits.Load() != tc.wantSubmits {
+				t.Fatalf("submits=%d want=%d results=%+v", submits.Load(), tc.wantSubmits, results)
+			}
+			if tc.wantSubmits == 0 && (results[0].Failure == nil || results[0].Failure.Code != trackers.SubmissionFailureCodeRuleExpired) {
+				t.Fatalf("result = %+v, want rule_expired", results[0])
+			}
+		})
+	}
 }

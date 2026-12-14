@@ -5,6 +5,7 @@ package lst
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/autobrr/upbrr/pkg/api"
@@ -185,6 +186,11 @@ func TestLSTSourceReviewBindsEveryResource(t *testing.T) {
 	if failures := requiredSourceFailures(t, subject); !slices.ContainsFunc(failures, func(f api.RuleFailure) bool { return f.Rule == "lst_resource_encode_resolution_codec" }) {
 		t.Fatalf("secondary encode violation = %#v", failures)
 	}
+	subject.AnimeKnown = true
+	subject.MediaFileFacts.Files[1].Resolution = "1080p"
+	subject.MediaFileFacts.Files[1].VideoEncoder = "av1"
+	subject.MediaFileFacts.Files[1].VideoCodec = "AV1"
+	requireLSTValidationFailure(t, requiredSourceFailures(t, subject), "lst_resource_encode_av1_anime", api.RuleDispositionWaivable, api.MetadataEvidenceStatusComplete)
 }
 
 func TestLSTMeasuredEncoderAndAV1Settings(t *testing.T) {
@@ -206,6 +212,137 @@ func TestLSTMeasuredEncoderAndAV1Settings(t *testing.T) {
 	subject.Assessments.MediaInfoEncodeSettings = api.EncodeSettingsStatusNotApplicable
 	if failures := requiredSourceFailures(t, subject); len(failures) != 0 {
 		t.Fatalf("measured AV1 settings rejected: %#v", failures)
+	}
+	if !slices.ContainsFunc(sourceValidationFailures(subject), func(f api.RuleFailure) bool {
+		return f.Rule == "guidance_lst_encode_av1_anime_evidence" && f.Disposition == api.RuleDispositionAdvisory && f.EvidenceStatus == api.MetadataEvidenceStatusPartial
+	}) {
+		t.Fatalf("unknown-anime AV1 encode omitted classification guidance: %#v", sourceValidationFailures(subject))
+	}
+}
+
+func TestLSTAV1EncodeAnimeOnlyBoundaries(t *testing.T) {
+	t.Parallel()
+
+	subject := reviewedLSTEncode(t)
+	subject.VideoEncoder = "av1"
+	subject.VideoCodec = "AV1"
+	subject.AnimeKnown = true
+	subject.Anime = false
+
+	failures := requiredSourceFailures(t, subject)
+	requireLSTValidationFailure(t, failures, "lst_encode_av1_anime", api.RuleDispositionWaivable, api.MetadataEvidenceStatusComplete)
+
+	nonAnimeKey := sourceQuestionKey(subject, "encode_av1_anime")
+	subject.Anime = true
+	if got := sourceValidationFailures(subject); slices.ContainsFunc(got, func(f api.RuleFailure) bool {
+		return f.Rule == "lst_encode_av1_anime" || f.Rule == "guidance_lst_encode_av1_anime_evidence"
+	}) {
+		t.Fatalf("anime 1080p AV1 encode rejected or flagged: %#v", got)
+	}
+	if nonAnimeKey == sourceQuestionKey(subject, "encode_av1_anime") {
+		t.Fatal("sourceQuestionKey did not bind anime classification")
+	}
+	subject.Anime = false
+	subject.Release.Resolution = "2160p"
+	requireLSTValidationFailure(t, requiredSourceFailures(t, subject), "lst_encode_av1_anime", api.RuleDispositionWaivable, api.MetadataEvidenceStatusComplete)
+
+	// 720p AV1 remains disallowed even for anime, without spurious anime-unknown guidance.
+	for _, animeKnown := range []bool{true, false} {
+		s := reviewedLSTEncode(t)
+		s.Release.Resolution = "720p"
+		s.VideoEncoder = "av1"
+		s.VideoCodec = "AV1"
+		s.AnimeKnown = animeKnown
+		s.Anime = animeKnown
+		all := sourceValidationFailures(s)
+		requireLSTValidationFailure(t, all, "lst_encode_resolution_codec", api.RuleDispositionWaivable, api.MetadataEvidenceStatusComplete)
+		if slices.ContainsFunc(all, func(f api.RuleFailure) bool {
+			return f.Rule == "lst_encode_av1_anime" || f.Rule == "guidance_lst_encode_av1_anime_evidence"
+		}) {
+			t.Fatalf("720p AV1 (animeKnown=%t) emitted redundant anime finding: %#v", animeKnown, all)
+		}
+	}
+
+	// WEB-DL AV1 remains allowed for non-anime titles.
+	webdl := reviewedLSTEncode(t)
+	webdl.Type = "WEBDL"
+	webdl.Source = "WEB-DL"
+	webdl.VideoEncoder = ""
+	webdl.VideoCodec = "AV1"
+	webdl.AnimeKnown = true
+	webdl.Anime = false
+	if got := requiredSourceFailures(t, webdl); len(got) != 0 {
+		t.Fatalf("non-anime AV1 WEB-DL rejected: %#v", got)
+	}
+}
+
+// Known or conflicting finale evidence belongs to the shared season rule, so an
+// ended series must not add a second local warning.
+func TestLSTEndedSeriesFallbackDefersToSeasonFinale(t *testing.T) {
+	t.Parallel()
+
+	const ended, guidance = "lst_finished_season_episode", "guidance_lst_episode_season"
+	partialFolder := func(s *api.TrackerValidationSubject) {
+		s.TVPack = true
+		s.EpisodeInt = 0
+		s.EpisodeCoverage = api.EpisodeCoverage{
+			Status:   api.MetadataEvidenceStatusComplete,
+			Part:     "Part.1",
+			Episodes: []int{1, 2, 3, 4},
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*api.TrackerValidationSubject)
+		want   string
+	}{
+		{"confirmed finale", func(*api.TrackerValidationSubject) {}, ""},
+		{"conflicting finale", func(s *api.TrackerValidationSubject) {
+			s.SeasonFinale = api.SeasonFinaleEvidence{Status: api.MetadataEvidenceStatusContradictory, Season: 1}
+		}, ""},
+		{"complete season", func(s *api.TrackerValidationSubject) { s.EpisodeCoverage.CompleteSeason = true }, ""},
+		{"conflicting coverage", func(s *api.TrackerValidationSubject) {
+			s.EpisodeCoverage.Status = api.MetadataEvidenceStatusContradictory
+		}, guidance},
+		{"date-only finale", func(s *api.TrackerValidationSubject) { s.SeasonFinale.Status = api.MetadataEvidenceStatusPartial }, ended},
+		{"other season finale", func(s *api.TrackerValidationSubject) { s.SeasonFinale.Season = 2 }, ended},
+		{"partial season folder with confirmed finale", partialFolder, ""},
+		{"partial season folder with ended series fallback", func(s *api.TrackerValidationSubject) {
+			partialFolder(s)
+			s.SeasonFinale.Status = api.MetadataEvidenceStatusPartial
+		}, ended},
+		{"whole season pack exempt", func(s *api.TrackerValidationSubject) {
+			s.TVPack = true
+			s.EpisodeInt = 0
+			s.SeasonFinale = api.SeasonFinaleEvidence{}
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			subject := exceptionTestSubject(t, "mkv", "WEB-DL", "")
+			subject.Identity.Category = api.CanonicalCategoryTV
+			subject.SeasonInt, subject.EpisodeInt = 1, 3
+			subject.ProviderMetadata = api.SourceScopedMetadata{
+				SourcePath: subject.SourcePath,
+				Generation: subject.Identity.Generation,
+				TVDB:       &api.TVDBMetadata{Status: "Ended"},
+			}
+			subject.SeasonFinale = api.SeasonFinaleEvidence{
+				Status:  api.MetadataEvidenceStatusComplete,
+				Season:  1,
+				Episode: 10,
+			}
+			tc.mutate(&subject)
+			var got []string
+			for _, failure := range sourceValidationFailures(subject) {
+				if failure.Rule == ended || failure.Rule == guidance {
+					got = append(got, failure.Rule)
+				}
+			}
+			if strings.Join(got, ",") != tc.want {
+				t.Fatalf("season findings = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

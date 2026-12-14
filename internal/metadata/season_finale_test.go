@@ -391,7 +391,7 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 		t.Fatalf("single episode SeasonFinale = %+v", got.SeasonFinale)
 	}
 
-	// Season packs and season-0 specials must not attach post-finale episode holds.
+	// Whole season packs and season-0 specials must not attach post-finale episode holds.
 	pack := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
 		SourcePath:        filepath.Join(root, "Example.Series.S01.1080p-GRP"),
 		MediaInfoCategory: "TV",
@@ -400,6 +400,42 @@ func TestApplyTVEpisodeMetadataCollectsSeasonFinaleForSingleEpisodeOnly(t *testi
 	}, ids, &api.SourceScopedMetadata{}, tmdbClient, &stubTVDB{}, tvmazeClient)
 	if pack.SeasonFinale.Status != "" {
 		t.Fatalf("season pack populated SeasonFinale = %+v", pack.SeasonFinale)
+	}
+
+	// Explicit partial-season folders retain season-level finale timing evidence.
+	partial := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
+		SourcePath:        filepath.Join(root, "Example.Series.S01.Part.1.1080p-GRP"),
+		MediaInfoCategory: "TV",
+		SeasonInt:         1,
+		TVPack:            true,
+		EpisodeCoverage: api.EpisodeCoverage{
+			Status:      api.MetadataEvidenceStatusComplete,
+			Part:        "Part.1",
+			Episodes:    []int{1, 2, 3, 4},
+			SeasonKnown: true,
+		},
+	}, ids, &api.SourceScopedMetadata{}, tmdbClient, &stubTVDB{}, tvmazeClient)
+	if partial.SeasonFinale.Status != api.MetadataEvidenceStatusComplete ||
+		partial.SeasonFinale.Season != 1 ||
+		partial.SeasonFinale.Episode != 10 ||
+		partial.SeasonFinale.AiredAt != "2026-05-20T01:00:00Z" {
+		t.Fatalf("partial season SeasonFinale = %+v", partial.SeasonFinale)
+	}
+
+	partialPastFinale := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
+		SourcePath:        filepath.Join(root, "Example.Series.S01.Part.2.1080p-GRP"),
+		MediaInfoCategory: "TV",
+		SeasonInt:         1,
+		TVPack:            true,
+		EpisodeCoverage: api.EpisodeCoverage{
+			Status:      api.MetadataEvidenceStatusComplete,
+			Part:        "Part.2",
+			Episodes:    []int{9, 10, 11},
+			SeasonKnown: true,
+		},
+	}, ids, &api.SourceScopedMetadata{}, tmdbClient, &stubTVDB{}, tvmazeClient)
+	if partialPastFinale.SeasonFinale.Status != api.MetadataEvidenceStatusContradictory {
+		t.Fatalf("partial season past finale SeasonFinale = %+v, want contradictory", partialPastFinale.SeasonFinale)
 	}
 
 	special := svc.applyTVEpisodeMetadata(t.Context(), preparationstate.State{
