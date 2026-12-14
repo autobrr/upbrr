@@ -16,7 +16,7 @@ import (
 )
 
 func releaseNamePolicy() trackers.ReleaseNamePolicyBinding {
-	return trackers.NewReleaseNamePolicy("unit3d/otw/v19", func(input trackers.ReleaseNameInput) (trackers.ResolvedReleaseNames, error) {
+	return trackers.NewReleaseNamePolicy("unit3d/otw/v20", func(input trackers.ReleaseNameInput) (trackers.ResolvedReleaseNames, error) {
 		if input.RequestedName != nil {
 			return trackers.ResolvedReleaseNames{Upload: *input.RequestedName}, nil
 		}
@@ -241,7 +241,7 @@ func otwAudio(meta api.UploadSubject) string {
 		}
 		audio = strings.TrimSpace(marker + " " + audio)
 	} else {
-		audio = metautil.FullDiscNameAudio(audio, meta.ReleaseNameOverrides.DualAudio)
+		audio = metautil.FullDiscNameAudio(audio, meta.ReleaseNameOverrides.DualAudio, meta.GeneratedName)
 	}
 	channels := strings.Join(strings.Fields(meta.Channels), " ")
 	if audio == "" {

@@ -1552,8 +1552,8 @@
     "sha256": "31f03c020b50ac67eecc6fa7d688fb167cb03619651bb0d8b4992339e46e7450"
   },
   "internal/trackers/impl/unit3d/sites/otw/name.go:releaseNamePolicy": {
-    "reason": "Advances OTW release-name policy to v19 to omit automatic full-disc audio markers. Provider/manual title and year precedence and currentness guards are unchanged.",
-    "sha256": "01fed3cc00e25ae734d96705776cf7bd4385ec00a05add24edf344758be5330a"
+    "reason": "Advances the OTW name policy to refresh reviewed full-disc names that omitted a forced Dual-Audio marker. The existing title and year selection honors manual provenance and checks provider currentness.",
+    "sha256": "b7f7b5916224a19a8b5907cbdbdc7db226986456fc58953ab354480e90111432"
   },
   "internal/trackers/impl/unit3d/sites/otw/profile.go:Profile": {
     "reason": "Wires the OTW v7 release-name policy that preserves explicit upload names and finalized manual title, year and edition corrections. Existing TMDB selection, required metadata, language validation, season-zero behavior and duplicate policy remain unchanged.",
@@ -1584,12 +1584,12 @@
     "sha256": "776d1d6fcd4fc8c61202322f9b4388220565bfbb8bb64d8343df6a7b87c0db87"
   },
   "internal/trackers/impl/unit3d/sites/rhd/name.go:buildName": {
-    "reason": "Omits automatic audio markers from full-disc names. Provider/manual title and year precedence and currentness guards are unchanged.",
-    "sha256": "0062e1da6d5b50e84906b8fa0489c24f0e8b8dcdb8e1871410f6a76a82ad6ebb"
+    "reason": "Uses the prepared manual Dual-Audio component for full-disc names. Manual title and year remain authoritative, and the TMDB snapshot must match the source and identity.",
+    "sha256": "2a8a8263e0d78d94364634f9386a6979747bad01113c112124a4a388715853b2"
   },
   "internal/trackers/impl/unit3d/sites/rhd/profile.go:Profile": {
-    "reason": "Advances the RHD name version for full-disc audio markers. Provider/manual title and year precedence is unchanged.",
-    "sha256": "3386d40d92bf1adfd9397542318fd06d5d1032abf06dd897468c7690eb46abfa"
+    "reason": "Advances the RHD name version to refresh reviewed full-disc names that omitted a forced Dual-Audio marker. The bound resolver honors manual title and year precedence.",
+    "sha256": "d65859203f540ba0df7aa85b34ef822ef640c5ffa2dd01fe5108a60b88b43bd2"
   },
   "internal/trackers/impl/unit3d/sites/rmc/name.go:applyRMCNameDefaults": {
     "reason": "Structured-name migration review: current prepared-source/generation provider evidence and manual fact/component precedence are preserved; callers and provider-value helpers were reviewed together.",

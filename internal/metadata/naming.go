@@ -1366,7 +1366,7 @@ func releaseNameRequestFromMeta(meta preparationstate.State, logger api.Logger) 
 
 	audio := meta.Audio
 	if mediafacts.IsFullDisc(meta.DiscType, typeValue) {
-		audio = metautil.FullDiscNameAudio(audio, meta.ReleaseNameOverrides.DualAudio)
+		audio = metautil.FullDiscNameAudio(audio, meta.ReleaseNameOverrides.DualAudio, nil)
 	}
 
 	return api.ReleaseNameRequest{

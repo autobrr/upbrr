@@ -1580,9 +1580,9 @@ func newTestModule(t *testing.T, store Store, collector Collector) *Module {
 	return module
 }
 
-type staticIdentityResolver struct{}
+type staticIdentityResolver struct{ tmdb *api.TMDBMetadata }
 
-func (staticIdentityResolver) Resolve(_ context.Context, request externalidentity.Request) (externalidentity.Result, error) {
+func (r staticIdentityResolver) Resolve(_ context.Context, request externalidentity.Request) (externalidentity.Result, error) {
 	now := time.Now().UTC()
 	identity := api.ExternalIdentity{
 		SourcePath: request.SourcePath,
@@ -1607,6 +1607,7 @@ func (staticIdentityResolver) Resolve(_ context.Context, request externalidentit
 			SourcePath: request.SourcePath,
 			Generation: request.Generation,
 			UpdatedAt:  now,
+			TMDB:       r.tmdb,
 		},
 	}, nil
 }

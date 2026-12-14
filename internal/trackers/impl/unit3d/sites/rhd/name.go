@@ -99,7 +99,7 @@ func buildName(meta api.UploadSubject, _ config.TrackerConfig) string {
 	}
 	parts = append(parts, typeAndSource(meta)...)
 	if trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
-		meta.Audio = metautil.FullDiscNameAudio(meta.Audio, meta.ReleaseNameOverrides.DualAudio)
+		meta.Audio = metautil.FullDiscNameAudio(meta.Audio, meta.ReleaseNameOverrides.DualAudio, meta.GeneratedName)
 	}
 	if meta.Audio != "" {
 		parts = append(parts, meta.Audio)
