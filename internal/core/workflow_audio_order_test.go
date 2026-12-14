@@ -257,9 +257,10 @@ func TestContinueReleaseWorkflowAudioOrderPreservesRequiredGates(t *testing.T) {
 				if current.Projections == nil || len(current.Projections.Projections) != 2 {
 					t.Fatalf("audio order lost tracker projections: %#v", current)
 				}
-				// The CLI gate requires warning acknowledgement before any tracker
-				// advances; WebUI controls allow an eligible sibling to proceed.
-				awaitingPreflight := test.mode == releaseworkflow.TrackerDecisionModePostDupeGate && !test.pack
+				// The CLI pauses for waivable warnings. An ineligible LST release
+				// lets LUME proceed in both decision modes.
+				lstIneligible := test.pack || personal
+				awaitingPreflight := test.mode == releaseworkflow.TrackerDecisionModePostDupeGate && !lstIneligible
 				if awaitingPreflight {
 					if current.Preflight != nil || current.Dupes != nil || len(dupes.projections) != 0 {
 						t.Fatalf("post-dupe mode crossed the warning acknowledgement gate: %#v", current)
@@ -269,43 +270,44 @@ func TestContinueReleaseWorkflowAudioOrderPreservesRequiredGates(t *testing.T) {
 				}
 				for _, projection := range current.Projections.Projections {
 					blocked := projection.TrackerID == "LST"
+					waivable := blocked && !personal
 					wantReadiness := api.ReadinessStatusReady
+					wantDisposition := api.RuleDispositionAdvisory
+					codes := []string{"language_original_order"}
 					if blocked {
 						wantReadiness = api.ReadinessStatusBlocked
-						if test.pack {
+						wantDisposition = api.RuleDispositionWaivable
+						if lstIneligible {
 							wantReadiness = api.ReadinessStatusIneligible
 						}
+						if personal {
+							wantDisposition = api.RuleDispositionStrict
+							codes = append(codes, "language_other_subtitle_default")
+						}
+					} else {
+						codes = append(codes, "language_dub_order")
 					}
 					if projection.Readiness != wantReadiness || projection.DupeReady == blocked ||
-						projection.RuleAuthorizationFingerprint != "" || (projection.WaivableRuleFingerprint != "") != blocked {
+						projection.RuleAuthorizationFingerprint != "" || (projection.WaivableRuleFingerprint != "") != waivable {
 						t.Fatalf("ordering or resource policy changed: %#v", projection)
 					}
-					if projection.TrackerID == "LST" && test.pack && !slices.ContainsFunc(projection.PolicyDecisions, func(decision api.TrackerPolicyDecision) bool {
+					if blocked && test.pack && !slices.ContainsFunc(projection.PolicyDecisions, func(decision api.TrackerPolicyDecision) bool {
 						return decision.Code == "lst_container_evidence" && decision.Disposition == api.RuleDispositionStrict &&
 							decision.EvidenceStatus == api.MetadataEvidenceStatusPartial && decision.Blocking
 					}) {
 						t.Fatalf("uninspected pack lost its required evidence gate: %#v", projection)
 					}
 					for _, decision := range projection.PolicyDecisions {
-						if decision.Blocking && (projection.TrackerID != "LST" ||
-							decision.Code != "language_original_order" && (!test.pack || decision.Code != "lst_container_evidence")) {
+						if decision.Blocking && (!blocked || !slices.Contains(codes, decision.Code) &&
+							(!test.pack || decision.Code != "lst_container_evidence")) {
 							t.Fatalf("unrelated prerequisite masks ordering behavior: %#v", decision)
 						}
 					}
-					codes := []string{"language_original_order"}
-					if projection.TrackerID == "LUME" {
-						codes = append(codes, "language_dub_order")
-					}
 					for _, code := range codes {
-						waivable := projection.TrackerID == "LST"
-						wantDisposition := api.RuleDispositionAdvisory
-						if waivable {
-							wantDisposition = api.RuleDispositionWaivable
-						}
 						if !slices.ContainsFunc(projection.PolicyDecisions, func(decision api.TrackerPolicyDecision) bool {
-							return decision.Code == code && decision.Disposition == wantDisposition && decision.Blocking == waivable
+							return decision.Code == code && decision.Disposition == wantDisposition && decision.Blocking == blocked
 						}) {
-							t.Fatalf("missing expected %s ordering decision: %#v", code, projection)
+							t.Fatalf("missing expected %s presentation decision: %#v", code, projection)
 						}
 					}
 					if guidance := slices.ContainsFunc(projection.PolicyDecisions, func(decision api.TrackerPolicyDecision) bool {
@@ -318,15 +320,14 @@ func TestContinueReleaseWorkflowAudioOrderPreservesRequiredGates(t *testing.T) {
 				if !awaitingPreflight {
 					for _, result := range current.Preflight.Results {
 						wantState := api.TrackerPreflightStateReady
-						if result.TrackerID == "LST" {
-							wantState = api.TrackerPreflightStateActionRequired
-							if test.pack {
-								wantState = api.TrackerPreflightStateFailed
-							}
-						}
 						wantActions := 0
-						if result.TrackerID == "LST" && !test.pack {
-							wantActions = 1
+						if result.TrackerID == "LST" {
+							if lstIneligible {
+								wantState = api.TrackerPreflightStateFailed
+							} else {
+								wantState = api.TrackerPreflightStateActionRequired
+								wantActions = 1
+							}
 						}
 						if result.State != wantState || len(result.RequiredActions) != wantActions {
 							t.Fatalf("audio-order preflight requires action: %#v", result)
@@ -352,21 +353,21 @@ func TestContinueReleaseWorkflowAudioOrderPreservesRequiredGates(t *testing.T) {
 						}
 					}
 				}
-				if !test.pack {
-					var pending api.RequiredAction
-					for _, action := range current.Workflow.RequiredActions {
-						if action.TrackerID == "LST" && action.Kind == api.RequiredActionAuthorizeRules && action.Status == api.RequiredActionStatusPending {
-							pending = action
-						}
-					}
-					if pending.ID == "" {
+				acknowledgement := slices.IndexFunc(current.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+					return action.TrackerID == "LST" && action.Kind == api.RequiredActionAuthorizeRules && action.Status == api.RequiredActionStatusPending
+				})
+				if personal && acknowledgement >= 0 {
+					t.Fatalf("personal release offered a waiver for a strict rule: %#v", current.Workflow.RequiredActions)
+				}
+				if !lstIneligible {
+					if acknowledgement < 0 {
 						t.Fatalf("missing LST warning acknowledgement: %#v", current.Workflow.RequiredActions)
 					}
 					request.IdempotencyKey = "acknowledge-audio-order"
 					request.Intent = api.WorkflowIntent{}
 					request.Authority = &api.WorkflowAuthority{WorkflowID: current.Workflow.ID, ExpectedRevision: current.Workflow.Revision}
 					request.Answers = []api.RequiredActionAnswer{{
-						ActionID:         pending.ID,
+						ActionID:         current.Workflow.RequiredActions[acknowledgement].ID,
 						WorkflowRevision: current.Workflow.Revision,
 						Confirmed:        new(true),
 					}}

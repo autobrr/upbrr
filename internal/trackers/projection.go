@@ -465,8 +465,8 @@ func (r *Registry) ProjectRelease(
 		return projection, failure
 	}
 	projection.NamingFingerprint = projection.ProjectorFingerprint
-	group, sameGroupOnly := TrackerGroupRestriction(input.TrackerConfig, input.Meta.Tag)
-	groupRestriction := DupeGroupRestriction{Enabled: sameGroupOnly, Group: group}
+	reviewInternalAcrossGroups := descriptor.DupePolicy != nil && descriptor.DupePolicy.ReviewInternalAcrossGroups
+	groupRestriction := TrackerGroupRestriction(input.TrackerConfig, input.Meta.Tag, reviewInternalAcrossGroups)
 	var decisionInputs map[string]string
 	if descriptor.DupePolicy != nil && descriptor.DupePolicy.DecisionInputs != nil {
 		decisionInput := input

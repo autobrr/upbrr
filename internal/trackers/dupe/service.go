@@ -967,8 +967,7 @@ func (s *Service) duplicatePolicy(tracker string, meta api.DuplicateSubject) tra
 		policy.SearchScope.MaxPages = 100
 	}
 	if s != nil {
-		group, enabled := trackerspkg.TrackerGroupRestriction(effectiveTrackerConfig(s.cfg, tracker), meta.Tag)
-		policy.GroupRestriction = trackerspkg.DupeGroupRestriction{Enabled: enabled, Group: group}
+		policy.GroupRestriction = trackerspkg.TrackerGroupRestriction(effectiveTrackerConfig(s.cfg, tracker), meta.Tag, policy.ReviewInternalAcrossGroups)
 	}
 	return policy
 }

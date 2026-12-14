@@ -45,14 +45,17 @@ func ResolveGroupPolicy(trackerCfg config.TrackerConfig, meta api.UploadSubject)
 func ApplyGroupPolicy(trackerCfg config.TrackerConfig, meta api.UploadSubject) (api.UploadSubject, GroupPolicyDecision) {
 	decision := ResolveGroupPolicy(trackerCfg, meta)
 	meta.PersonalRelease = decision.PersonalRelease
+	meta.Internal = decision.Internal
 	return meta, decision
 }
 
 // TrackerGroupRestriction reports the normalized group used to suppress
 // confirmed different-group duplicate candidates for one tracker.
-func TrackerGroupRestriction(trackerCfg config.TrackerConfig, tag string) (string, bool) {
+func TrackerGroupRestriction(trackerCfg config.TrackerConfig, tag string, reviewInternalAcrossGroups bool) DupeGroupRestriction {
 	group := NormalizeTrackerReleaseGroup(tag)
-	return group, trackerGroupListContains(trackerCfg.DupeBypassGroups, group) || trackerGroupListContains(trackerCfg.InternalGroups, group)
+	enabled := trackerGroupListContains(trackerCfg.DupeBypassGroups, group) ||
+		!reviewInternalAcrossGroups && trackerGroupListContains(trackerCfg.InternalGroups, group)
+	return DupeGroupRestriction{Enabled: enabled, Group: group}
 }
 
 // NormalizeTrackerReleaseGroup removes one conventional leading hyphen and

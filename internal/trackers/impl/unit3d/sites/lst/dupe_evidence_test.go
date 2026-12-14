@@ -6,6 +6,8 @@ package lst
 import (
 	"testing"
 
+	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/dupe"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -82,6 +84,7 @@ func TestReviewedDuplicateComparison(t *testing.T) {
 		{"equivalent internal coexists", func(c *api.DupeEvidenceContext) {
 			nonInternalCandidate(c)
 			c.Target.Comparisons[0].Quality = "equivalent"
+			c.Target.Comparisons[0].MeaningfulBenefit = "yes"
 		}, api.DupeRelationCoexists},
 		{"new superior internal", func(c *api.DupeEvidenceContext) { nonInternalCandidate(c); c.Target.Evidence.BackCatalogue = "no" }, api.DupeRelationProposedTrumps},
 		{"back catalogue retained", func(c *api.DupeEvidenceContext) { nonInternalCandidate(c); c.Target.Evidence.BackCatalogue = "yes" }, api.DupeRelationCoexists},
@@ -237,10 +240,30 @@ func TestWEBRipComparisonNeverTrumpsWEBDL(t *testing.T) {
 	}
 }
 
-func TestPersonalInternalBenefitIsIndependentOfQuality(t *testing.T) {
+func TestInternalComparisonRetainsDifferentGroupCandidateForReview(t *testing.T) {
+	cfg := config.TrackerConfig{InternalGroups: config.CSVList{"GRP"}}
+	meta, _ := trackers.ApplyGroupPolicy(cfg, api.UploadSubject{Tag: "GRP"})
+	policy := duplicatePolicy()
+	target := lstTarget("Example Movie 2026 1080p WEB-DL H264-GRP", "WEBDL", "1080p", "", "H264", api.HDRFormatSDR)
+	target.Evidence, target.Comparisons = policy.TargetEvidence(meta)
+	candidate := lstCandidate("Example Movie 2026 1080p WEB-DL H264-OTHER", "WEBDL", "1080p", api.HDRFormatSDR)
+	candidate.Evidence = api.DupeReleaseEvidence{InternalStatus: "non_internal", Group: "OTHER"}
+	policy.GroupRestriction = trackers.TrackerGroupRestriction(cfg, meta.Tag, policy.ReviewInternalAcrossGroups)
+	search := dupe.SearchEvidence{Complete: true, WorkScope: dupe.WorkScopeProviderID}
+	got := dupe.Evaluate(target, []dupe.TrackerCandidate{candidate}, *policy, search)
+	if len(got.Candidates) != 1 || got.Candidates[0].Relation != api.DupeRelationManualReview || !got.RequiresAction {
+		t.Fatalf("different-group candidate escaped internal benefit review: %+v", got.Candidates)
+	}
+	cfg.DupeBypassGroups = config.CSVList{"GRP"}
+	policy.GroupRestriction = trackers.TrackerGroupRestriction(cfg, meta.Tag, policy.ReviewInternalAcrossGroups)
+	if got := dupe.Evaluate(target, []dupe.TrackerCandidate{candidate}, *policy, search); got.Candidates[0].Relation != api.DupeRelationCoexists {
+		t.Fatal("explicit group bypass was overridden")
+	}
+}
+
+func TestInternalBenefitIsIndependentOfPersonalStatusAndQuality(t *testing.T) {
 	context := reviewedComparisonContext()
 	nonInternalCandidate(&context)
-	context.Target.Evidence.PersonalRelease = true
 	context.Target.Evidence.BackCatalogue = "no"
 	context.Target.Comparisons[0].Quality = "equivalent"
 	for _, test := range []struct {

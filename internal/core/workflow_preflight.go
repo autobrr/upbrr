@@ -155,8 +155,9 @@ func (b workflowPreflightBuilder) Build(
 				string(projection.TrackerID),
 				checkedSubject,
 			)
-			validationSubject := api.NewTrackerValidationSubject(trackerSubject, string(projection.TrackerID))
 			trackerConfig, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, string(projection.TrackerID))
+			trackerSubject, _ = trackers.ApplyGroupPolicy(trackerConfig, trackerSubject)
+			validationSubject := api.NewTrackerValidationSubject(trackerSubject, string(projection.TrackerID))
 			trackers.ApplyValidationConfig(&validationSubject, trackerConfig)
 			validationSubject.FinalizedUploadName = projection.UploadReleaseName
 			if projection.QuestionnaireAnswers != nil {

@@ -84,9 +84,18 @@ func TestResolveGroupPolicyExplicitPersonalReleaseWins(t *testing.T) {
 
 	no := false
 	yes := true
-	trackerCfg := config.TrackerConfig{PersonalReleaseGroups: config.CSVList{"Mine"}}
-	if got := ResolveGroupPolicy(trackerCfg, api.UploadSubject{Tag: "-Mine", PersonalReleaseOverride: &no}); got.PersonalRelease {
-		t.Fatalf("explicit false did not override group default")
+	trackerCfg := config.TrackerConfig{
+		PersonalReleaseGroups: config.CSVList{"Mine"},
+		InternalGroups:        config.CSVList{"Mine"},
+	}
+	meta := api.UploadSubject{Tag: "-Mine", PersonalReleaseOverride: &no}
+	internal, _ := ApplyGroupPolicy(trackerCfg, meta)
+	ordinary, _ := ApplyGroupPolicy(config.TrackerConfig{}, meta)
+	if got := api.NewTrackerValidationSubject(internal, "INTERNAL"); got.PersonalRelease || !got.Internal {
+		t.Fatal("explicit personal opt-out also removed independent internal status")
+	}
+	if got := api.NewTrackerValidationSubject(ordinary, "ORDINARY"); got.PersonalRelease || got.Internal {
+		t.Fatal("tracker-local group status leaked into another lane")
 	}
 	if got := ResolveGroupPolicy(config.TrackerConfig{}, api.UploadSubject{Tag: "-Other", PersonalReleaseOverride: &yes}); !got.PersonalRelease {
 		t.Fatalf("explicit true was not preserved")

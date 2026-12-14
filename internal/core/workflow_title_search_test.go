@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/dupe"
@@ -109,7 +110,12 @@ func TestWorkflowTitleSearchDecisionsAndChangedEvidence(t *testing.T) {
 				calls:  &calls,
 			}
 			registry := trackers.NewRegistry()
-			validation := trackers.WithLanguageAssessment(trackers.NoExtraValidationPolicy("title-test-v1"), titleSearchTestFailures)
+			validation := trackers.WithLanguageAssessment(trackers.NoExtraValidationPolicy("title-test-v1"), func(subject api.TrackerValidationSubject) []api.RuleFailure {
+				if !subject.Internal || subject.PersonalRelease {
+					t.Error("title-evidence reevaluation lost internal status or the explicit personal opt-out")
+				}
+				return titleSearchTestFailures(subject)
+			})
 			if err := registry.RegisterDescriptor(trackers.Descriptor{
 				Name:       "TITLE",
 				Definition: definition,
@@ -117,12 +123,18 @@ func TestWorkflowTitleSearchDecisionsAndChangedEvidence(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			subject := api.UploadSubject{SourcePath: filepath.Join(t.TempDir(), "Example.mkv"), LanguageFacts: api.LanguageFacts{
-				OriginalLanguages:  []string{"Japanese"},
-				ProgrammeLanguages: []string{"Japanese"},
-				AudioStatus:        api.MetadataEvidenceStatusComplete,
-				SubtitleStatus:     api.MetadataEvidenceStatusComplete,
-			}}
+			personal := false
+			subject := api.UploadSubject{
+				SourcePath:              filepath.Join(t.TempDir(), "Example.mkv"),
+				Tag:                     "GRP",
+				PersonalReleaseOverride: &personal,
+				LanguageFacts: api.LanguageFacts{
+					OriginalLanguages:  []string{"Japanese"},
+					ProgrammeLanguages: []string{"Japanese"},
+					AudioStatus:        api.MetadataEvidenceStatusComplete,
+					SubtitleStatus:     api.MetadataEvidenceStatusComplete,
+				},
+			}
 			subject.Identity = api.ExternalIdentity{
 				SourcePath: subject.SourcePath,
 				Generation: 1,
@@ -145,6 +157,12 @@ func TestWorkflowTitleSearchDecisionsAndChangedEvidence(t *testing.T) {
 			}
 			initial := api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{projection}}
 			builder := workflowPreflightBuilder{
+				config: config.Config{Trackers: config.TrackersConfig{Trackers: map[string]config.TrackerConfig{
+					"TITLE": {
+						InternalGroups:        config.CSVList{"GRP"},
+						PersonalReleaseGroups: config.CSVList{"GRP"},
+					},
+				}}},
 				auth:     workflowPreflightAuthFake{},
 				registry: registry,
 				logger:   api.NopLogger{},

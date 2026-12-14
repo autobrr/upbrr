@@ -157,6 +157,7 @@ type ruleFingerprint struct {
 	BlockGroupUnlessType     map[string][]string
 	RequireSceneNFO          bool
 	BlockPostFinaleEpisodes  bool
+	RequirePackAtFinale      bool
 }
 
 func safeRuleFingerprint(rules *RuleSet) *ruleFingerprint {
@@ -184,6 +185,7 @@ func safeRuleFingerprint(rules *RuleSet) *ruleFingerprint {
 		BlockGroupUnlessType:     rules.BlockGroupUnlessType,
 		RequireSceneNFO:          rules.RequireSceneNFO,
 		BlockPostFinaleEpisodes:  rules.BlockPostFinaleEpisodes,
+		RequirePackAtFinale:      rules.RequirePackAtFinale,
 	}
 }
 
