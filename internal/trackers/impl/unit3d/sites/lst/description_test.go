@@ -47,6 +47,104 @@ func TestPromotedDocumentationChecksFinalDescriptionAndRemuxLogType(t *testing.T
 	}
 }
 
+func TestPromotedDocumentationRecognizesSourceHeadingsAndImageComparisons(t *testing.T) {
+	const source = "[b]Source[/b]\nExample.2026.1080p.BluRay.AVC-GRP"
+	const bracketedSource = "[GRP] Example (2026) [1080p BluRay AVC]"
+	const comparison = "\n[comparison=Source,Encode]https://images.example.invalid/example.png[/comparison]"
+	const images = "[img]https://images.example.invalid/source.png[/img]\n" +
+		"[url=https://images.example.invalid/encode][img]https://images.example.invalid/encode.png[/img][/url]"
+	const log = "\nx265 [info]: encode complete"
+	const rule = "language_source_documentation"
+	for _, test := range []struct {
+		name, description, missing string
+	}{
+		{name: "source heading", description: source + comparison},
+		{
+			name:        "code-wrapped source",
+			description: "Source:\n[code]Example.2026.1080p.BluRay.AVC-GRP[/code]" + comparison,
+		},
+		{
+			name:        "code-wrapped source with bracketed group",
+			description: "Source:\n[code]" + bracketedSource + "[/code]" + comparison,
+		},
+		{
+			name:        "unwrapped source with bracketed group",
+			description: "Source:\n[Example Team] Example (2026) [1080p BluRay AVC]" + comparison,
+		},
+		{name: "paired images", description: "Source: Example retail disc\n[spoiler=Source vs Encode]" + images + "[/spoiler]"},
+		{
+			name:        "empty source heading",
+			description: "[b]Source[/b]:" + comparison,
+			missing:     "source references",
+		},
+		{
+			name:        "empty source followed by video details",
+			description: "[b]Source[/b]\n[b]Video:[/b] HEVC 1080p" + comparison,
+			missing:     "source references",
+		},
+		{
+			name:        "empty source followed by video codec",
+			description: "[b]Source[/b]\n[b]Video Codec:[/b] HEVC" + comparison,
+			missing:     "source references",
+		},
+		{
+			name:        "empty source followed by spoiler",
+			description: "Source:\n[spoiler] Release notes\nAdditional details.[/spoiler]" + comparison,
+			missing:     "source references",
+		},
+		{
+			name:        "empty source followed by image",
+			description: "Source:\n[img=350]https://images.example.invalid/example.png[/img]" + comparison,
+			missing:     "source references",
+		},
+		{
+			name:        "empty code-wrapped source",
+			description: "Source:\n[code]\n \t\n[/code]\nNothing else to add." + comparison,
+			missing:     "source references",
+		},
+		{
+			name:        "explicit video source",
+			description: "[b]Source[/b]\n[b]Video Source:[/b] Example retail disc" + comparison,
+		},
+		{
+			name:        "video source on the next line",
+			description: "[b]Source[/b]\n[b]Video Source:[/b]\nExample retail disc" + comparison,
+		},
+		{
+			name:        "empty comparison spoiler",
+			description: source + "\n[spoiler=Source vs Encode][/spoiler]\n" + images,
+			missing:     "source comparisons",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			meta := api.UploadSubject{
+				Type:                   "ENCODE",
+				Internal:               true,
+				DescriptionGroupsFinal: true,
+				DescriptionOverride:    test.description + log,
+			}
+			err := validateFinalDescription(meta, meta.DescriptionOverride, "", "")
+			failures := presentationReviewFailures(api.NewTrackerValidationSubject(meta, "LST"))
+			requireLSTValidationFailure(t, failures, rule, api.RuleDispositionAdvisory, api.MetadataEvidenceStatusPartial)
+			if test.missing != "" {
+				if err == nil || !strings.Contains(err.Error(), test.missing) {
+					t.Fatalf("expected missing %s, got %v", test.missing, err)
+				}
+				requireLSTValidationFailure(t, failures, rule, api.RuleDispositionStrict, api.MetadataEvidenceStatusComplete)
+				return
+			}
+			if err != nil {
+				t.Fatalf("description evidence rejected: %v", err)
+			}
+			for _, failure := range failures {
+				if failure.Rule == rule && failure.Disposition == api.RuleDispositionStrict {
+					t.Fatalf("description evidence blocked: %+v", failure)
+				}
+			}
+		})
+	}
+}
+
 func lstDescriptionScreenshots(meta *api.UploadSubject) string {
 	meta.ExactMedia = &api.ExactMediaAssets{}
 	images := make([]string, 0, 3)
