@@ -25,6 +25,7 @@ type Profile struct {
 	DescriptionGroup        string
 	LocalizedMetadataLocale string
 	UploadContentMode       trackers.UploadContentMode
+	CategoryPolicies        map[api.CanonicalCategory]trackers.CategoryPolicy
 	WorkflowMedia           *trackers.WorkflowMediaRequirements
 	// UsesMenuImages reports whether this tracker's description consumes selected DVD menus.
 	UsesMenuImages bool

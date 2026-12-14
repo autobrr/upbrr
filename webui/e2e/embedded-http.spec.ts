@@ -7,7 +7,7 @@ import type {
   ReleaseWorkflowCurrent,
   WorkflowGoal,
 } from "../src/api/generated/release-workflow";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { crc32 } from "node:zlib";
 import { expect, test, vi } from "vitest";
@@ -434,6 +434,54 @@ test("retains selected media and descriptions through the embedded upload and hi
   }
 });
 
+test("reviews and uploads ANT TV without shared images or descriptions", async () => {
+  const workspace = await createE2EWorkspace({ mediaKind: "tv" });
+  let app: AppServer | undefined;
+  try {
+    const mediaInfo = path.join(workspace.root, "MEDIAINFO.txt");
+    await writeFile(mediaInfo, "General\nUnique ID : e2e-unique-id\nVideo\nFormat : AVC\n");
+    workspace.env.UPBRR_E2E_MEDIAINFO_PATH = mediaInfo;
+    app = await startApp(workspace);
+    const call = await appRequests(app.url);
+    let current = await prepareInput(call, workspace.sourcePath, "ANT", "AITHER");
+    current = await advance(call, current, "duplicates_decided", {
+      projectionInstructions: { ANT: { questionnaire: { tags: "drama" } } },
+    });
+    expect(current.dupes?.status).toBe("completed");
+    const ant = current.projections?.projections.find(({ trackerId }) => trackerId === "ANT");
+    expect(ant?.readiness).toBe("ready");
+    expect(ant?.artifacts).toMatchObject({ screenshotCount: 0, description: false });
+    const aither = current.projections?.projections.find(({ trackerId }) => trackerId === "AITHER");
+    expect(aither?.readiness).toBe("ineligible");
+    expect(aither?.artifacts.description).toBe(true);
+    expect(aither?.policyDecisions).toContainEqual(
+      expect.objectContaining({ code: "canonical_tv_metadata", blocking: true }),
+    );
+    expect(current.continuation.availableGoals).toContainEqual(
+      expect.objectContaining({ goal: "upload_reviewed", available: true }),
+    );
+
+    const uploadIntent = {
+      noSeed: true,
+      media: { screenshotCount: 0, purpose: "final", captureDvdMenus: false },
+      descriptions: { options: {}, imageHost: {} },
+    };
+    current = await advance(call, current, "dry_run", uploadIntent);
+    expect(current.dryRun?.status).toBe("completed");
+    expect(current.dryRun?.succeededCount).toBe(1);
+    expect(workspace.fake.counters.trackerUploads).toBe(0);
+
+    current = await advance(call, current, "uploaded", uploadIntent);
+    expect(current.uploadResult?.results.filter(({ status }) => status === "completed")).toEqual([
+      expect.objectContaining({ trackerId: "ANT" }),
+    ]);
+    expect(workspace.fake.counters).toMatchObject({ trackerUploads: 1, imageUploads: 0 });
+  } finally {
+    await app?.stop();
+    await workspace.cleanup();
+  }
+});
+
 test("imports a comparison image staged by the production multipart client", async () => {
   const workspace = await createE2EWorkspace();
   let app: AppServer | undefined;
@@ -506,10 +554,10 @@ test("imports a comparison image staged by the production multipart client", asy
 async function prepareInput(
   call: Awaited<ReturnType<typeof appRequests>>,
   sourcePath: string,
-  tracker: string,
+  ...trackerIds: string[]
 ) {
   const initial = await call<ActiveInputSnapshot>("GetActiveInput");
-  const intent = { preparation: { SourcePath: sourcePath }, trackerIds: [tracker] };
+  const intent = { preparation: { SourcePath: sourcePath }, trackerIds };
   let opened = await call<ActiveInputSnapshot>("OpenActiveInput", {
     expectedRevision: initial.revision,
     request: { idempotencyKey: randomUUID(), goal: "input_ready", intent },
