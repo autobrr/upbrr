@@ -12,7 +12,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/autobrr/upbrr/internal/comparisons"
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/preparedrelease"
+	"github.com/autobrr/upbrr/internal/services/screenshots/comparisonfixture"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -97,9 +97,10 @@ func TestComparisonMainCanvasPadsWithoutChangingNativeInterior(t *testing.T) {
 	if err != nil {
 		t.Skip("FFmpeg unavailable")
 	}
+	comparisonfixture.Serialize(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "Example.Cropped.mkv")
-	command := exec.CommandContext(t.Context(), executable, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1040:rate=1:duration=1", "-c:v", "ffv1", path)
+	command := comparisonfixture.Command(t.Context(), executable, []string{"-f", "lavfi", "-i", "testsrc2=size=1920x1040:rate=1:duration=1"}, "-c:v", "ffv1", path)
 	if data, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("author canvas fixture: %v %s", err, data)
 	}
@@ -116,9 +117,9 @@ func TestComparisonMainCanvasPadsWithoutChangingNativeInterior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	original, err := exec.CommandContext(t.Context(), executable, "-hide_banner", "-loglevel", "error", "-threads", "4", "-i", path, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-").Output()
+	original, err := comparisonfixture.Command(t.Context(), executable, []string{"-i", path}, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-").Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("decode independent canvas reference: %v", err)
 	}
 	want, _, err := image.Decode(bytes.NewReader(original))
 	if err != nil {
@@ -292,9 +293,10 @@ func TestComparisonAnalysisNativeStream(t *testing.T) {
 	if err != nil {
 		t.Skip("FFmpeg unavailable")
 	}
+	comparisonfixture.Serialize(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "Example.mkv")
-	cmd := exec.CommandContext(t.Context(), executable, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=512x288:rate=25:duration=4", "-c:v", "ffv1", path)
+	cmd := comparisonfixture.Command(t.Context(), executable, []string{"-f", "lavfi", "-i", "testsrc2=size=512x288:rate=25:duration=4"}, "-c:v", "ffv1", path)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("author synthetic media: %v %s", err, output)
 	}
@@ -465,7 +467,8 @@ func TestComparisonAnalysisNativeStream(t *testing.T) {
 	}
 	// Independently produce the frozen unblurred motion raster. The packed
 	// transport must not rescale its luma or route analysis blur into V9.
-	baseline, err := exec.CommandContext(t.Context(), executable, "-hide_banner", "-loglevel", "error", "-threads", "4", "-filter_threads", "1", "-i", path, "-an", "-sn", "-dn", "-vf", "scale=256:144:flags=area:out_range=full,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-").Output()
+	baseline, err := comparisonfixture.Command(t.Context(), executable, []string{"-i", path},
+		"-an", "-sn", "-dn", "-vf", "scale=256:144:flags=area:out_range=full,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
