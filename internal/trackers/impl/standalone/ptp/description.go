@@ -32,7 +32,7 @@ import (
 
 func buildDescription(meta api.UploadSubject, trackerConfig config.TrackerConfig, appConfig config.Config, assets trackers.DescriptionAssets) (string, error) {
 	if assets.Final {
-		return strings.TrimSpace(assets.Description), nil
+		return strings.TrimSpace(stripFontTags(assets.Description)), nil
 	}
 	multiDisc := meta.ExactMedia != nil && len(meta.Discs) > 1
 	var mediaSection string
@@ -58,12 +58,13 @@ func composeDescription(
 	mediaSection string,
 	reports map[string]string,
 ) string {
-	baseDescription, analysisSections := description.SplitAnalysisSections(strings.TrimSpace(assets.Description))
+	source := stripFontTags(strings.TrimSpace(assets.Description))
+	baseDescription, analysisSections := description.SplitAnalysisSections(source)
 	baseDescription, comparisonBlock := description.SeparateGeneratedComparison(baseDescription, defaults, true)
 	if baseDescription != "" {
 		baseDescription = trackers.StripDescriptionSignatures(baseDescription)
 		report := CleanDescription(baseDescription, meta.DiscType)
-		baseDescription = strings.TrimSpace(report.Description)
+		baseDescription = strings.TrimSpace(stripFontTags(report.Description))
 	}
 
 	sections := []description.Section{

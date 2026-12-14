@@ -1144,3 +1144,78 @@ func TestWorkflowDescriptionReusePreservesEditsFromDedicatedDPGroup(t *testing.T
 		}
 	}
 }
+
+func TestWorkflowDescriptionReuseStripsPTPFontWrappersFromV21Record(t *testing.T) {
+	for _, mode := range []string{"generated", "reviewed final"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkflowDescriptionReuseFixture(t)
+			for i, tracker := range []api.TrackerID{"PTP", "AITHER"} {
+				group := strings.ToLower(string(tracker))
+				f.projections.Projections[i].TrackerID = tracker
+				f.projections.Projections[i].DescriptionGroup = group
+				f.snapshot.Descriptions[i].TrackerIDs = []api.TrackerID{tracker}
+				f.snapshot.Descriptions[i].GroupKey = group
+				f.snapshot.TrackerResults[i].TrackerID = tracker
+			}
+			const aitherFinal = "[font=Arial]Final AITHER text[/font]"
+			f.snapshot.Descriptions[0].Source = "[font=Arial]Old cached PTP[/font]"
+			f.instructions.Overrides = []api.DescriptionOverrideInput{{
+				GroupKey:   "aither",
+				TrackerIDs: []api.TrackerID{"AITHER"},
+				Source:     aitherFinal,
+				Final:      true,
+			}}
+			if mode == "reviewed final" {
+				f.instructions.Overrides = append(f.instructions.Overrides, api.DescriptionOverrideInput{
+					GroupKey:   "ptp",
+					TrackerIDs: []api.TrackerID{"PTP"},
+					Source:     "[font=Arial]Saved PTP edit[/font]\n[code][font=Courier]literal[/font][/code]",
+					Final:      true,
+				})
+			}
+			report := filepath.Join(t.TempDir(), "mediainfo.txt")
+			if err := os.WriteFile(report, []byte("Synthetic MediaInfo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.resolver.subject.MediaInfoTextPath = report
+			f.builder.config.Trackers.Trackers = map[string]config.TrackerConfig{"PTP": {}}
+			if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			settings, err := api.CanonicalWorkflowFingerprint(f.builder.config.Description)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.repository.value.RendererVersion = "description-renderer-v21-dp-thumbnails-" + string(settings)
+			f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+			f.resolver.subject.MediaInfoTextPath = report
+			f.resolver.useInputGroups = true
+			f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+			current := f.instructions
+			current.Overrides = nil
+			got, _, err := f.builder.RestoreCompatibleDescriptions(
+				t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+			)
+			if err != nil || got.Status != api.StageStatusCompleted {
+				t.Fatalf("restore v21 record = %+v, err=%v", got, err)
+			}
+			sources := map[api.TrackerID]string{}
+			for _, output := range got.Descriptions {
+				for _, tracker := range output.TrackerIDs {
+					sources[tracker] = output.Source
+				}
+			}
+			if sources["AITHER"] != aitherFinal {
+				t.Fatalf("unaffected tracker changed: %q", sources["AITHER"])
+			}
+			if mode == "reviewed final" {
+				const want = "Saved PTP edit\n[code][font=Courier]literal[/font][/code]"
+				if sources["PTP"] != want {
+					t.Fatalf("PTP final edit = %q, want %q", sources["PTP"], want)
+				}
+			} else if !strings.Contains(sources["PTP"], "[mediainfo]Synthetic MediaInfo[/mediainfo]") || strings.Contains(sources["PTP"], "[font=") {
+				t.Fatalf("PTP generated description was not rebuilt without font wrappers: %q", sources["PTP"])
+			}
+		})
+	}
+}
