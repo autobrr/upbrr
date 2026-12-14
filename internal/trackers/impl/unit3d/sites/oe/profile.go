@@ -18,6 +18,7 @@ func Profile() unit3d.Profile {
 		ReleaseNamePolicy: namePolicy(),
 		Site: unit3d.SiteProfile{
 			BuildDescription:               buildDescription,
+			DescriptionThumbnailSize:       350,
 			UnavailableDescriptionControls: []string{"logo", "comparison", "ThumbnailSize"},
 			ProjectionQuestionnaire:        projectionQuestionnaire,
 			ResolveTypeID:                  typeID,

@@ -70,15 +70,17 @@ func TestImportedReferenceDescriptionUsesOnlyCurrentFullURLs(t *testing.T) {
 		},
 	}
 	before := "Notes\n[img]https://images.example.invalid/first.png[/img]"
-	got := finalize(before, meta)
-	if strings.Count(got, "first.png") != 1 || strings.Count(got, "second.png") != 1 || !strings.Contains(got, "[img]https://images.example.invalid/second.png[/img]") {
+	got := finalize(before, meta, 420)
+	if strings.Count(got, "first.png") != 1 || strings.Count(got, "second.png") != 1 ||
+		!strings.Contains(got, "[img=420]https://images.example.invalid/first.png[/img]") ||
+		!strings.Contains(got, "[img=420]https://images.example.invalid/second.png[/img]") {
 		t.Fatalf("reference rendering changed distinct source URLs: %s", got)
 	}
-	if again := finalize(got, meta); again != got {
+	if again := finalize(got, meta, 420); again != got {
 		t.Fatalf("repeated rendering added duplicate screenshots: %s", again)
 	}
 	meta.ProviderMetadata.Generation++
-	if stale := finalize(before, meta); stale != before {
+	if stale := finalize(before, meta, 420); stale != before {
 		t.Fatal("stale generation added reference-only screenshots")
 	}
 }
