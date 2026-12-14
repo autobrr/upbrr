@@ -12,19 +12,51 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/cookies"
 	"github.com/autobrr/upbrr/internal/httpclient"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
+	"github.com/autobrr/upbrr/pkg/api"
 )
+
+const siteHost = "brasiltracker.org"
 
 var authPattern = regexp.MustCompile(`name="auth"\s+value="([^"]+)"`)
 
 func loadCookies(ctx context.Context, dbPath string) ([]*http.Cookie, error) {
-	values, err := cookies.LoadTrackerHTTPCookies(ctx, dbPath, "BT", "brasiltracker.org")
+	values, err := cookies.LoadTrackerHTTPCookies(ctx, dbPath, "BT", siteHost)
 	if err != nil {
 		return values, fmt.Errorf("trackers: BT load cookies: %w", err)
 	}
 	return values, nil
+}
+
+func resolveAuthSession(ctx context.Context, _ config.TrackerConfig, dbPath string, _ api.TrackerAuthLoginRequest) error {
+	return validateStoredSession(ctx, dbPath, &http.Client{Timeout: httpclient.DefaultTimeout})
+}
+
+func validateStoredSession(ctx context.Context, dbPath string, client *http.Client) error {
+	stored, err := loadCookies(ctx, dbPath)
+	if errors.Is(err, cookies.ErrTrackerCookiesNotFound) || (err == nil && len(stored) == 0) {
+		return &trackers.AuthResolutionError{Reason: "BT cookies missing", AuthRequired: true}
+	}
+	if err != nil {
+		return errors.Join(&trackers.AuthResolutionError{Reason: "could not read BT cookies", Transient: true}, err)
+	}
+	values := make(map[string]string, len(stored))
+	for _, cookie := range stored {
+		values[cookie.Name] = cookie.Value
+	}
+	result := testConnection(ctx, trackers.ConnectionProbeInput{Cookies: values}, client)
+	switch result.Code {
+	case "success":
+		return nil
+	case "authentication_required":
+		return &trackers.AuthResolutionError{Reason: result.Message, AuthRequired: true}
+	default:
+		return &trackers.AuthResolutionError{Reason: result.Message, Transient: true}
+	}
 }
 
 func fetchAuth(ctx context.Context, cookies []*http.Cookie) (string, error) {

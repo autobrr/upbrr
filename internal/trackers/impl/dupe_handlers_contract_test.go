@@ -58,6 +58,8 @@ func (t handlerRewriteTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if err != nil {
 		return response, fmt.Errorf("rewrite tracker request: %w", err)
 	}
+	// The loopback address is a transport detail, not the tracker's final URL.
+	response.Request = req
 	return response, nil
 }
 
