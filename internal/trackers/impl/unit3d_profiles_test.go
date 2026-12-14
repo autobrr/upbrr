@@ -232,6 +232,7 @@ func TestUnit3DDescriptionsEmbedSizedFullImages(t *testing.T) {
 		"[comparison=Source,Encode]" + host + "inline-thumb.png " + host + "encode.png[/comparison]",
 		"[code][img=90]" + host + "inline-thumb.png[/img][/code]",
 		"[code][img=500]" + host + "new.png[/img][/code]",
+		"[NoParse][img=90]" + host + "inline-thumb.png[/img]\n[img=90]" + host + "new.png[/img][/nOpArSe]",
 		"[img=120]" + host + "unrelated.png[/img]",
 	}
 	hosted := func(name string) api.ScreenshotImage {
@@ -241,12 +242,16 @@ func TestUnit3DDescriptionsEmbedSizedFullImages(t *testing.T) {
 			WebURL: host + name,
 		}
 	}
+	sized := hosted("sized")
+	const rawSized = "sized.png?x=1&y=2"
+	const encodedSized = "sized.png?x=1&amp;y=2"
+	sized.RawURL = host + rawSized
 	assets := trackers.DescriptionAssets{
 		Description: "Notes [url=" + host + "inline][img=300]" + host + "inline-thumb.png[/img][/url] " +
-			"[url=" + host + "sized][img width=500]" + host + "sized.png[/img][/url] " +
+			"[url=" + host + "sized][img width=500]" + host + encodedSized + "[/img][/url] " +
 			"[url=" + host + "single.png][img]" + host + "single.png[/img][/url]\n\n" + strings.Replace(strings.Join(untouched, "\n\n"), "[img=500]", "[img width=500]", 1),
 		MenuImages:  []api.ScreenshotImage{hosted("menu")},
-		Screenshots: []api.ScreenshotImage{hosted("inline"), hosted("sized"), hosted("new"), {ImgURL: host + "single.png"}},
+		Screenshots: []api.ScreenshotImage{hosted("inline"), sized, hosted("new"), {ImgURL: host + "single.png"}},
 	}
 	subject := api.UploadSubject{DescriptionTemplate: "Template [img]" + host + "menu-thumb.png[/img]"}
 	settings := config.DescriptionSettingsConfig{ThumbnailSize: 420}
@@ -293,15 +298,16 @@ func TestUnit3DDescriptionsEmbedSizedFullImages(t *testing.T) {
 			if strings.Contains(screenshots, "-thumb.png") {
 				t.Errorf("hosted thumbnail embedded: %s", screenshots)
 			}
+			screenshots = strings.ReplaceAll(screenshots, host+encodedSized+"[/img]", sized.RawURL+"[/img]")
 			for image, want := range map[string]int{
-				"menu":   2,
-				"inline": 1,
-				"sized":  1,
-				"new":    1,
-				"single": 1,
+				"menu.png":   2,
+				"inline.png": 1,
+				rawSized:     1,
+				"new.png":    1,
+				"single.png": 1,
 			} {
-				tag := width + host + image + ".png[/img]"
-				if strings.Count(screenshots, tag) != want || strings.Count(screenshots, "]"+host+image+".png[/img]") != want {
+				tag := width + host + image + "[/img]"
+				if strings.Count(screenshots, tag) != want || strings.Count(screenshots, "]"+host+image+"[/img]") != want {
 					t.Errorf("image %q must render %d times as %q: %s", image, want, tag, screenshots)
 				}
 			}

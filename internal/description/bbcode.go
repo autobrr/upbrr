@@ -249,6 +249,7 @@ func renderCodeBBCode(value string) string {
 
 var codeBlockPattern = regexp.MustCompile(`(?is)\[code\]([\s\S]*?)\[/code\]`)
 var preBlockPattern = regexp.MustCompile(`(?is)\[pre\]([\s\S]*?)\[/pre\]`)
+var noparseBlockPattern = regexp.MustCompile(`(?is)\[noparse\](.*?)\[/noparse\]`)
 
 type codeBlockPlaceholder struct {
 	token string
@@ -257,10 +258,10 @@ type codeBlockPlaceholder struct {
 	pre   bool
 }
 
-// MapOutsideLiteralBlocks transforms BBCode without rewriting complete code and
-// pre blocks. The transform must preserve the opaque placeholders in its input.
+// MapOutsideLiteralBlocks transforms BBCode outside complete code, pre and
+// noparse blocks. The transform must preserve the opaque placeholders in its input.
 func MapOutsideLiteralBlocks(value string, transform func(string) string) string {
-	normalized, blocks := extractLiteralBlocks(value)
+	normalized, blocks := extractLiteralBlocks(value, noparseBlockPattern)
 	replacements := make([]string, 0, 2*len(blocks))
 	for _, block := range blocks {
 		replacements = append(replacements, block.token, block.raw)
@@ -268,23 +269,24 @@ func MapOutsideLiteralBlocks(value string, transform func(string) string) string
 	return strings.NewReplacer(replacements...).Replace(transform(normalized))
 }
 
-func extractLiteralBlocks(value string) (string, []codeBlockPlaceholder) {
+func extractLiteralBlocks(value string, extraPatterns ...*regexp.Regexp) (string, []codeBlockPlaceholder) {
 	placeholderPrefix := nextCodeBlockPlaceholderPrefix(value)
 	htmlTags := htmlTagRanges(value)
 	blocks := make([]codeBlockPlaceholder, 0)
+	patterns := append([]*regexp.Regexp{codeBlockPattern, preBlockPattern}, extraPatterns...)
 	var normalized strings.Builder
 	for offset := 0; offset < len(value); {
-		code := codeBlockPattern.FindStringSubmatchIndex(value[offset:])
-		pre := preBlockPattern.FindStringSubmatchIndex(value[offset:])
-		if len(code) == 0 && len(pre) == 0 {
+		var selected []int
+		isPre := false
+		for _, pattern := range patterns {
+			if match := pattern.FindStringSubmatchIndex(value[offset:]); match != nil && (selected == nil || match[0] < selected[0]) {
+				selected = match
+				isPre = pattern == preBlockPattern
+			}
+		}
+		if selected == nil {
 			normalized.WriteString(value[offset:])
 			break
-		}
-		selected := code
-		isPre := false
-		if len(pre) != 0 && (len(code) == 0 || pre[0] < code[0]) {
-			selected = pre
-			isPre = true
 		}
 		if end := htmlTagEndAt(htmlTags, offset+selected[0]); end > 0 {
 			normalized.WriteString(value[offset:end])

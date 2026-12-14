@@ -57,6 +57,9 @@ func TestImportedReferenceDescriptionUsesOnlyCurrentFullURLs(t *testing.T) {
 		ProviderMetadata: api.SourceScopedMetadata{SourcePath: path, Generation: 7},
 	}
 	meta.Identity.Resolution.SourceFingerprint = "source"
+	const firstURL = "https://images.example.invalid/first.png?x=1&copy=2"
+	const encodedFirstURL = "https://images.example.invalid/first.png?x=1&amp;copy=2"
+	const secondURL = "https://images.example.invalid/second.png"
 	meta.ProviderMetadata.ImportedScreenshotEvidence = &api.ImportedScreenshotEvidence{
 		Tracker:                "SOURCE",
 		TrackerID:              "42",
@@ -64,17 +67,18 @@ func TestImportedReferenceDescriptionUsesOnlyCurrentFullURLs(t *testing.T) {
 		PolicyVersion:          api.ImportedScreenshotEvidencePolicyVersion,
 		DescriptionFingerprint: "description",
 		References: []api.ImportedScreenshotReference{
-			{RawURL: "https://images.example.invalid/first.png"},
-			{RawURL: "https://images.example.invalid/second.png"},
-			{RawURL: "https://images.example.invalid/second.png"},
+			{RawURL: firstURL},
+			{RawURL: secondURL},
+			{RawURL: secondURL},
 		},
 	}
-	before := "Notes\n[img]https://images.example.invalid/first.png[/img]"
+	const linkOpening = "[url=" + encodedFirstURL + "]"
+	const literal = "[noparse][img=90]" + secondURL + "[/img][/noparse]"
+	before := "Notes\n" + linkOpening + "[img]" + encodedFirstURL + "[/img][/url]\n" + literal
+	want := "Notes\n" + linkOpening + "[img=420]" + encodedFirstURL + "[/img][/url]\n" + literal + "\n[img=420]" + secondURL + "[/img]"
 	got := finalize(before, meta, 420)
-	if strings.Count(got, "first.png") != 1 || strings.Count(got, "second.png") != 1 ||
-		!strings.Contains(got, "[img=420]https://images.example.invalid/first.png[/img]") ||
-		!strings.Contains(got, "[img=420]https://images.example.invalid/second.png[/img]") {
-		t.Fatalf("reference rendering changed distinct source URLs: %s", got)
+	if got != want {
+		t.Fatalf("reference rendering:\n%s\nwant:\n%s", got, want)
 	}
 	if again := finalize(got, meta, 420); again != got {
 		t.Fatalf("repeated rendering added duplicate screenshots: %s", again)

@@ -6,6 +6,7 @@ package unit3d
 import (
 	"context"
 	"fmt"
+	"html"
 	"maps"
 	"net/url"
 	"os"
@@ -414,6 +415,7 @@ func extractBBCodeImageURLs(value string) map[string]struct{} {
 			continue
 		}
 		results[url] = struct{}{}
+		results[strings.TrimSpace(html.UnescapeString(url))] = struct{}{}
 	}
 	return results
 }

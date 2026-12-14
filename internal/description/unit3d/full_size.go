@@ -6,6 +6,7 @@ package unit3d
 import (
 	"cmp"
 	"fmt"
+	"html"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/bbcode/comparison"
@@ -31,7 +32,16 @@ func ReplaceThumbnailURLs(value string, images []api.ScreenshotImage, width int)
 	return description.MapOutsideLiteralBlocks(value, func(text string) string {
 		return comparison.MapOutsideBlocks(text, func(fragment string) string {
 			return bbcodeImageTag.ReplaceAllStringFunc(fragment, func(tag string) string {
-				fullURL, ok := replacements[strings.TrimSpace(bbcodeImageTag.FindStringSubmatch(tag)[1])]
+				imageURL := strings.TrimSpace(bbcodeImageTag.FindStringSubmatch(tag)[1])
+				fullURL, ok := replacements[imageURL]
+				if !ok {
+					decodedURL := strings.TrimSpace(html.UnescapeString(imageURL))
+					fullURL, ok = replacements[decodedURL]
+					if ok && fullURL == decodedURL {
+						// A width-only edit can keep the original URL encoding.
+						fullURL = imageURL
+					}
+				}
 				if !ok {
 					return tag
 				}
