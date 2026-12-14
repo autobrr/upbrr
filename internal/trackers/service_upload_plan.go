@@ -86,6 +86,7 @@ type trackerPlanSlot struct {
 	submissionOperationID    api.WorkflowOperationID
 	receiptFailure           *TrackerFailure
 	ruleFailures             []api.TrackerRuleFailure
+	recheckPreSubmission     func(context.Context, time.Time) (*api.RuleFailure, error)
 	canceledDuringSubmission bool
 }
 
@@ -286,6 +287,11 @@ func (s *Service) prepareUploadPlans(
 			}
 			slot.torrentPath = trackerMeta.TorrentPath
 			slot.plan = plan.withLiveTestPolicy(s.liveTest).withExecutionMode(mode)
+			if rules, hasRules := s.registry.LookupRules(tracker); hasRules && rules.BlockPostFinaleEpisodes {
+				slot.recheckPreSubmission = func(checkCtx context.Context, now time.Time) (*api.RuleFailure, error) {
+					return recheckPreSubmissionRules(checkCtx, input, now, rules.RequirePackAtFinale)
+				}
+			}
 			slots[idx] = slot
 			emitTrackerPlanProgress(ctx, meta.SourcePath, tracker, "tracker_preparation", "completed", "Tracker plan ready")
 		}
@@ -900,6 +906,35 @@ func (s *Service) submitTrackerPlans(ctx context.Context, meta api.UploadSubject
 				phase.Done()
 				continue
 			}
+			if slot.recheckPreSubmission != nil {
+				blockingFailure, recheckErr := slot.recheckPreSubmission(ctx, api.EvaluationTimeFromContext(ctx))
+				if recheckErr != nil || blockingFailure != nil {
+					slot.submissionOutcome = submission.NotSent
+					if receiptErr := api.CompleteWorkflowExternalEffect(ctx, effectReceipt, false); receiptErr != nil {
+						slot.receiptFailure = trackerFailure(slot.tracker, "receipt_retention", receiptErr)
+						logger.Warnf("trackers: upload tracker=%s state=receipt_pending reason=%s", slot.tracker, slot.receiptFailure.Message)
+					}
+					if recheckErr != nil {
+						slot.failure = trackerFailure(slot.tracker, "rules", recheckErr)
+					} else {
+						slot.failure = &TrackerFailure{
+							Tracker: slot.tracker,
+							Code:    SubmissionFailureCodeRuleExpired,
+							Message: strings.TrimSpace(blockingFailure.Reason),
+						}
+					}
+					logger.Warnf(
+						"trackers: upload blocked before submission tracker=%s code=%s reason=%s",
+						slot.tracker,
+						slot.failure.Code,
+						slot.failure.Message,
+					)
+					s.updateUploadRecord(ctx, meta.SourcePath, slot.tracker, "failed")
+					emitTrackerPlanProgress(ctx, meta.SourcePath, slot.tracker, "tracker_upload", "failed", slot.failure.Message)
+					phase.Done()
+					continue
+				}
+			}
 			summary, err := slot.plan.Submit(ctx)
 			slot.canceledDuringSubmission = ctx.Err() != nil
 			outcome := submission.OutcomeOf(err)
@@ -1003,6 +1038,25 @@ enqueue:
 		s.updateUploadRecord(ctx, meta.SourcePath, slot.tracker, "canceled")
 		emitTrackerPlanProgress(ctx, meta.SourcePath, slot.tracker, "tracker_upload", "canceled", "Upload canceled")
 	}
+}
+
+func recheckPreSubmissionRules(
+	ctx context.Context,
+	input PreparationInput,
+	now time.Time,
+	seasonPackAtFinale bool,
+) (*api.RuleFailure, error) {
+	subject := api.NewTrackerValidationSubject(input.Meta, input.Tracker)
+	subject.EvaluatedAt = now.UTC()
+	seasonFailures := evaluateSeasonEpisodeEligibility(ctx, RuleSubjectFromValidation(subject), seasonPackAtFinale)
+	if !slices.ContainsFunc(seasonFailures, api.IsBlockingRuleFailure) {
+		return nil, nil
+	}
+	failures, err := EvaluatePreparationRules(ctx, input, subject, ValidationPolicyBinding{})
+	if err != nil {
+		return nil, err
+	}
+	return FirstBlockingRuleFailure(input.Tracker, failures, input.ExecutionMode, input.Projection)
 }
 
 // submissionFenceAuthority binds one exact prepared submission scope to the

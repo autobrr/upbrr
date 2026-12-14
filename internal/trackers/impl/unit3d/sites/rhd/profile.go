@@ -17,7 +17,7 @@ func Profile() unit3d.Profile {
 		BannedGroups: BannedGroups(),
 		Site: unit3d.SiteProfile{
 			BuildName:           buildName,
-			BuildNameVersion:    "v13",
+			BuildNameVersion:    "v15",
 			ResolveResolutionID: resolutionID,
 		},
 	}

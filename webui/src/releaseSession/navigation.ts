@@ -18,6 +18,7 @@ export const routeAccess = (
   hasAudioData = false,
   hasHDRData = false,
   release: PreparedRelease | null = null,
+  hasClientRetry = false,
 ): Readonly<Record<ReleaseRoute, RouteAccess>> => {
   const goal = (name: string): RouteAccess => {
     const availability = continuation?.availableGoals.find((candidate) => candidate.goal === name);
@@ -73,6 +74,7 @@ export const routeAccess = (
         ? descriptions.reason
         : "Selected trackers do not use shared descriptions.",
     },
-    upload: goal("upload_reviewed"),
+    // A client-only retry does not need the prerequisites of another submission.
+    upload: hasClientRetry ? { available: true, reason: "" } : goal("upload_reviewed"),
   };
 };

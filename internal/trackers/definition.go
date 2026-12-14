@@ -585,6 +585,9 @@ type DupePolicy struct {
 	// GroupRestriction suppresses confirmed different-group candidates after
 	// exact identity checks. It is resolved per tracker and upload.
 	GroupRestriction DupeGroupRestriction
+	// ReviewInternalAcrossGroups skips the implicit internal-group bypass so
+	// site rules can review overlapping releases. Explicit bypass lists still apply.
+	ReviewInternalAcrossGroups bool `json:",omitempty"`
 	// ExactMatchOnly permits distinct named releases or complete primary-video
 	// identities to coexist within the same known content scope. Exact identity
 	// and season-pack containment still take precedence; incomplete searches

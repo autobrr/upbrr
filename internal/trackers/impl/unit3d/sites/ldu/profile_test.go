@@ -41,7 +41,7 @@ func TestLDUStructuredReleaseNamePolicyUsesLanguageRoles(t *testing.T) {
 		t.Fatalf("opaque name = %q, want %q", got, override)
 	}
 	policy := unit3d.NewWithProfile(Profile()).ReleaseNamePolicy()
-	if policy.ID != "unit3d/ldu/v2" || policy.Structured == nil || policy.Resolver != nil {
+	if policy.ID != "unit3d/ldu/v3" || policy.Structured == nil || policy.Resolver != nil {
 		t.Fatalf("LDU policy = %#v", policy)
 	}
 }

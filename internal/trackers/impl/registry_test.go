@@ -1270,7 +1270,7 @@ func TestNewRegistryIncludesAuthResolvers(t *testing.T) {
 			wantMode = "form_upload"
 		}
 		wantLogin := slices.Contains([]string{"AR", "BTN", "FF", "FL", "PTP", "RTF", "TL"}, tracker)
-		wantResolver := slices.Contains([]string{"AR", "ASC", "AZ", "BTN", "CZ", "FF", "FL", "HDB", "HDT", "PHD", "PTP", "RTF", "TL"}, tracker)
+		wantResolver := slices.Contains([]string{"AR", "ASC", "AZ", "BT", "BTN", "CZ", "FF", "FL", "HDB", "HDT", "PHD", "PTP", "RTF", "TL"}, tracker)
 		want2FA := tracker == "BTN" || tracker == "PTP" || tracker == "TL"
 		capability, ok := registry.LookupAuthCapability(tracker)
 		if !ok || capability.TrackerID != tracker || capability.SupportsLogin != wantLogin {

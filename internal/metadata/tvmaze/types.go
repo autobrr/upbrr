@@ -93,6 +93,7 @@ type EpisodeData struct {
 	SeasonNumber      int
 	EpisodeNumber     int
 	AirDate           string
+	AirStamp          string
 	Runtime           int
 	SeriesName        string
 	SeriesOverview    string

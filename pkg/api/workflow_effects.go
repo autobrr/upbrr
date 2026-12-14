@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // WorkflowExternalEffectKind identifies an externally visible side effect.
@@ -116,6 +117,37 @@ func CompleteWorkflowExternalEffect(
 		return fmt.Errorf("workflow external effect complete: %w", err)
 	}
 	return nil
+}
+
+type evaluationClockContextKey struct{}
+
+// WithEvaluationClock installs a workflow clock used for time-sensitive policy
+// evaluation and pre-submission expiry rechecks.
+func WithEvaluationClock(ctx context.Context, now func() time.Time) context.Context {
+	if ctx == nil || now == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, evaluationClockContextKey{}, now)
+}
+
+// EvaluationTimeFromContext returns the injected workflow clock time in UTC,
+// falling back to time.Now().UTC() when no clock is bound to ctx.
+func EvaluationTimeFromContext(ctx context.Context) time.Time {
+	if ctx != nil {
+		if clock, ok := ctx.Value(evaluationClockContextKey{}).(func() time.Time); ok && clock != nil {
+			return clock().UTC()
+		}
+	}
+	return time.Now().UTC()
+}
+
+// HasEvaluationClock reports whether ctx carries an injected evaluation clock.
+func HasEvaluationClock(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	clock, ok := ctx.Value(evaluationClockContextKey{}).(func() time.Time)
+	return ok && clock != nil
 }
 
 func validateWorkflowExternalEffect(effect WorkflowExternalEffect) error {

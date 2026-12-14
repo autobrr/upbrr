@@ -4,7 +4,6 @@
 package oe
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,18 +48,19 @@ func buildDescription(
 		return "", err
 	}
 
+	cfg := appConfig
+	cfg.Description.AddLogo = false
+
 	base, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(descriptionunit3d.StripScreenshotBlocks(keptDescription))
 	base = descriptionunit3d.PrepareSiteText(base, prepareOEText)
-	meta.DescriptionTemplate = descriptionunit3d.PrepareSiteText(descriptionunit3d.StripScreenshotBlocks(meta.DescriptionTemplate), prepareOEText)
+	meta.DescriptionTemplate = descriptionunit3d.StripScreenshotBlocks(meta.DescriptionTemplate)
+	meta.DescriptionTemplate = descriptionunit3d.PrepareSiteText(meta.DescriptionTemplate, prepareOEText)
 	meta.DescriptionTemplate = stripOEEvidenceBlocks(meta.DescriptionTemplate)
 	base = appendOEDescriptionEvidence(base, evidence)
 	if audioAnalysis != "" {
 		base = strings.TrimSpace(strings.Join([]string{base, audioAnalysis}, "\n\n"))
 	}
 
-	cfg := appConfig
-	cfg.Description.AddLogo = false
-	cfg.Description.ThumbnailSize = 350
 	description, err := descriptionunit3d.ComposeDescription(
 		ctx,
 		api.NewDescriptionSubject(meta),
@@ -88,7 +88,7 @@ func oeRenderableScreenshots(screenshots []api.ScreenshotImage) ([]api.Screensho
 	prepared := make([]api.ScreenshotImage, 0, len(screenshots))
 	seen := make(map[string]struct{}, len(screenshots))
 	for _, screenshot := range screenshots {
-		key := cmp.Or(strings.TrimSpace(screenshot.RawURL), strings.TrimSpace(screenshot.ImgURL))
+		key := strings.TrimSpace(screenshot.ImgURL)
 		if key == "" {
 			continue
 		}
@@ -102,7 +102,6 @@ func oeRenderableScreenshots(screenshots []api.ScreenshotImage) ([]api.Screensho
 		if strings.TrimSpace(screenshot.RawURL) == "" {
 			screenshot.RawURL = key
 		}
-		screenshot.ImgURL = cmp.Or(strings.TrimSpace(screenshot.ImgURL), key)
 		prepared = append(prepared, screenshot)
 	}
 	if len(prepared) < oeMinimumScreenshots {
@@ -121,26 +120,24 @@ func oeAppendMissingScreenshotLinks(description string, screenshots []api.Screen
 	if len(missing) == 0 {
 		return description
 	}
-	if thumbnailSize <= 0 {
-		thumbnailSize = 350
-	}
 	links := make([]string, 0, len(missing))
 	for _, screenshot := range missing {
 		links = append(links, fmt.Sprintf(
 			"[url=%s][img=%d]%s[/img][/url]",
 			screenshot.WebURL,
 			thumbnailSize,
-			cmp.Or(strings.TrimSpace(screenshot.ImgURL), strings.TrimSpace(screenshot.RawURL)),
+			screenshot.ImgURL,
 		))
 	}
 	return strings.TrimSpace(description) + "\n\n[center]" + strings.Join(links, "") + "[/center]"
 }
 
+// oeHasLinkedScreenshot reports whether a prepared screenshot already appears
+// as its linked full-size image outside comparison blocks.
 func oeHasLinkedScreenshot(description string, screenshot api.ScreenshotImage) bool {
 	description = comparison.RemoveComparisonBlocks(description)
 	linkPrefix := "[url=" + screenshot.WebURL + "][img"
-	imgURL := cmp.Or(strings.TrimSpace(screenshot.ImgURL), strings.TrimSpace(screenshot.RawURL))
-	rawURL := strings.TrimSpace(screenshot.RawURL)
+	fullURL := strings.TrimSpace(screenshot.ImgURL)
 	for remaining := description; ; {
 		start := strings.Index(remaining, linkPrefix)
 		if start < 0 {
@@ -152,8 +149,7 @@ func oeHasLinkedScreenshot(description string, screenshot api.ScreenshotImage) b
 			return false
 		}
 		content := remaining[closeTag+1:]
-		if strings.HasPrefix(content, imgURL+"[/img][/url]") ||
-			(rawURL != "" && strings.HasPrefix(content, rawURL+"[/img][/url]")) {
+		if fullURL != "" && strings.HasPrefix(content, fullURL+"[/img][/url]") {
 			return true
 		}
 		remaining = content

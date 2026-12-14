@@ -1092,6 +1092,7 @@ describe("DupeCheckPage", () => {
     "guidance_release_history",
     "guidance_sp_pack_consistency",
     "guidance_api_key_expiry",
+    "guidance_season_episode_eligibility",
     "language_compatibility_source",
   ])("collapses language guidance and %s while keeping safety notices visible", (guidanceCode) => {
     const evidenceWarnings = [

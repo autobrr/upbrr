@@ -249,6 +249,7 @@ func renderCodeBBCode(value string) string {
 
 var codeBlockPattern = regexp.MustCompile(`(?is)\[code\]([\s\S]*?)\[/code\]`)
 var preBlockPattern = regexp.MustCompile(`(?is)\[pre\]([\s\S]*?)\[/pre\]`)
+var noparseBlockPattern = regexp.MustCompile(`(?is)\[noparse\](.*?)\[/noparse\]`)
 
 type codeBlockPlaceholder struct {
 	token string
@@ -257,10 +258,10 @@ type codeBlockPlaceholder struct {
 	pre   bool
 }
 
-// MapOutsideLiteralBlocks transforms BBCode without rewriting complete code and
-// pre blocks. The transform must preserve the opaque placeholders in its input.
+// MapOutsideLiteralBlocks transforms BBCode outside complete code, pre and
+// noparse blocks. The transform must preserve the opaque placeholders in its input.
 func MapOutsideLiteralBlocks(value string, transform func(string) string) string {
-	normalized, blocks := extractLiteralBlocks(value)
+	normalized, blocks := extractLiteralBlocks(value, noparseBlockPattern)
 	replacements := make([]string, 0, 2*len(blocks))
 	for _, block := range blocks {
 		replacements = append(replacements, block.token, block.raw)
@@ -268,39 +269,48 @@ func MapOutsideLiteralBlocks(value string, transform func(string) string) string
 	return strings.NewReplacer(replacements...).Replace(transform(normalized))
 }
 
-func extractLiteralBlocks(value string) (string, []codeBlockPlaceholder) {
+func extractLiteralBlocks(value string, extraPatterns ...*regexp.Regexp) (string, []codeBlockPlaceholder) {
 	placeholderPrefix := nextCodeBlockPlaceholderPrefix(value)
 	htmlTags := htmlTagRanges(value)
 	blocks := make([]codeBlockPlaceholder, 0)
+	patterns := append([]*regexp.Regexp{codeBlockPattern, preBlockPattern}, extraPatterns...)
+	// Cache each pattern's next match until offset passes it; nil means none remain.
+	matches := make([][]int, len(patterns))
 	var normalized strings.Builder
 	for offset := 0; offset < len(value); {
-		code := codeBlockPattern.FindStringSubmatchIndex(value[offset:])
-		pre := preBlockPattern.FindStringSubmatchIndex(value[offset:])
-		if len(code) == 0 && len(pre) == 0 {
+		var selected []int
+		isPre := false
+		for i, pattern := range patterns {
+			if offset == 0 || (matches[i] != nil && matches[i][0] < offset) {
+				matches[i] = pattern.FindStringSubmatchIndex(value[offset:])
+				for j := range matches[i] {
+					matches[i][j] += offset
+				}
+			}
+			if matches[i] != nil && (selected == nil || matches[i][0] < selected[0]) {
+				selected = matches[i]
+				isPre = pattern == preBlockPattern
+			}
+		}
+		if selected == nil {
 			normalized.WriteString(value[offset:])
 			break
 		}
-		selected := code
-		isPre := false
-		if len(pre) != 0 && (len(code) == 0 || pre[0] < code[0]) {
-			selected = pre
-			isPre = true
-		}
-		if end := htmlTagEndAt(htmlTags, offset+selected[0]); end > 0 {
+		if end := htmlTagEndAt(htmlTags, selected[0]); end > 0 {
 			normalized.WriteString(value[offset:end])
 			offset = end
 			continue
 		}
-		normalized.WriteString(value[offset : offset+selected[0]])
+		normalized.WriteString(value[offset:selected[0]])
 		token := placeholderPrefix + strconv.Itoa(len(blocks)) + "_END"
 		blocks = append(blocks, codeBlockPlaceholder{
 			token: token,
-			value: value[offset+selected[2] : offset+selected[3]],
-			raw:   value[offset+selected[0] : offset+selected[1]],
+			value: value[selected[2]:selected[3]],
+			raw:   value[selected[0]:selected[1]],
 			pre:   isPre,
 		})
 		normalized.WriteString(token)
-		offset += selected[1]
+		offset = selected[1]
 	}
 	return normalized.String(), blocks
 }

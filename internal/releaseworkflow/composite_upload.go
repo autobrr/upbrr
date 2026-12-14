@@ -1102,6 +1102,7 @@ func (m *Module) runCompositeUpload(
 		if session.Goal == api.WorkflowGoalUploaded && current.DryRun != nil &&
 			!duplicateSearchModeChanged(current.Dupes, session.Intent.SkipRemoteDuplicates) &&
 			current.DryRun.Revision > command.ExpectedRevision && current.DryRun.Status == api.StageStatusFailed &&
+			!dryRunHasExpiredRuleFailure(*current.DryRun) &&
 			dryRunMatchesIntent(current.DryRun, session.Intent.NoSeed, session.Intent.UploadTrackerIDs) {
 			if err := m.finishCompositeSession(ctx, ownerID, command.WorkflowID, operationID, "dry_run_failed"); err != nil {
 				return CommandResult{}, err

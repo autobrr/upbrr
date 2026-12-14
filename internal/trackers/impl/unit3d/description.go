@@ -4,10 +4,12 @@
 package unit3d
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/description"
@@ -35,11 +37,20 @@ func buildUnit3DDescription(
 		hdr.Hidden = false
 		appConfig.Description.ItemOptions[config.DescriptionHDRPlots] = hdr
 	}
-	if profile.BuildDescription != nil {
-		return profile.BuildDescription(ctx, meta, appConfig, trackerConfig, logger, keptDescription, menuImages, screenshots)
-	}
 	if profile.DescriptionThumbnailSize > 0 {
 		appConfig.Description.ThumbnailSize = profile.DescriptionThumbnailSize
+	}
+	if appConfig.Description.ThumbnailSize <= 0 {
+		appConfig.Description.ThumbnailSize = 350
+	}
+	width := appConfig.Description.ThumbnailSize
+	// Rewrite existing tags first so composers recognize full-size duplicates.
+	images := slices.Concat(menuImages, screenshots)
+	keptDescription = descriptionunit3d.ReplaceThumbnailURLs(keptDescription, images, width)
+	meta.DescriptionTemplate = descriptionunit3d.ReplaceThumbnailURLs(meta.DescriptionTemplate, images, width)
+	menuImages, screenshots = fullSizeImages(menuImages), fullSizeImages(screenshots)
+	if profile.BuildDescription != nil {
+		return profile.BuildDescription(ctx, meta, appConfig, trackerConfig, logger, keptDescription, menuImages, screenshots)
 	}
 	description, err := descriptionunit3d.BuildDescription(
 		ctx,
@@ -55,9 +66,19 @@ func buildUnit3DDescription(
 		return "", fmt.Errorf("trackers: %w", err)
 	}
 	if profile.FinalizeDescription != nil {
-		return profile.FinalizeDescription(description, meta), nil
+		return profile.FinalizeDescription(description, meta, width), nil
 	}
 	return description, nil
+}
+
+// fullSizeImages embeds each direct RawURL instead of its hosted thumbnail;
+// images without one keep their ImgURL.
+func fullSizeImages(images []api.ScreenshotImage) []api.ScreenshotImage {
+	images = slices.Clone(images)
+	for i := range images {
+		images[i].ImgURL = cmp.Or(strings.TrimSpace(images[i].RawURL), images[i].ImgURL)
+	}
+	return images
 }
 
 func ensureUnit3DDVDVOBDescription(description string, meta api.UploadSubject, label string) string {

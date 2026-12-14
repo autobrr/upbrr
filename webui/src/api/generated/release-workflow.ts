@@ -859,6 +859,7 @@ export type EpisodeFacts = Readonly<{
   Overview: string;
   Pack: boolean;
   Season: number;
+  SeasonFinale: SeasonFinaleEvidence;
   SeasonLabel: string;
   Title: string;
   Year: number;
@@ -1606,11 +1607,13 @@ export type MediaFileFact = Readonly<{
   AudioLanguages: readonly string[];
   AudioStatus: MetadataEvidenceStatus;
   BitDepth: string;
+  BitrateReportStatus?: MetadataEvidenceStatus;
   Container: string;
   EncodeSettingsKnown: boolean;
   FileName: string;
   HDRFacts: HDRFacts;
   HasEncodeSettings: boolean;
+  MissingBitrateCount?: number;
   Primary: boolean;
   RateControl: VideoRateControl;
   Resolution: string;
@@ -1618,6 +1621,7 @@ export type MediaFileFact = Readonly<{
   Source: string;
   SubtitleLanguages: readonly string[];
   SubtitleStatus: MetadataEvidenceStatus;
+  UnverifiedBitrateCount?: number;
   VideoCodec: string;
   VideoEncode: string;
   VideoEncoder: string;
@@ -1677,12 +1681,15 @@ export type MediaTrackFacts = Readonly<{
   DiscID: string;
   EmbeddedCompatibility: boolean;
   Forced: boolean;
+  ForcedKnown?: boolean;
   Hidden: boolean;
   ID: string;
   Kind: MediaTrackKind;
   LanguageProvenance: FactProvenance;
   Languages: readonly string[];
   ManifestFingerprint: string;
+  MediaInfoLanguageTag?: string;
+  MediaInfoTagsInspected?: boolean;
   NativeID: string;
   Ordinal: number;
   PlaylistID: string;
@@ -2231,6 +2238,7 @@ export type ReleaseWorkflowCapabilityTracker = Readonly<{
 export type ReleaseWorkflowCurrent = Readonly<{
   audioAnalysis?: AudioAnalysisResult | null;
   catalog?: TrackerCatalogSnapshot | null;
+  clientRetryResults?: readonly UploadResult[];
   continuation: WorkflowContinuation;
   corrections?: ReleaseCorrectionsSnapshot | null;
   descriptions?: DescriptionSet | null;
@@ -2690,6 +2698,16 @@ export type ScreenshotSelection = Readonly<{
   Index: number;
   Source: string;
   TimestampSeconds: number;
+}>;
+
+export type SeasonFinaleEvidence = Readonly<{
+  AirDate: string;
+  AiredAt: string;
+  Episode: number;
+  Reason: string;
+  Season: number;
+  Source: string;
+  Status: MetadataEvidenceStatus;
 }>;
 
 export type SelectReleaseWorkflowHDRComparisonRequest = Readonly<{

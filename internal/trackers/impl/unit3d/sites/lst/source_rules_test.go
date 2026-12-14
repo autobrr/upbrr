@@ -175,16 +175,15 @@ func TestLSTSubtitleGuidanceCannotClearIndependentBlocks(t *testing.T) {
 	subject.PersonalRelease = true
 	subject.LanguageFacts.Tracks[1].Default = false
 	failures := languageAssessment(subject)
-	requireLSTSourceFailure(t, failures, "language_subtitle_default", api.RuleDispositionWaivable, api.MetadataEvidenceStatusComplete)
-	for _, failure := range failures {
-		if failure.Rule == "language_subtitle_default" && trackers.RuleFailureBlocksExecution(failure, api.WorkflowExecutionModeNormal, true) {
-			t.Fatal("acknowledged subtitle presentation warning still blocked")
-		}
-	}
+	requireLSTSourceFailure(t, failures, "language_subtitle_default", api.RuleDispositionAdvisory, api.MetadataEvidenceStatusPartial)
 	subject.LanguageFacts.Tracks[1].ResourceID = ""
+	requireLSTSourceFailure(t, languageAssessment(subject), "language_subtitle_default", api.RuleDispositionStrict, api.MetadataEvidenceStatusComplete)
 	if needsSubtitlePresentation(subject) {
 		t.Fatal("inspected embedded English subtitles still need guidance")
 	}
+	subject.LanguageFacts.Tracks[1].Role = api.AudioRoleCommentary
+	subject.LanguageFacts.Tracks[1].Default = true
+	requireLSTSourceFailure(t, languageAssessment(subject), "language_subtitle_default", api.RuleDispositionAdvisory, api.MetadataEvidenceStatusPartial)
 }
 
 func requireLSTSourceFailure(t *testing.T, failures []api.RuleFailure, rule string, disposition api.RuleDisposition, status api.MetadataEvidenceStatus) {

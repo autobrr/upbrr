@@ -5,6 +5,7 @@ package lst
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,6 +110,112 @@ func TestLSTWEBSourceNamingUsesResolvedService(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPromotedPresentationUsesNativeEvidenceAndSelectedFilenames(t *testing.T) {
+	for _, release := range []struct {
+		personal, internal bool
+		disposition        api.RuleDisposition
+	}{
+		{disposition: api.RuleDispositionAdvisory},
+		{personal: true, disposition: api.RuleDispositionStrict},
+		{internal: true, disposition: api.RuleDispositionStrict},
+	} {
+		s := lstValidationSubject()
+		s.PersonalRelease, s.Internal = release.personal, release.internal
+		s.Service = "NF"
+		s.FinalizedUploadName = "Example.NF.WEB-DL-GRP"
+		s.PackageFacts.MediaFileNames = []string{"Example.E01.Netflix.WEB-DL.mkv", "Example.E02.WEB-DL.mkv"}
+		s.LanguageFacts.Tracks[0].Title = ""
+		s.LanguageFacts.Tracks[0].MediaInfoTagsInspected = true
+		s.LanguageFacts.Tracks[0].LanguageProvenance = api.FactProvenanceManual
+		s.LanguageFacts.Tracks[1].MediaInfoTagsInspected = true
+		s.LanguageFacts.Tracks[1].MediaInfoLanguageTag = "en_US"
+		s.MediaFileFacts.Files = []api.MediaFileFact{{
+			BitrateReportStatus: api.MetadataEvidenceStatusComplete,
+			MissingBitrateCount: 1,
+		}}
+		for _, rule := range []string{"audio_titles", "native_language_tags", "subtitle_language_tags", "reported_bitrates", "web_source_naming"} {
+			requireLSTValidationFailure(t, presentationReviewFailures(s), "language_"+rule, release.disposition, api.MetadataEvidenceStatusComplete)
+		}
+
+		s.PackageFacts.MediaFileNames[1] = "Example.E02.NF.WEB-DL.mkv"
+		if slices.ContainsFunc(presentationReviewFailures(s), func(f api.RuleFailure) bool { return f.Rule == "language_web_source_naming" }) {
+			t.Fatal("matching source service alias rejected")
+		}
+	}
+}
+
+func TestLSTSubtitleTagMismatchUsesExplicitVariants(t *testing.T) {
+	for _, test := range []struct {
+		name, native, corrected string
+		personal, internal      bool
+		want                    api.RuleDisposition
+	}{
+		{
+			name:      "personal region",
+			native:    "fr-FR",
+			corrected: "French [fr-CA]",
+			personal:  true,
+			want:      api.RuleDispositionStrict,
+		},
+		{
+			name:      "internal script",
+			native:    "sr-Cyrl",
+			corrected: "Serbian [sr-Latn]",
+			internal:  true,
+			want:      api.RuleDispositionStrict,
+		},
+		{
+			name:      "missing region",
+			native:    "fr",
+			corrected: "French [fr-CA]",
+			personal:  true,
+			want:      api.RuleDispositionStrict,
+		},
+		{
+			name:      "ordinary region",
+			native:    "fr-FR",
+			corrected: "French [fr-CA]",
+			want:      api.RuleDispositionAdvisory,
+		},
+		{
+			name:      "matching region",
+			native:    "fr-CA",
+			corrected: "French [fr-CA] (Forced)",
+			personal:  true,
+		},
+		{
+			name:      "base correction",
+			native:    "fr-CA",
+			corrected: "French",
+			personal:  true,
+		},
+		{
+			name:      "unresolved correction",
+			native:    "fr-FR",
+			corrected: "Undetermined",
+			personal:  true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := lstValidationSubject()
+			s.PersonalRelease, s.Internal = test.personal, test.internal
+			track := &s.LanguageFacts.Tracks[1]
+			track.MediaInfoTagsInspected = true
+			track.MediaInfoLanguageTag = test.native
+			track.Languages = []string{test.corrected}
+			track.LanguageProvenance = api.FactProvenanceManual
+
+			const rule = "language_language_tag_mismatch"
+			failures := presentationReviewFailures(s)
+			if test.want != "" {
+				requireLSTValidationFailure(t, failures, rule, test.want, api.MetadataEvidenceStatusComplete)
+			} else if slices.ContainsFunc(failures, func(f api.RuleFailure) bool { return f.Rule == rule }) {
+				t.Fatalf("subtitle tag reported as a mismatch: %+v", failures)
+			}
+		})
 	}
 }
 

@@ -3340,6 +3340,9 @@
           "Season": {
             "type": "integer"
           },
+          "SeasonFinale": {
+            "$ref": "#/components/schemas/SeasonFinaleEvidence"
+          },
           "SeasonLabel": {
             "type": "string"
           },
@@ -3365,6 +3368,7 @@
           "Overview",
           "Pack",
           "Season",
+          "SeasonFinale",
           "SeasonLabel",
           "Title",
           "Year"
@@ -6208,6 +6212,9 @@
           "BitDepth": {
             "type": "string"
           },
+          "BitrateReportStatus": {
+            "$ref": "#/components/schemas/MetadataEvidenceStatus"
+          },
           "Container": {
             "type": "string"
           },
@@ -6222,6 +6229,9 @@
           },
           "HasEncodeSettings": {
             "type": "boolean"
+          },
+          "MissingBitrateCount": {
+            "type": "integer"
           },
           "Primary": {
             "type": "boolean"
@@ -6246,6 +6256,9 @@
           },
           "SubtitleStatus": {
             "$ref": "#/components/schemas/MetadataEvidenceStatus"
+          },
+          "UnverifiedBitrateCount": {
+            "type": "integer"
           },
           "VideoCodec": {
             "type": "string"
@@ -6470,6 +6483,9 @@
           "Forced": {
             "type": "boolean"
           },
+          "ForcedKnown": {
+            "type": "boolean"
+          },
           "Hidden": {
             "type": "boolean"
           },
@@ -6490,6 +6506,12 @@
           },
           "ManifestFingerprint": {
             "type": "string"
+          },
+          "MediaInfoLanguageTag": {
+            "type": "string"
+          },
+          "MediaInfoTagsInspected": {
+            "type": "boolean"
           },
           "NativeID": {
             "type": "string"
@@ -8922,6 +8944,12 @@
               }
             ]
           },
+          "clientRetryResults": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UploadResult"
+            }
+          },
           "continuation": {
             "$ref": "#/components/schemas/WorkflowContinuation"
           },
@@ -11183,6 +11211,41 @@
           "Index",
           "Source",
           "TimestampSeconds"
+        ]
+      },
+      "SeasonFinaleEvidence": {
+        "type": "object",
+        "properties": {
+          "AirDate": {
+            "type": "string"
+          },
+          "AiredAt": {
+            "type": "string"
+          },
+          "Episode": {
+            "type": "integer"
+          },
+          "Reason": {
+            "type": "string"
+          },
+          "Season": {
+            "type": "integer"
+          },
+          "Source": {
+            "type": "string"
+          },
+          "Status": {
+            "$ref": "#/components/schemas/MetadataEvidenceStatus"
+          }
+        },
+        "required": [
+          "AirDate",
+          "AiredAt",
+          "Episode",
+          "Reason",
+          "Season",
+          "Source",
+          "Status"
         ]
       },
       "SelectReleaseWorkflowHDRComparisonRequest": {

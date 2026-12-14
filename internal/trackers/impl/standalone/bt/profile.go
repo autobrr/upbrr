@@ -36,8 +36,10 @@ func Profile() standalone.Profile {
 		}}},
 		UploadArtifactPolicy:  &trackers.UploadArtifactPolicy{Source: sourceFlag, RequireAnnounce: true},
 		AudioPolicy:           &trackers.AudioPolicy{AllowBloat: true},
+		ImageHostPolicy:       &trackers.ImageHostPolicy{},
 		TorrentIdentityPolicy: &trackers.TorrentIdentityPolicy{TrackerURLPatterns: []string{"t.brasiltracker.org"}},
 		AuthCapability:        authcontract.CookieCapability("BT"),
+		AuthResolver:          resolveAuthSession,
 	}
 }
 

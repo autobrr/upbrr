@@ -206,6 +206,15 @@ func TestRenderCodeBlocksPreservesLiteralPlaceholderLikeText(t *testing.T) {
 	}
 }
 
+func TestMapOutsideLiteralBlocksRescansInterleavedTags(t *testing.T) {
+	// The first [code] candidate starts inside [pre], and the second inside an HTML attribute.
+	input := `a [pre][code]b[/pre] c[/code] <i title="[code]d">e[/code]</i> [noparse]f[/noparse] [code]g[/code] h [pre]i[/pre] j`
+	want := `A [pre][code]b[/pre] C[/CODE] <I TITLE="[CODE]D">E[/CODE]</I> [noparse]f[/noparse] [code]g[/code] H [pre]i[/pre] J`
+	if got := MapOutsideLiteralBlocks(input, strings.ToUpper); got != want {
+		t.Fatalf("unexpected literal boundaries:\n got %q\nwant %q", got, want)
+	}
+}
+
 func TestRenderSupportsAlignEqualsBBCode(t *testing.T) {
 	rendered := Render("[align=center]Hi[/align]")
 	if !strings.Contains(rendered, "text-align: center") {

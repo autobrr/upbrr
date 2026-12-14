@@ -552,8 +552,8 @@
     "sha256": "9fd7c220b81e390707354a4e53eac98ea9588652552567c445c88422bbc7539f"
   },
   "internal/trackers/impl/standalone/bt/dupe.go:dupeSearcher.Search": {
-    "reason": "Calls reviewed provider consumers; audit this caller together with its provider-value helpers. Operation-local logger binding leaves these selectors and search filters unchanged.",
-    "sha256": "ffd015cf41fb93b98d3eb9e21b2d34d8bbf10a571dca920decf67324402d6058"
+    "reason": "Search checks the returned term, session and group coverage. It still uses the selected IMDb ID or the reviewed anime title. Clearing the anime title manually still skips the request.",
+    "sha256": "72182644fb0f6119f1c0a66608433955e234446f782187f49fe01ec00dc2fed2"
   },
   "internal/trackers/impl/standalone/bt/media.go:resolveRuntime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
@@ -564,8 +564,8 @@
     "sha256": "9ebde20f95fddb2631371c8ab3aa2109a4069581536a201bd56056a2d1ae71b1"
   },
   "internal/trackers/impl/standalone/bt/profile.go:Profile": {
-    "reason": "Adds compiled local description layout and sample capabilities. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
-    "sha256": "48269a344aba98ee3cd59fa30cc9ab5020255a52ecbfe1d836f973516ef01bff"
+    "reason": "Registers stored-session validation. The provider-based naming and upload metadata selection callbacks are unchanged.",
+    "sha256": "27d001a5f8617f9696e17c58630f7c7980eeb5f676dc43fd9a23b9e56045a689"
   },
   "internal/trackers/impl/standalone/bt/questionnaire.go:buildQuestionnaire": {
     "reason": "Pure projection and upload schema prefer nonempty overview/tag answers to exact-subject localized/base provider defaults. Scoped episode overview and manual genres retain precedence; explicit blanks preserve fallback semantics without reading media files.",
@@ -728,8 +728,8 @@
     "sha256": "56cd49ee261b8b16ecbaaa90b35eb6ec592e225d503304ffacf6eddddaeb5315"
   },
   "internal/trackers/impl/standalone/btn/profile.go:Profile": {
-    "reason": "Wires the pure language assessment and primary-audio country questionnaire. Existing manual-aware name, title, tag and full-disc original-language selectors remain unchanged; payload regressions verify that corrected primary programme facts override conflicting provider language. External-ID cache refresh opt-in only; finalized provider/manual naming and payload selectors are unchanged. Settings connection checks add only an isolated probe binding and draft-credential selector; provider/manual metadata selectors and prepared-upload callbacks remain unchanged.",
-    "sha256": "f6a684d3bd8883105ae94d56caa9a1294784a3ad8bc5d12f184ae294799f43e7"
+    "reason": "Wires the pure language assessment and primary-audio country questionnaire. Existing manual-aware name, title, tag and full-disc original-language selectors remain unchanged; payload regressions verify that corrected primary programme facts override conflicting provider language. External-ID cache refresh opt-in only; finalized provider/manual naming and payload selectors are unchanged. Settings connection checks add only an isolated probe binding and draft-credential selector; provider/manual metadata selectors and prepared-upload callbacks remain unchanged. Enables declarative BlockPostFinaleEpisodes rule without changing provider/manual metadata selection.",
+    "sha256": "ebc0492c9d1ba9c698d6df35964cbdcbc8fffd42fbd7ea32106e21acc2245a68"
   },
   "internal/trackers/impl/standalone/btn/questionnaire.go:languageQuestionnaire": {
     "reason": "Reviewed with primary-country resolution: current agreeing origin evidence suppresses only an unanswered original-audio country question; explicit answers, including invalid or empty values, retain review precedence. Primary programme language uses the effective selected-resource status for non-disc packs; canonical pack coverage and provider/manual precedence are unchanged.",
@@ -948,8 +948,8 @@
     "sha256": "33e7abef28bb531b724f8207a18b2319c99787ff1e64b2b5a4a36343fcd4aa92"
   },
   "internal/trackers/impl/standalone/hdb/profile.go:Profile": {
-    "reason": "Adds compiled local description layout and sample capabilities. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
-    "sha256": "2a1986ad8e7ba11efb14f20613a6a6fe62cfd5c62b4c15519caac0d25bdb6a8e"
+    "reason": "Adds compiled local description layout and sample capabilities and enables declarative BlockPostFinaleEpisodes rule. The existing provider-based naming and upload metadata selection callbacks are unchanged.",
+    "sha256": "cd8e5c29150bc3398fb02622d148a5180bde03ae34fe40dd1c8c02fed4870e6f"
   },
   "internal/trackers/impl/standalone/hdb/rules.go:languageAssessment": {
     "reason": "Checks forced English subtitle defaults on original English programme audio using finalized language facts after manual precedence. Respects explicit subtitle clears and binds waivable findings to the source, prepared generation and language evidence.",
@@ -1372,8 +1372,8 @@
     "sha256": "311bb6f5fc438c49eb4a89a03a2c95f60a740ed1242e644ab37f134ed8ca6413"
   },
   "internal/trackers/impl/standalone/validation.go:UploadSubjectForValidation": {
-    "reason": "Annotation-display review: copies canonical ReleaseFeatures and the ordered display-only projection into detached slices. Existing provider snapshot, identity, manual provenance and validation mappings remain unchanged; display text is not semantic evidence.",
-    "sha256": "023691c82e1f8100d466f63284941359063d54b55982a13bfcee13eb4d764d81"
+    "reason": "Annotation-display review: copies canonical ReleaseFeatures, EpisodeCoverage, SeasonFinale, and the ordered display-only projection into detached fields. Existing provider snapshot, identity, manual provenance and validation mappings remain unchanged; display text is not semantic evidence.",
+    "sha256": "7766540cd05226491f3169b0bf331564c4eb14389dc7487c073707ee85c50128"
   },
   "internal/trackers/impl/unit3d/additional_rules.go:Anime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
@@ -1392,8 +1392,8 @@
     "sha256": "4adcfd955213f48da3f18a69627e1ef89b5f0cd9e89a9da8a39ca9d7862cdf07"
   },
   "internal/trackers/impl/unit3d/name.go:applyLocalizedNameDefaults": {
-    "reason": "Structured-name migration review: current prepared-source/generation provider evidence and manual fact/component precedence are preserved; callers and provider-value helpers were reviewed together.",
-    "sha256": "cfa1dbff84cec212b964eb4513cbe68f5514e9da2cab28531f5090fe994cdf37"
+    "reason": "Skips localized audio markers for full discs without a disc label. Provider/manual title and component precedence are unchanged.",
+    "sha256": "6f69af3bd1324b145be7e903f0942373be7d75f4e8e828e07e1c0d3d76cef428"
   },
   "internal/trackers/impl/unit3d/name.go:resolveOriginalLanguage": {
     "reason": "Structured-name migration review: current prepared-source/generation provider evidence and manual fact/component precedence are preserved; callers and provider-value helpers were reviewed together.",
@@ -1440,8 +1440,8 @@
     "sha256": "ebb5c3a7782c66bb91a7a98fef3215afc86a9e37d50ba4cc5613b6c3659c1d15"
   },
   "internal/trackers/impl/unit3d/sites/aither/profile.go:Profile": {
-    "reason": "Enables only canonical single season-zero validation. Existing name/provider policies and manual title/component precedence are unchanged; no provider lookup or fallback is added.",
-    "sha256": "19a7fe328e8cc8af238d8a318893ba397821cacb3a3a78932664de01dfeab103"
+    "reason": "Enables canonical single season-zero validation and fixes the description screenshot width at 350, hiding its setting. Existing name/provider policies and manual title/component precedence are unchanged; no provider lookup or fallback is added.",
+    "sha256": "63b4f0bfcf5c9eb407a4f57a42bb1432eb03fbc339c9cfdef2f480733bb604ac"
   },
   "internal/trackers/impl/unit3d/sites/cbr/profile.go:Profile": {
     "reason": "Adds a canonical category-family catalog for broad duplicate gathering. The catalog reads no provider metadata; existing localized naming and upload taxonomy retain their prepared-provider and manual-precedence paths.",
@@ -1512,16 +1512,16 @@
     "sha256": "80ee885d2191b5435842907ac71bca1924004cf45ed9c6c50020e946cefa4709"
   },
   "internal/trackers/impl/unit3d/sites/lst/source_validation.go:sourceQuestionKey": {
-    "reason": "Reviewed fingerprint dependencies for current source, generation, finalized per-resource technical evidence and source-scoped provider metadata. Provider data binds warning freshness, never replaces inspected technical facts or manual identity authority.",
-    "sha256": "9bf5af60a7fdb181c45d0a612062c0e780ccfa2a409a065a37609f33bce87b7c"
+    "reason": "Reviewed fingerprint dependencies including AnimeKnown/Anime and EpisodeCoverage.Part alongside current source, generation, finalized per-resource technical evidence and source-scoped provider metadata. Provider data binds warning freshness, never replaces inspected technical facts or manual identity authority.",
+    "sha256": "26bfb4f006dd58a908bf0d5252c05421f96b2b464a0d36ea6d3ed82799515f7d"
   },
   "internal/trackers/impl/unit3d/sites/lst/source_validation.go:sourceValidationFailures": {
-    "reason": "Reviewed diagnostic resource labels only. Unknown source history is guidance; measured findings remain evidence-bound warnings. Labels change reason text, not inspected facts, current-source provider checks, manual metadata precedence, prohibited-source or payload contracts.",
-    "sha256": "33950703bc87ad3ce8615a4b8368f1213e7caf059fa3e3dd7676e1d58a5334d2"
+    "reason": "Leaves known or conflicting selected-season finale evidence to the shared season rule (including explicit partial-season folders), keeps the source- and generation-bound ended-series fallback otherwise, and enforces anime-only AV1 encodes from finalized AnimeKnown/Anime (advisory when unknown, waivable when non-anime, WEB-DL exempt). Preserves inspected technical facts, current-source provider checks, manual metadata precedence, prohibited-source and payload contracts.",
+    "sha256": "91a895b8d20b9f4d9ae3e9e48dcf405523b43a81732638b50e61805f6da24087"
   },
   "internal/trackers/impl/unit3d/sites/lst/validation.go:validationPolicy": {
-    "reason": "LST audio eligibility review: only the policy ID changes here. Six-channel FLAC with no reported layout uses a local 5.1 assumption and one advisory, preserving measured facts, anime classification and explicit-layout checks. Provider consumers, manual metadata precedence, source/generation binding and independent validation remain unchanged.",
-    "sha256": "4cae757e9816b5d5d705c358b60c324a812de73a4ef45562fe51af301daec816"
+    "reason": "Versions the promoted LST presentation policy and uses independently resolved internal group status for benefit review. Provider selection, manual metadata precedence, and source/generation binding still use the existing validation callbacks.",
+    "sha256": "5f2d10f2e9053a8799a667a3a3cc749c2f838f7cc4dbc4de4bb3d7309d53770c"
   },
   "internal/trackers/impl/unit3d/sites/lume/name.go:applyLumeTVDBDisambiguation": {
     "reason": "Provider-title projection review: site qualifier decisions use exact current source/generation and positive matching TVDB identity independently of title wording; manual title and year authority and site-local ordering remain protected. Shared evidence helper and calling defaults reviewed together.",
@@ -1552,8 +1552,8 @@
     "sha256": "31f03c020b50ac67eecc6fa7d688fb167cb03619651bb0d8b4992339e46e7450"
   },
   "internal/trackers/impl/unit3d/sites/otw/name.go:releaseNamePolicy": {
-    "reason": "Advances OTW release-name policy to v18 for selected-resource pack audio markers; provider/manual title and year precedence and currentness guards remain unchanged, and canonical coverage is preserved.",
-    "sha256": "440c5f5d5a33d41e0108d5f273ce02d5bb885285b4e11d7f4f179be6ee1849c8"
+    "reason": "Advances the OTW name policy to refresh reviewed full-disc names that omitted a forced Dual-Audio marker. The existing title and year selection honors manual provenance and checks provider currentness.",
+    "sha256": "b7f7b5916224a19a8b5907cbdbdc7db226986456fc58953ab354480e90111432"
   },
   "internal/trackers/impl/unit3d/sites/otw/profile.go:Profile": {
     "reason": "Wires the OTW v7 release-name policy that preserves explicit upload names and finalized manual title, year and edition corrections. Existing TMDB selection, required metadata, language validation, season-zero behavior and duplicate policy remain unchanged.",
@@ -1584,12 +1584,12 @@
     "sha256": "776d1d6fcd4fc8c61202322f9b4388220565bfbb8bb64d8343df6a7b87c0db87"
   },
   "internal/trackers/impl/unit3d/sites/rhd/name.go:buildName": {
-    "reason": "Partial-season review-fix audit: provider/manual title and year precedence and currentness guards remain unchanged; part placement and versioned naming omissions preserve canonical coverage.",
-    "sha256": "75c725703c6d812e9445db1584fe05029b45bbde973a7417b4cf4c9834782b71"
+    "reason": "Uses the prepared manual Dual-Audio component for full-disc names. Manual title and year remain authoritative, and the TMDB snapshot must match the source and identity.",
+    "sha256": "2a8a8263e0d78d94364634f9386a6979747bad01113c112124a4a388715853b2"
   },
   "internal/trackers/impl/unit3d/sites/rhd/profile.go:Profile": {
-    "reason": "Partial-season review-fix audit: provider/manual title and year precedence and currentness guards remain unchanged; part placement and versioned naming omissions preserve canonical coverage.",
-    "sha256": "8aa3bd9e877ceac599c8af8aae3efeef0feb5b13c0aa3e7b800e305bcb4f007f"
+    "reason": "Advances the RHD name version to refresh reviewed full-disc names that omitted a forced Dual-Audio marker. The bound resolver honors manual title and year precedence.",
+    "sha256": "d65859203f540ba0df7aa85b34ef822ef640c5ffa2dd01fe5108a60b88b43bd2"
   },
   "internal/trackers/impl/unit3d/sites/rmc/name.go:applyRMCNameDefaults": {
     "reason": "Structured-name migration review: current prepared-source/generation provider evidence and manual fact/component precedence are preserved; callers and provider-value helpers were reviewed together.",

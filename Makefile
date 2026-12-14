@@ -91,9 +91,8 @@ test: test-go test-frontend
 test-go:
 	go test $(GO_TEST_SCHEDULER_FLAGS) $(GO_TEST_FLAGS) ./...
 
-# Keep the fast suite on Go's default per-binary and package concurrency.
 test-go-fast:
-	go test $(GO_TEST_FAST_FLAGS) ./...
+	go test $(GO_TEST_SCHEDULER_FLAGS) $(GO_TEST_FAST_FLAGS) ./...
 
 test-frontend:
 	pnpm --dir webui run lint

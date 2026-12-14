@@ -4,12 +4,16 @@
 package bt
 
 import (
+	"bytes"
+	"mime"
+	"mime/multipart"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/trackers"
+	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -425,5 +429,84 @@ func TestSubtitleProjectionKeepsExistingCantoneseScriptGrouping(t *testing.T) {
 	_, ids := resolveSubtitle(api.UploadSubject{SubtitleLanguages: []string{"yue-Hant", "Cantonese [yue-Hans]"}})
 	if !slices.Equal(ids, []string{"14"}) {
 		t.Fatalf("Cantonese subtitle IDs = %v", ids)
+	}
+}
+
+func TestSeriesMultipartUsesHostedScreenshots(t *testing.T) {
+	t.Parallel()
+
+	registry := trackers.NewRegistry()
+	if err := registry.Register(New()); err != nil {
+		t.Fatal(err)
+	}
+	descriptors, err := registry.CatalogDescriptors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !descriptors[0].Capabilities.ImageHosting {
+		t.Error("BrasilTracker does not advertise image hosting")
+	}
+
+	host := "pixhost"
+	meta := api.UploadSubject{
+		Identity:           api.ExternalIdentity{Category: "TV"},
+		ImageHostOverrides: api.ImageHostOverrides{PreferredHost: &host},
+		SeasonStr:          "03",
+		TVPack:             true,
+	}
+	targets, err := trackers.NeededImageUploadTargetsForMetadataWithRegistry(registry, config.Config{}, []string{"BT"}, "", meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Host != host || !slices.Equal(targets[0].Trackers, []string{"BT"}) {
+		t.Errorf("image upload targets = %+v, want Pixhost for BT", targets)
+	}
+	if ready, err := trackers.ImageHostPolicySatisfiedWithRegistry(registry, config.Config{}, "BT", api.ImageHostOverrides{}); err != nil || !ready {
+		t.Errorf("BT without an image-host override: ready=%t err=%v", ready, err)
+	}
+
+	want := []string{"https://images.example/first.png", "https://images.example/second.png"}
+	assets := trackers.DescriptionAssets{Screenshots: []api.ScreenshotImage{
+		{
+			RawURL: want[0],
+			ImgURL: "https://images.example/first-thumb.png",
+			Host:   host,
+			Format: "png",
+		},
+		{
+			RawURL: want[1],
+			ImgURL: "https://images.example/second-thumb.png",
+			Host:   host,
+			Format: "png",
+		},
+	}}
+	fields := buildFields(trackers.PreparationInput{Meta: meta}, "Synthetic description", "synthetic-auth", config.TrackerConfig{}, assets)
+	body, contentType, err := commonhttp.BuildMultipartPayloadMulti(fields, []commonhttp.FileField{
+		{
+			FieldName: "file_input",
+			FileName:  "synthetic.torrent",
+			Content:   []byte("synthetic"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form, err := multipart.NewReader(bytes.NewReader(body), params["boundary"]).ReadForm(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = form.RemoveAll() })
+	if got := form.Value["screen[]"]; !slices.Equal(got, want) {
+		t.Errorf("screen[] values = %v, want %v", got, want)
+	}
+	if !slices.Equal(form.Value["type"], []string{"1"}) || !slices.Equal(form.Value["tipo"], []string{"completa"}) {
+		t.Error("multipart did not select a TV season pack")
+	}
+	if len(form.File["file_input"]) != 1 {
+		t.Fatal("multipart is missing the torrent file")
 	}
 }

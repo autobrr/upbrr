@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/languageutil"
 	"github.com/autobrr/upbrr/internal/mediafacts"
@@ -244,7 +245,152 @@ func evaluateRules(ctx context.Context, registry *Registry, tracker string, meta
 		}
 	}
 
+	if rules.BlockPostFinaleEpisodes {
+		failures = append(failures, evaluateSeasonEpisodeEligibility(ctx, meta, rules.RequirePackAtFinale)...)
+	}
+
 	return failures, nil
+}
+
+func evaluateSeasonEpisodeEligibility(ctx context.Context, meta api.RuleSubject, seasonPackAtFinale bool) []api.RuleFailure {
+	partialSeason := strings.TrimSpace(meta.EpisodeCoverage.Part) != ""
+	if resolveCategory(meta) != "tv" || meta.EpisodeCoverage.CompleteSeason ||
+		meta.TVPack && (!seasonPackAtFinale || !partialSeason) {
+		return nil
+	}
+	// Specials (season 0), unresolved coordinates, and contradictory coverage
+	// remain permitted conservatively when uncertain.
+	if meta.SeasonInt <= 0 || (!partialSeason && meta.EpisodeInt <= 0) ||
+		meta.EpisodeCoverage.Status == api.MetadataEvidenceStatusContradictory {
+		return nil
+	}
+	// Multi-episode and partial-season releases are exempt unless the tracker
+	// accepts only complete season packs after the finale.
+	if !seasonPackAtFinale && (meta.MultipleEpisodes || len(meta.EpisodeCoverage.Episodes) > 1 || partialSeason) {
+		return nil
+	}
+	finale := meta.SeasonFinale
+	if finale.Season > 0 && finale.Season != meta.SeasonInt {
+		return nil
+	}
+	guidance := func(status api.MetadataEvidenceStatus, format string, args ...any) []api.RuleFailure {
+		return []api.RuleFailure{NewEvidenceRuleFailure(SeasonEpisodeGuidanceRule, fmt.Sprintf(format, args...), api.RuleDispositionAdvisory, status)}
+	}
+	status := finale.Status
+	if status == "" {
+		status = api.MetadataEvidenceStatusUnavailable
+	}
+	switch status {
+	case api.MetadataEvidenceStatusContradictory:
+		reason := strings.TrimSpace(finale.Reason)
+		if reason == "" {
+			reason = "provider season-finale evidence conflicts"
+		}
+		return guidance(api.MetadataEvidenceStatusContradictory,
+			"Individual episode permitted because Season %d finale evidence is uncertain (%s); verify whether a season pack is required.",
+			meta.SeasonInt, reason)
+	case api.MetadataEvidenceStatusPartial:
+		// Only report timing uncertainty when a confirmed finale episode exists
+		// without an exact provider air timestamp; ongoing seasons stay quiet.
+		if finale.Episode <= 0 {
+			return nil
+		}
+		detail := strings.TrimSpace(finale.Reason)
+		if detail == "" {
+			detail = "exact provider air timestamp is unavailable"
+		}
+		datePart := ""
+		if airDate := strings.TrimSpace(finale.AirDate); airDate != "" {
+			datePart = ", air date " + airDate
+		}
+		return guidance(
+			api.MetadataEvidenceStatusPartial,
+			"Individual episode permitted because Season %d finale (E%02d%s) has uncertain timing (%s); verify whether a season pack is required.",
+			meta.SeasonInt,
+			finale.Episode,
+			datePart,
+			detail,
+		)
+	case api.MetadataEvidenceStatusComplete:
+		if finale.Episode <= 0 {
+			return nil
+		}
+		highestEpisode := meta.EpisodeInt
+		if len(meta.EpisodeCoverage.Episodes) > 0 {
+			highestEpisode = max(highestEpisode, slices.Max(meta.EpisodeCoverage.Episodes))
+		}
+		if highestEpisode > finale.Episode {
+			return guidance(
+				api.MetadataEvidenceStatusContradictory,
+				"Individual episode permitted because Season %d finale evidence is uncertain (selected episode E%02d is after marked finale E%02d); verify whether a season pack is required.",
+				meta.SeasonInt,
+				highestEpisode,
+				finale.Episode,
+			)
+		}
+		airedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(finale.AiredAt))
+		if err != nil {
+			return guidance(
+				api.MetadataEvidenceStatusPartial,
+				"Individual episode permitted because Season %d finale (E%02d) has an unparseable air timestamp; verify whether a season pack is required.",
+				meta.SeasonInt,
+				finale.Episode,
+			)
+		}
+		airedUTC := airedAt.UTC()
+		cutoff := airedUTC.Add(SeasonEpisodeGraceWindow)
+		window := " and the 2-hour window ended at " + cutoff.Format(time.RFC3339)
+		if seasonPackAtFinale {
+			cutoff, window = airedUTC, ""
+		}
+		now := meta.EvaluatedAt.UTC()
+		if meta.EvaluatedAt.IsZero() {
+			now = api.EvaluationTimeFromContext(ctx)
+		}
+		if now.Before(airedUTC) {
+			return nil
+		}
+		if now.Before(cutoff) {
+			return guidance(
+				api.MetadataEvidenceStatusComplete,
+				"Season %d finale (E%02d) aired at %s; individual episode uploads become ineligible at %s (2 hours after finale).",
+				meta.SeasonInt,
+				finale.Episode,
+				airedUTC.Format(time.RFC3339),
+				cutoff.Format(time.RFC3339),
+			)
+		}
+		evidenceFP, _ := api.CanonicalWorkflowFingerprint(struct {
+			Season, Episode, FinaleEpisode int
+			Part, FinaleAiredAt, CutoffAt  string
+		}{meta.SeasonInt, meta.EpisodeInt, finale.Episode, strings.TrimSpace(meta.EpisodeCoverage.Part), airedUTC.Format(time.RFC3339), cutoff.Format(time.RFC3339)})
+		failure := NewEvidenceRuleFailure(
+			SeasonEpisodeIneligibleRule,
+			fmt.Sprintf(
+				"Individual episode upload is ineligible: Season %d finale (E%02d) aired at %s%s. Upload a season pack instead, or explicitly waive this rule.",
+				meta.SeasonInt,
+				finale.Episode,
+				airedUTC.Format(time.RFC3339),
+				window,
+			),
+			api.RuleDispositionWaivable,
+			api.MetadataEvidenceStatusComplete,
+		)
+		failure.EvidenceFingerprint = evidenceFP
+		return []api.RuleFailure{failure}
+	case api.MetadataEvidenceStatusUnavailable:
+		reason := strings.TrimSpace(finale.Reason)
+		if reason == "" {
+			reason = "season finale metadata is unavailable"
+		}
+		return guidance(
+			api.MetadataEvidenceStatusUnavailable,
+			"Individual episode permitted because Season %d finale evidence is unavailable (%s); verify whether a season pack is required.",
+			meta.SeasonInt,
+			reason,
+		)
+	}
+	return nil
 }
 
 func evaluateValidationPolicy(
@@ -304,6 +450,7 @@ func RuleSubjectFromValidation(subject api.TrackerValidationSubject) api.RuleSub
 		SceneRenamed:               subject.SceneRenamed,
 		SceneRenamedReason:         subject.SceneRenamedReason,
 		PersonalRelease:            subject.PersonalRelease,
+		Internal:                   subject.Internal,
 		Release:                    subject.Release,
 		ReleaseName:                subject.ReleaseName,
 		ReleaseNameNoTag:           subject.ReleaseNameNoTag,
@@ -312,6 +459,12 @@ func RuleSubjectFromValidation(subject api.TrackerValidationSubject) api.RuleSub
 		ProviderMetadata:           subject.ProviderMetadata,
 		AudioLanguages:             append([]string(nil), subject.AudioLanguages...),
 		SubtitleLanguages:          append([]string(nil), subject.SubtitleLanguages...),
+		SeasonInt:                  subject.SeasonInt,
+		EpisodeInt:                 subject.EpisodeInt,
+		MultipleEpisodes:           subject.MultipleEpisodes,
+		EpisodeCoverage:            subject.EpisodeCoverage,
+		SeasonFinale:               subject.SeasonFinale,
+		EvaluatedAt:                subject.EvaluatedAt,
 		TVPack:                     subject.TVPack,
 		Type:                       subject.Type,
 		Source:                     subject.Source,

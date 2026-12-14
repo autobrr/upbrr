@@ -56,13 +56,16 @@ func TestTrackerAudioOrderRecommendationsRespectPersonalPolicy(t *testing.T) {
 					continue
 				}
 				found = true
-				waivable := tracker == "LST"
 				want := api.RuleDispositionAdvisory
-				if waivable {
+				if tracker == "LST" {
 					want = api.RuleDispositionWaivable
+					if personal {
+						want = api.RuleDispositionStrict
+					}
 				}
 				for _, acknowledged := range []bool{false, true} {
-					if failure.Disposition != want || trackers.RuleFailureBlocksExecution(failure, api.WorkflowExecutionModeNormal, acknowledged) != (waivable && !acknowledged) {
+					blocked := want == api.RuleDispositionStrict || want == api.RuleDispositionWaivable && !acknowledged
+					if failure.Disposition != want || trackers.RuleFailureBlocksExecution(failure, api.WorkflowExecutionModeNormal, acknowledged) != blocked {
 						t.Fatalf("%s personal=%t acknowledgement=%t changed ordering policy: %+v", tracker, personal, acknowledged, failure)
 					}
 				}

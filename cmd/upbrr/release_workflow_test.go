@@ -682,6 +682,21 @@ func TestPrintCLIWorkflowProjectionsIncludesAuditablePolicyDetails(t *testing.T)
 						Disposition:    api.RuleDispositionAdvisory,
 						EvidenceStatus: api.MetadataEvidenceStatusUnavailable,
 					},
+					{
+						Code:           "season_episode_ineligible",
+						Decision:       "authorization_required",
+						Blocking:       true,
+						Message:        "Individual episode upload is ineligible: Season 1 finale (E10) aired at 2026-05-20T01:00:00Z and the 2-hour window ended at 2026-05-20T03:00:00Z.",
+						Disposition:    api.RuleDispositionWaivable,
+						EvidenceStatus: api.MetadataEvidenceStatusComplete,
+					},
+					{
+						Code:           "guidance_season_episode_eligibility",
+						Decision:       "advisory",
+						Message:        "Individual episode permitted because Season 1 finale (E10, air date 2026-05-19) has uncertain timing (date-only).",
+						Disposition:    api.RuleDispositionAdvisory,
+						EvidenceStatus: api.MetadataEvidenceStatusPartial,
+					},
 				},
 			}},
 		}, nil, true)
@@ -690,6 +705,8 @@ func TestPrintCLIWorkflowProjectionsIncludesAuditablePolicyDetails(t *testing.T)
 		"code=unsupported_source decision=ineligible blocking=true disposition=strict evidence=complete reason=Example does not support the release source.",
 		"code=banned_group decision=bypassed blocking=false disposition=unspecified evidence=unspecified reason=Debug mode bypassed tracker banned-group policy.",
 		"code=metadata_poster decision=advisory blocking=false disposition=advisory evidence=unavailable reason=Poster metadata is unavailable.",
+		"code=season_episode_ineligible decision=authorization_required blocking=true disposition=waivable evidence=complete reason=Individual episode upload is ineligible: Season 1 finale (E10) aired at 2026-05-20T01:00:00Z and the 2-hour window ended at 2026-05-20T03:00:00Z.",
+		"code=guidance_season_episode_eligibility decision=advisory blocking=false disposition=advisory evidence=partial reason=Individual episode permitted because Season 1 finale (E10, air date 2026-05-19) has uncertain timing (date-only).",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("tracker projection output missing %q: %q", expected, output)

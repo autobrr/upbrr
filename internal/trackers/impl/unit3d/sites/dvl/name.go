@@ -16,7 +16,7 @@ import (
 )
 
 func namePolicy() trackers.ReleaseNamePolicyBinding {
-	return trackers.StructuredReleaseNamePolicy("unit3d/dvl/v4", trackers.StructuredNamePolicy{
+	return trackers.StructuredReleaseNamePolicy("unit3d/dvl/v5", trackers.StructuredNamePolicy{
 		Defaults: applyDVLNameDefaults,
 	})
 }

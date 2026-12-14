@@ -339,7 +339,7 @@ func TestDescriptionValidationDoesNotRequireScreenshotsBeforeGeneration(t *testi
 
 func TestDescriptionValidationRejectsRemovedFinalEvidence(t *testing.T) {
 	meta := oeTestSubject()
-	description, err := buildDescription(t.Context(), meta, config.Config{}, config.TrackerConfig{}, api.NopLogger{}, "notes", nil, oeTestScreenshots())
+	description, err := renderDescription(t, meta, config.Config{}, "notes", nil, oeTestScreenshots())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestDescriptionValidationRejectsRemovedFinalEvidence(t *testing.T) {
 
 func TestDescriptionValidationAcceptsReformattedFinalEvidence(t *testing.T) {
 	meta := oeTestSubject()
-	description, err := buildDescription(t.Context(), meta, config.Config{}, config.TrackerConfig{}, api.NopLogger{}, "notes", nil, oeTestScreenshots())
+	description, err := renderDescription(t, meta, config.Config{}, "notes", nil, oeTestScreenshots())
 	if err != nil {
 		t.Fatal(err)
 	}

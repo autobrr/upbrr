@@ -10,12 +10,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
+	"github.com/autobrr/upbrr/internal/services/screenshots/comparisonfixture"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -263,26 +265,36 @@ func TestComparisonHardwareInitializationDeadline(t *testing.T) {
 }
 
 func TestComparisonNativeDecoderReplaysMatchedPicture(t *testing.T) {
-	t.Parallel()
 	executable, err := resolveFFmpeg()
 	if err != nil {
 		t.Skip("FFmpeg unavailable")
 	}
+	comparisonfixture.Serialize(t)
 	for _, fixture := range []struct {
 		codec, format string
 		hdr           bool
 	}{{"libx264", "yuv420p", false}, {"libx264", "yuv420p10le", false}, {"libx265", "yuv420p10le", true}, {"mpeg2video", "yuv420p", false}} {
 		t.Run(fixture.codec+"_"+fixture.format, func(t *testing.T) {
 			t.Parallel()
+			help, err := exec.CommandContext(t.Context(), executable, "-hide_banner", "-h", "encoder="+fixture.codec).CombinedOutput()
+			if err != nil {
+				t.Fatalf("inspect fixture encoder %s: %v %s", fixture.codec, err, help)
+			}
+			_, formats, found := strings.Cut(string(help), "Supported pixel formats:")
+			formats, _, _ = strings.Cut(formats, "\n")
+			if !found || !slices.Contains(strings.Fields(formats), fixture.format) {
+				t.Skipf("fixture encoder %s does not advertise %s", fixture.codec, fixture.format)
+			}
 			dir := t.TempDir()
 			path := filepath.Join(dir, "Example.Native.mkv")
-			args := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=256x144:rate=25:duration=2", "-vf", "format=" + fixture.format, "-c:v", fixture.codec, "-threads", "2", "-pix_fmt", fixture.format, "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"}
+			args := []string{"-vf", "format=" + fixture.format, "-c:v", fixture.codec, "-pix_fmt", fixture.format, "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"}
 			if fixture.hdr {
 				args = append(args, "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-x265-params", "log-level=error:pools=1:frame-threads=1")
 			}
 			args = append(args, path)
-			if output, err := exec.CommandContext(t.Context(), executable, args...).CombinedOutput(); err != nil {
-				t.Skipf("synthetic encoder unavailable: %v %s", err, output)
+			input := []string{"-f", "lavfi", "-i", "testsrc2=size=256x144:rate=25:duration=2"}
+			if output, err := comparisonfixture.Command(t.Context(), executable, input, args...).CombinedOutput(); err != nil {
+				t.Fatalf("author native decoder fixture: %v %s", err, output)
 			}
 			s := NewService(config.Config{}, api.NopLogger{}, dir, nil)
 			source, err := s.InspectComparisonSource(t.Context(), path)
@@ -316,16 +328,6 @@ func TestComparisonNativeDecoderReplaysMatchedPicture(t *testing.T) {
 				t.Fatalf("physical sampling work not accounted for: %+v", budget)
 			}
 			request.Budget = nil
-			settings := s.cfg
-			settings.ScreenshotHandling.UseLibplacebo = true
-			settings.ScreenshotHandling.ToneMap = true
-			settings.ScreenshotHandling.TonemapAlgorithm = "reinhard"
-			settings.ScreenshotHandling.Desat = 0
-			changedSettings := NewService(settings, api.NopLogger{}, dir, nil)
-			unchanged, err := changedSettings.SampleComparisonSource(t.Context(), request)
-			if err != nil || !reflect.DeepEqual(samples, unchanged) {
-				t.Fatalf("final capture settings changed analysis pixels: %v", err)
-			}
 			analysis, err := s.AnalyzeComparisonSource(t.Context(), request)
 			if err != nil {
 				t.Fatal(err)
@@ -333,9 +335,22 @@ func TestComparisonNativeDecoderReplaysMatchedPicture(t *testing.T) {
 			if len(analysis) <= 25 || analysis[25].Replay == nil || !analysis[25].Replay.SamePicture(selected.Replay) {
 				t.Fatal("deep analysis did not retain the actual decoder")
 			}
-			unchanged, err = changedSettings.AnalyzeComparisonSource(t.Context(), request)
-			if err != nil || !reflect.DeepEqual(analysis, unchanged) {
-				t.Fatalf("final capture settings changed scene evidence: %v", err)
+			// One SDR fixture and the HDR fixture cover analysis settings invariance.
+			if fixture.codec == "mpeg2video" || fixture.hdr {
+				settings := s.cfg
+				settings.ScreenshotHandling.UseLibplacebo = true
+				settings.ScreenshotHandling.ToneMap = true
+				settings.ScreenshotHandling.TonemapAlgorithm = "reinhard"
+				settings.ScreenshotHandling.Desat = 0
+				changedSettings := NewService(settings, api.NopLogger{}, dir, nil)
+				unchanged, err := changedSettings.SampleComparisonSource(t.Context(), request)
+				if err != nil || !reflect.DeepEqual(samples, unchanged) {
+					t.Fatalf("final capture settings changed analysis pixels: %v", err)
+				}
+				unchanged, err = changedSettings.AnalyzeComparisonSource(t.Context(), request)
+				if err != nil || !reflect.DeepEqual(analysis, unchanged) {
+					t.Fatalf("final capture settings changed scene evidence: %v", err)
+				}
 			}
 			capture := ComparisonCaptureRequest{
 				Source:           source,

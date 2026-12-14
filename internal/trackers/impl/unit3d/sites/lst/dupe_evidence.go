@@ -15,7 +15,12 @@ import (
 // duplicateEvidence preserves known upload facts without treating retired
 // questionnaire answers as source provenance or comparison authority.
 func duplicateEvidence(meta api.UploadSubject) (api.DupeReleaseEvidence, []api.DupeComparisonEvidence) {
+	status := "non_internal"
+	if meta.Internal {
+		status = "internal"
+	}
 	return api.DupeReleaseEvidence{
+		InternalStatus:  status,
 		PersonalRelease: meta.PersonalRelease,
 		Group:           trackers.NormalizeTrackerReleaseGroup(meta.Tag),
 	}, nil
@@ -73,6 +78,9 @@ func compareDuplicateEvidence(context api.DupeEvidenceContext) api.DupeEvidenceD
 		if reviewed && sameSlot && target.Evidence.InternalStatus == "internal" &&
 			target.Evidence.Group != "" && strings.EqualFold(target.Evidence.Group, candidate.Evidence.Group) &&
 			slices.Contains([]string{"repack", "newer"}, proof.Replacement) {
+			if benefit := internalBenefit(target, proof); benefit.Relation != "" {
+				return benefit
+			}
 			return decision(api.DupeRelationProposedTrumps, "lst_same_internal_group_replacement")
 		}
 		return decision(api.DupeRelationExistingPreferred, "lst_internal_protected")
@@ -102,15 +110,10 @@ func compareDuplicateEvidence(context api.DupeEvidenceContext) api.DupeEvidenceD
 	}
 	if target.Evidence.InternalStatus == "internal" && candidate.Evidence.InternalStatus == "non_internal" {
 		if reviewed && sameSlot {
+			if benefit := internalBenefit(target, proof); benefit.Relation != "" {
+				return benefit
+			}
 			if proof.Quality == "equivalent" {
-				if target.Evidence.PersonalRelease && target.Evidence.BackCatalogue != "yes" {
-					if proof.MeaningfulBenefit == "no" && target.Evidence.BackCatalogue == "no" {
-						return decision(api.DupeRelationExistingPreferred, "lst_personal_internal_benefit_required")
-					}
-					if proof.MeaningfulBenefit != "yes" {
-						return decision(api.DupeRelationManualReview, "lst_personal_internal_benefit_unverified")
-					}
-				}
 				return decision(api.DupeRelationCoexists, "lst_equivalent_internal_coexists")
 			}
 			if proof.Quality == "superior" {
@@ -164,6 +167,25 @@ func compareDuplicateEvidence(context api.DupeEvidenceContext) api.DupeEvidenceD
 		return decision(api.DupeRelationManualReview, "lst_hybrid_source_comparison_required")
 	}
 	return api.DupeEvidenceDecision{}
+}
+
+// internalBenefit consumes an exact, reviewed comparison against an existing release.
+func internalBenefit(target api.TrackerDuplicateTarget, proof api.DupeComparisonEvidence) api.DupeEvidenceDecision {
+	if target.Evidence.BackCatalogue == "yes" {
+		return api.DupeEvidenceDecision{}
+	}
+	improvement := proof.Quality == "superior" || proof.VisualImprovement || proof.DefectImproved
+	if proof.MeaningfulBenefit == "no" {
+		if improvement {
+			return api.DupeEvidenceDecision{Relation: api.DupeRelationManualReview, Reason: "lst_internal_benefit_conflict"}
+		}
+		if target.Evidence.BackCatalogue == "no" {
+			return api.DupeEvidenceDecision{Relation: api.DupeRelationExistingPreferred, Reason: "lst_internal_benefit_required"}
+		}
+	} else if improvement || proof.MeaningfulBenefit == "yes" {
+		return api.DupeEvidenceDecision{}
+	}
+	return api.DupeEvidenceDecision{Relation: api.DupeRelationManualReview, Reason: "lst_internal_benefit_unverified"}
 }
 
 func knownInternal(value string) bool    { return value == "internal" || value == "non_internal" }

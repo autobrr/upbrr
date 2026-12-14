@@ -54,13 +54,13 @@ func TestExplicitScreenshotSelectionDoesNotAppendEightImportedReferences(t *test
 			subject.SuppressImportedScreenshotReferences = map[string]bool{"LST": true}
 		}
 		subject = trackers.FilterImportedScreenshotEvidenceForTrackerWithRegistry(registry, config.Config{}, "LST", subject)
-		got := Profile().Site.FinalizeDescription(selected, subject)
+		got := Profile().Site.FinalizeDescription(selected, subject, 350)
 		want := 11
 		if explicit {
 			want = 3
 		}
-		if strings.Count(got, "[img]") != want {
-			t.Fatalf("explicit=%v produced %d images, want %d: %s", explicit, strings.Count(got, "[img]"), want, got)
+		if strings.Count(got, "[img") != want {
+			t.Fatalf("explicit=%v produced %d images, want %d: %s", explicit, strings.Count(got, "[img"), want, got)
 		}
 		facts := withImportedReferenceFacts(api.NewTrackerValidationSubject(subject, "LST"))
 		if explicit && facts.ImportedScreenshotEvidence != nil {

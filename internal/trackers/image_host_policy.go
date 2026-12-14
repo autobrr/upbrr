@@ -576,6 +576,9 @@ func neededImageUploadTargets(
 			return nil, err
 		}
 		candidates := imageUploadCandidatesForTracker(registry, appCfg, name, userHosts)
+		if meta != nil && meta.ImageHostOverrides.PreferredHost != nil {
+			candidates = appendUniqueHost(candidates, *meta.ImageHostOverrides.PreferredHost)
+		}
 		candidates = appendOwnedPolicyUploadHosts(registry, candidates, name, policy)
 		flexibleTargets = append(flexibleTargets, imageUploadPolicyTarget{
 			tracker:    name,
@@ -864,7 +867,7 @@ func newImageHostPolicy(hosts ...string) imageHostPolicy {
 		allowed:     normalized,
 		uploadHosts: uploadHostsFor(normalized),
 		preferred:   append(uploadHostsFor(normalized), nonUploadHostsFor(normalized)...),
-		required:    true,
+		required:    len(normalized) > 0,
 	}
 }
 

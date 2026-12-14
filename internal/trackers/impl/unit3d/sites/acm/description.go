@@ -39,9 +39,6 @@ func buildACMDescription(
 	meta.DescriptionTemplate = descriptionunit3d.PrepareSiteText(meta.DescriptionTemplate, prepareACMText)
 
 	cfg := appConfig
-	if cfg.Description.ThumbnailSize <= 0 {
-		cfg.Description.ThumbnailSize = 350
-	}
 	if len(screenshots) > 0 {
 		cfg.Description.ScreensPerRow = strconv.Itoa(len(screenshots))
 	} else if strings.TrimSpace(cfg.Description.ScreensPerRow) == "" {

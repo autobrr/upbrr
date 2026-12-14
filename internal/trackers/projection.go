@@ -465,8 +465,8 @@ func (r *Registry) ProjectRelease(
 		return projection, failure
 	}
 	projection.NamingFingerprint = projection.ProjectorFingerprint
-	group, sameGroupOnly := TrackerGroupRestriction(input.TrackerConfig, input.Meta.Tag)
-	groupRestriction := DupeGroupRestriction{Enabled: sameGroupOnly, Group: group}
+	reviewInternalAcrossGroups := descriptor.DupePolicy != nil && descriptor.DupePolicy.ReviewInternalAcrossGroups
+	groupRestriction := TrackerGroupRestriction(input.TrackerConfig, input.Meta.Tag, reviewInternalAcrossGroups)
 	var decisionInputs map[string]string
 	if descriptor.DupePolicy != nil && descriptor.DupePolicy.DecisionInputs != nil {
 		decisionInput := input
@@ -503,6 +503,7 @@ func (r *Registry) ProjectRelease(
 	}
 	if failure == nil {
 		validationSubject := api.NewTrackerValidationSubject(input.Meta, input.Tracker)
+		validationSubject.EvaluatedAt = api.EvaluationTimeFromContext(ctx)
 		ApplyValidationConfig(&validationSubject, input.TrackerConfig)
 		validationSubject.FinalizedUploadName = projection.UploadReleaseName
 		if provider, ok := descriptor.Definition.(TitleSearchPolicyProvider); ok {

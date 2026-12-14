@@ -507,11 +507,13 @@ type UploadSubject struct {
 	// PersonalReleaseOverride retains an explicit per-upload choice so tracker
 	// group defaults can distinguish Auto from an explicit true or false value.
 	PersonalReleaseOverride *bool
-	InfoHash                string
-	TrackerIDs              map[string]string
-	TrackerData             []TrackerMetadata
-	CrossSeedTorrents       []UploadedTorrent
-	ClientTorrentPath       string
+	// Internal is assigned on the tracker-local copy by group policy.
+	Internal          bool `json:"-"`
+	InfoHash          string
+	TrackerIDs        map[string]string
+	TrackerData       []TrackerMetadata
+	CrossSeedTorrents []UploadedTorrent
+	ClientTorrentPath string
 	// ClientTorrentCandidates are captured alternatives, each bound to its infohash.
 	ClientTorrentCandidates []ClientTorrentCandidate `json:"-"`
 	// ClientSearchPolicy retains the private discovery choice for a later policy-driven search.
@@ -535,6 +537,7 @@ type UploadSubject struct {
 	EpisodeInt                  int
 	MultipleEpisodes            bool
 	EpisodeCoverage             EpisodeCoverage
+	SeasonFinale                SeasonFinaleEvidence
 	SeasonStr                   string
 	EpisodeStr                  string
 	TVDBAiredDate               string
@@ -635,6 +638,7 @@ func NewImageHostingSubject(subject UploadSubject) ImageHostingSubject {
 // RuleSubject contains only stable facts used by generic and tracker-specific
 // eligibility rules.
 type RuleSubject struct {
+	Internal         bool
 	PackageInventory PackageInventory
 	// CheckSourceFolder includes the retained folder in modified-release checks.
 	CheckSourceFolder          bool
@@ -663,6 +667,12 @@ type RuleSubject struct {
 	ProviderMetadata           SourceScopedMetadata
 	AudioLanguages             []string
 	SubtitleLanguages          []string
+	SeasonInt                  int
+	EpisodeInt                 int
+	MultipleEpisodes           bool
+	EpisodeCoverage            EpisodeCoverage
+	SeasonFinale               SeasonFinaleEvidence
+	EvaluatedAt                time.Time
 	TVPack                     bool
 	Type                       string
 	Source                     string
@@ -730,6 +740,7 @@ type PackageFacts struct {
 	Scope                     SubmissionContentScope
 	KnownFileCount            int
 	MediaFileCount            int
+	MediaFileNames            []string
 	ArchiveFileCount          int
 	ExternalSubtitleFileCount int
 	ExternalFileCount         int
@@ -778,6 +789,10 @@ type MediaFileFact struct {
 	VideoTrackCount   int
 	AudioLanguages    []string
 	SubtitleLanguages []string
+	// Bitrate reporting is inspected against the per-resource MediaInfo text.
+	BitrateReportStatus    MetadataEvidenceStatus `json:",omitempty"`
+	MissingBitrateCount    int                    `json:",omitempty"`
+	UnverifiedBitrateCount int                    `json:",omitempty"`
 }
 
 // MediaFileFacts contains all media facts available to shared validation.
@@ -879,6 +894,8 @@ type ProvenanceFacts struct {
 // tracker answers, and prepared-resource readiness used by side-effect-free
 // pre-duplicate validation.
 type TrackerValidationSubject struct {
+	// Internal is the resolved status for this tracker, independent of PersonalRelease.
+	Internal bool
 	// APIUpload selects API payload constructibility without carrying credentials.
 	APIUpload bool
 	// HasAPIKey reports configured key presence without carrying the key.
@@ -919,6 +936,9 @@ type TrackerValidationSubject struct {
 	SeasonInt                  int
 	EpisodeInt                 int
 	MultipleEpisodes           bool
+	EpisodeCoverage            EpisodeCoverage
+	SeasonFinale               SeasonFinaleEvidence
+	EvaluatedAt                time.Time
 	SeasonStr                  string
 	EpisodeStr                 string
 	TVPack                     bool
@@ -1044,6 +1064,7 @@ func NewTrackerValidationSubject(subject UploadSubject, tracker string) TrackerV
 		SceneRenamed:                subject.SceneRenamed,
 		SceneRenamedReason:          subject.SceneRenamedReason,
 		PersonalRelease:             subject.PersonalRelease,
+		Internal:                    subject.Internal,
 		Release:                     cloneTrackerValidationValue(subject.Release),
 		ReleaseName:                 subject.ReleaseName,
 		ReleaseNameNoTag:            subject.ReleaseNameNoTag,
@@ -1055,6 +1076,8 @@ func NewTrackerValidationSubject(subject UploadSubject, tracker string) TrackerV
 		SeasonInt:                   subject.SeasonInt,
 		EpisodeInt:                  subject.EpisodeInt,
 		MultipleEpisodes:            subject.MultipleEpisodes,
+		EpisodeCoverage:             cloneTrackerValidationValue(subject.EpisodeCoverage),
+		SeasonFinale:                subject.SeasonFinale,
 		SeasonStr:                   subject.SeasonStr,
 		EpisodeStr:                  subject.EpisodeStr,
 		TVPack:                      subject.TVPack,
@@ -1231,6 +1254,7 @@ func deriveValidationPackageFacts(sourcePath string, fileList []string, inventor
 		isMedia := validationPackageFileIsMedia(extension)
 		if isMedia {
 			facts.MediaFileCount++
+			facts.MediaFileNames = append(facts.MediaFileNames, filepath.Base(cleanFileName))
 		}
 		kind := validationPackageFileKind(cleanFileName, extension, isMedia)
 		switch kind {
@@ -1807,6 +1831,7 @@ func NewTrackerValidationSubjectFromRuleSubject(subject RuleSubject, tracker str
 		SceneRenamed:               subject.SceneRenamed,
 		SceneRenamedReason:         subject.SceneRenamedReason,
 		PersonalRelease:            subject.PersonalRelease,
+		Internal:                   subject.Internal,
 		Release:                    cloneTrackerValidationValue(subject.Release),
 		ReleaseName:                subject.ReleaseName,
 		ReleaseNameNoTag:           subject.ReleaseNameNoTag,
@@ -1815,6 +1840,12 @@ func NewTrackerValidationSubjectFromRuleSubject(subject RuleSubject, tracker str
 		ProviderMetadata:           cloneTrackerValidationValue(subject.ProviderMetadata),
 		AudioLanguages:             slices.Clone(subject.AudioLanguages),
 		SubtitleLanguages:          slices.Clone(subject.SubtitleLanguages),
+		SeasonInt:                  subject.SeasonInt,
+		EpisodeInt:                 subject.EpisodeInt,
+		MultipleEpisodes:           subject.MultipleEpisodes,
+		EpisodeCoverage:            cloneTrackerValidationValue(subject.EpisodeCoverage),
+		SeasonFinale:               subject.SeasonFinale,
+		EvaluatedAt:                subject.EvaluatedAt,
 		TVPack:                     subject.TVPack,
 		Type:                       subject.Type,
 		Source:                     subject.Source,
@@ -1863,6 +1894,7 @@ func NewRuleSubject(subject UploadSubject) RuleSubject {
 		SceneRenamed:               subject.SceneRenamed,
 		SceneRenamedReason:         subject.SceneRenamedReason,
 		PersonalRelease:            subject.PersonalRelease,
+		Internal:                   subject.Internal,
 		Release:                    subject.Release,
 		ReleaseName:                subject.ReleaseName,
 		ReleaseNameNoTag:           subject.ReleaseNameNoTag,

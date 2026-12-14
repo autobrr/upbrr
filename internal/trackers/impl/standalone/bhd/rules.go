@@ -15,9 +15,10 @@ import (
 
 func rules() *trackers.RuleSet {
 	return &trackers.RuleSet{
-		RequireValidMISetting: true,
-		BlockAdult:            true,
-		AdultMessage:          "Porn/xxx is not allowed at BHD.",
+		RequireValidMISetting:   true,
+		BlockAdult:              true,
+		AdultMessage:            "Porn/xxx is not allowed at BHD.",
+		BlockPostFinaleEpisodes: true,
 	}
 }
 

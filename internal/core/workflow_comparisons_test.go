@@ -23,6 +23,7 @@ import (
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/services/screenshots"
+	"github.com/autobrr/upbrr/internal/services/screenshots/comparisonfixture"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -237,16 +238,15 @@ func TestComparisonRestoreKeepsCompatiblePublishedLinkWithoutLocalScreenshot(t *
 }
 
 func TestComparisonInheritedToneMapChangeRetainsFramesForRecapture(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("native HDR comparison fixture requires ffmpeg")
-	}
-	root := t.TempDir()
-	video := filepath.Join(root, "Example.HDR.mkv")
 	executable, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Fatal(err)
+		t.Skip("native HDR comparison fixture requires ffmpeg")
 	}
-	command := exec.CommandContext(t.Context(), executable, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "nullsrc=size=128x72:rate=25:duration=16", "-vf", "geq=lum='96+35*sin(X/9+N/9)+25*cos(Y/11)':cb=128:cr=128,zscale=primariesin=bt709:transferin=bt709:matrixin=bt709:rangein=limited:primaries=bt2020:transfer=smpte2084:matrix=bt2020nc:range=limited,format=yuv420p10le", "-c:v", "ffv1", video)
+	comparisonfixture.Serialize(t)
+	root := t.TempDir()
+	video := filepath.Join(root, "Example.HDR.mkv")
+	command := comparisonfixture.Command(t.Context(), executable, []string{"-f", "lavfi", "-i", "nullsrc=size=128x72:rate=25:duration=16"},
+		"-vf", "geq=lum='96+35*sin(X/9+N/9)+25*cos(Y/11)':cb=128:cr=128,zscale=primariesin=bt709:transferin=bt709:matrixin=bt709:rangein=limited:primaries=bt2020:transfer=smpte2084:matrix=bt2020nc:range=limited,format=yuv420p10le", "-c:v", "ffv1", video)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("author textured HDR fixture: %v %s", err, output)
 	}
@@ -591,19 +591,21 @@ func TestComparisonImportReplacementRetainsMappingAndPixels(t *testing.T) {
 }
 
 func TestComparisonVideoPipelineUsesObservedSourceClock(t *testing.T) {
-	t.Parallel()
 	executable, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("native synthetic FFmpeg fixture requires ffmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	root := t.TempDir()
 	mainPath := filepath.Join(root, "Example.Main.mkv")
 	secondPath := filepath.Join(root, "Example.Second.mkv")
-	command := exec.CommandContext(t.Context(), executable, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=10:duration=12", "-vf", "setpts=PTS+5/TB", "-c:v", "ffv1", mainPath)
+	command := comparisonfixture.Command(t.Context(), executable, []string{"-f", "lavfi", "-i", "testsrc2=size=96x64:rate=10:duration=12"},
+		"-vf", "setpts=PTS+5/TB", "-c:v", "ffv1", mainPath)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("synthetic main fixture: %v %s", err, output)
 	}
-	command = exec.CommandContext(t.Context(), executable, "-hide_banner", "-loglevel", "error", "-i", mainPath, "-vf", "setpts=PTS-STARTPTS,scale=192:128", "-c:v", "ffv1", secondPath)
+	command = comparisonfixture.Command(t.Context(), executable, []string{"-i", mainPath},
+		"-vf", "setpts=PTS-STARTPTS,scale=192:128", "-c:v", "ffv1", secondPath)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("synthetic second fixture: %v %s", err, output)
 	}
@@ -706,8 +708,8 @@ func TestComparisonVideoPipelineUsesObservedSourceClock(t *testing.T) {
 	}
 	matchedPrivate := cloneWorkflowMediaPrivateArtifacts(retained)
 	t.Run("matched_scenarios", func(t *testing.T) {
+		// Run fresh scene analysis and automatic scans before the parallel cases.
 		t.Run("both applied preview handles retain their correspondence after row renumbering", func(t *testing.T) {
-			t.Parallel()
 			b := newSubBuilder(t)
 			private := cloneWorkflowMediaPrivateArtifacts(matchedPrivate)
 			request, err := plan.Clone()
@@ -733,7 +735,7 @@ func TestComparisonVideoPipelineUsesObservedSourceClock(t *testing.T) {
 			}
 			configured, resource, err := b.ApplyComparisonFrames(t.Context(), snapshot, private, selections, previews)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("apply native previews before renumbering: %v", err)
 			}
 			var ok bool
 			private, ok = resource.(workflowMediaPrivateArtifacts)
@@ -931,7 +933,6 @@ func TestComparisonVideoPipelineUsesObservedSourceClock(t *testing.T) {
 			}
 		})
 		t.Run("policy coarse I and automatic preferences", func(t *testing.T) {
-			t.Parallel()
 			b := newSubBuilder(t)
 			retained := cloneWorkflowMediaPrivateArtifacts(matchedPrivate)
 			policyPlan, err := plan.Clone()
@@ -1001,7 +1002,7 @@ func TestComparisonVideoPipelineUsesObservedSourceClock(t *testing.T) {
 	parallel.comparisonRenderer = concurrent
 	captured, err := parallel.captureWorkflowComparisons(t.Context(), api.ReleaseRef{SourcePath: mainPath, Generation: 1}, &snapshot, &retained, matched, b.comparisonProgress(t.Context(), 1), false)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("capture observed-clock comparison: %v (cause: %v, failures: %+v)", err, errors.Unwrap(err), snapshot.Failures)
 	}
 	if len(captured.Rows) != 2 {
 		t.Fatalf("rows=%d", len(captured.Rows))
@@ -1615,11 +1616,11 @@ func TestComparisonMainCanvasUsesPrivateDimensions(t *testing.T) {
 }
 
 func TestComparisonRotatedSizingUsesDecodedGeometry(t *testing.T) {
-	t.Parallel()
 	ffmpeg, err := screenshots.ResolveFFmpegExecutable()
 	if err != nil {
 		t.Skip("rotated comparison requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	capabilities := func(args ...string) string {
 		t.Helper()
 		output, err := exec.CommandContext(t.Context(), ffmpeg, append([]string{"-hide_banner"}, args...)...).CombinedOutput()
@@ -1634,14 +1635,14 @@ func TestComparisonRotatedSizingUsesDecodedGeometry(t *testing.T) {
 	}
 	root := t.TempDir()
 	mainPath, rotatedPath := filepath.Join(root, "Main.mp4"), filepath.Join(root, "Rotated.mp4")
-	run := func(args ...string) {
+	run := func(t *testing.T, input []string, outputArgs ...string) {
 		t.Helper()
-		if output, err := exec.CommandContext(t.Context(), ffmpeg, append([]string{"-hide_banner", "-loglevel", "error"}, args...)...).CombinedOutput(); err != nil {
+		if output, err := comparisonfixture.Command(t.Context(), ffmpeg, input, outputArgs...).CombinedOutput(); err != nil {
 			t.Fatalf("author rotated comparison source: %v %s", err, output)
 		}
 	}
-	run("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=2", "-c:v", "mpeg4", mainPath)
-	run("-display_rotation", "90", "-i", mainPath, "-c", "copy", rotatedPath)
+	run(t, []string{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=2"}, "-c:v", "mpeg4", mainPath)
+	run(t, []string{"-display_rotation", "90", "-i", mainPath}, "-c", "copy", rotatedPath)
 	renderer := screenshots.NewService(config.Config{}, api.NopLogger{}, root, nil)
 	plan := api.ComparisonPlan{
 		MainSourceID: "main",
@@ -1748,8 +1749,8 @@ func TestComparisonRotatedSizingUsesDecodedGeometry(t *testing.T) {
 	})
 	t.Run("rotated active picture is measured and cropped in display orientation", func(t *testing.T) {
 		codedPath, turnedPath := filepath.Join(root, "Bars.mp4"), filepath.Join(root, "TurnedBars.mp4")
-		run("-f", "lavfi", "-i", "testsrc2=size=320x140:rate=10:duration=2", "-vf", "pad=320:180:0:20", "-c:v", "mpeg4", codedPath)
-		run("-display_rotation", "90", "-i", codedPath, "-c", "copy", turnedPath)
+		run(t, []string{"-f", "lavfi", "-i", "testsrc2=size=320x140:rate=10:duration=2"}, "-vf", "pad=320:180:0:20", "-c:v", "mpeg4", codedPath)
+		run(t, []string{"-display_rotation", "90", "-i", codedPath}, "-c", "copy", turnedPath)
 		source, err := renderer.InspectComparisonSource(t.Context(), turnedPath)
 		if err != nil {
 			t.Fatal(err)
@@ -1779,7 +1780,7 @@ func TestComparisonRotatedSizingUsesDecodedGeometry(t *testing.T) {
 	})
 	t.Run("half-turn applies the display transform", func(t *testing.T) {
 		halfPath := filepath.Join(root, "HalfTurn.mp4")
-		run("-display_rotation", "180", "-i", mainPath, "-c", "copy", halfPath)
+		run(t, []string{"-display_rotation", "180", "-i", mainPath}, "-c", "copy", halfPath)
 		half, err := renderer.InspectComparisonSource(t.Context(), halfPath)
 		if err != nil {
 			t.Fatal(err)
@@ -1831,13 +1832,13 @@ func TestComparisonRotatedSizingUsesDecodedGeometry(t *testing.T) {
 			listPath, orientedPath := filepath.Join(fixtureRoot, "List.txt"), filepath.Join(fixtureRoot, "Oriented.mp4")
 			for i, orientation := range []string{tc.first, tc.second} {
 				part := filepath.Join(fixtureRoot, fmt.Sprintf("Part%d.mp4", i))
-				run("-f", "lavfi", "-i", "smptebars=size=320x180:rate=10:duration=0.5", "-c:v", "libx264", "-g", "1", "-bf", "0",
+				run(t, []string{"-f", "lavfi", "-i", "smptebars=size=320x180:rate=10:duration=0.5"}, "-c:v", "libx264", "-g", "1", "-bf", "0",
 					"-bsf:v", "h264_metadata=display_orientation="+orientation, part)
 			}
 			if err := os.WriteFile(listPath, []byte("file 'Part0.mp4'\nfile 'Part1.mp4'\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			run("-f", "concat", "-i", listPath, "-c", "copy", orientedPath)
+			run(t, []string{"-f", "concat", "-i", listPath}, "-c", "copy", orientedPath)
 			inspected, err := renderer.InspectComparisonSource(t.Context(), orientedPath)
 			if err != nil {
 				t.Fatal(err)
@@ -1897,32 +1898,23 @@ func TestComparisonRotatedSizingUsesDecodedGeometry(t *testing.T) {
 }
 
 func TestComparisonManualMatchingSharesLetterboxedPictureArea(t *testing.T) {
-	t.Parallel()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("native manual matching requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	root := t.TempDir()
 	const movingPattern = "geq=lum='96+40*sin((X+Y+3*N+30*sin(N*0.05))*0.13)+24*cos((X-2*Y+2*N+60*cos(N*0.039))*0.11)':cb=128:cr=128"
 	paths := []string{filepath.Join(root, "Example.Letterboxed.mkv"), filepath.Join(root, "Example.Cropped.mkv"), filepath.Join(root, "Example.Other.Letterboxed.mkv")}
-	var genWG sync.WaitGroup
-	genErrs := make([]error, 2)
 	for i := range 2 {
-		genWG.Go(func() {
-			filter := movingPattern
-			if i != 1 {
-				filter += ",pad=160:120:0:20:black"
-			}
-			command := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "nullsrc=size=160x80:rate=25:duration=12", "-vf", filter, "-c:v", "ffv1", paths[i])
-			if output, err := command.CombinedOutput(); err != nil {
-				genErrs[i] = fmt.Errorf("author manual picture-area fixture: %w %s", err, output)
-			}
-		})
-	}
-	genWG.Wait()
-	for _, err := range genErrs {
-		if err != nil {
-			t.Fatal(err)
+		filter := movingPattern
+		if i == 0 {
+			filter += ",pad=160:120:0:20:black"
+		}
+		command := comparisonfixture.Command(t.Context(), ffmpeg, []string{"-f", "lavfi", "-i", "nullsrc=size=160x80:rate=25:duration=12"},
+			"-vf", filter, "-c:v", "ffv1", paths[i])
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("author manual picture-area fixture %d: %v %s", i, err, output)
 		}
 	}
 	letterboxedBytes, err := os.ReadFile(paths[0])
@@ -1961,7 +1953,7 @@ func TestComparisonManualMatchingSharesLetterboxedPictureArea(t *testing.T) {
 	}
 	matched, err := b.matchManualComparisonMoments(t.Context(), private, plan, comparisons.MatchOptions{Count: 1, MainMoments: []float64{9}}, b.comparisonProgress(t.Context(), 2))
 	if err != nil || len(matched.Rows) != 1 || len(matched.Rows[0].Cells) != 2 {
-		t.Fatalf("manual common-picture matching failed: %+v %v", matched.Rows, err)
+		t.Fatalf("manual common-picture matching failed: rows=%+v err=%v cause=%v", matched.Rows, err, errors.Unwrap(err))
 	}
 	for _, cell := range matched.Rows[0].Cells {
 		if cell.TimestampSeconds == nil || math.Abs(*cell.TimestampSeconds-9) > 1e-6 || cell.ObservedIdentity == nil {
@@ -1970,7 +1962,8 @@ func TestComparisonManualMatchingSharesLetterboxedPictureArea(t *testing.T) {
 	}
 	t.Run("calibrated playback rate on an unanchored all-I secondary", func(t *testing.T) {
 		path := filepath.Join(root, "Example.Retimed.mkv")
-		cmd := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "nullsrc=size=160x80:rate=30:duration=10", "-vf", movingPattern, "-c:v", "ffv1", "-g", "1", path)
+		cmd := comparisonfixture.Command(t.Context(), ffmpeg, []string{"-f", "lavfi", "-i", "nullsrc=size=160x80:rate=30:duration=10"},
+			"-vf", movingPattern, "-c:v", "ffv1", "-g", "1", path)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("author retimed secondary: %v %s", err, output)
 		}
@@ -2245,49 +2238,33 @@ func (r *comparisonWindowRecorder) ComparisonAnalysisExecutableIdentity(ctx cont
 }
 
 func TestComparisonBoundedAlignmentUsesNativeNonzeroClocks(t *testing.T) {
-	t.Parallel()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("native alignment requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	root := t.TempDir()
 	paths := []string{filepath.Join(root, "Example.Reference.mkv"), filepath.Join(root, "Example.Padded.mkv"), filepath.Join(root, "Example.Trimmed.mkv"), filepath.Join(root, "Example.HDR.mkv"), filepath.Join(root, "Example.Cropped.mkv")}
-	runCmd := func(args ...string) error {
-		if output, err := exec.CommandContext(t.Context(), ffmpeg, append([]string{"-hide_banner", "-loglevel", "error"}, args...)...).CombinedOutput(); err != nil {
-			return fmt.Errorf("synthetic alignment fixture: %w %s", err, output)
+	runCmd := func(ctx context.Context, input []string, outputArgs ...string) error {
+		if output, err := comparisonfixture.Command(ctx, ffmpeg, input, outputArgs...).CombinedOutput(); err != nil {
+			return fmt.Errorf("author alignment fixture %s: %w %s", filepath.Base(outputArgs[len(outputArgs)-1]), err, output)
 		}
 		return nil
 	}
-	run := func(t *testing.T, args ...string) {
+	run := func(t *testing.T, input []string, outputArgs ...string) {
 		t.Helper()
-		if err := runCmd(args...); err != nil {
+		if err := runCmd(t.Context(), input, outputArgs...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	run(t, "-f", "lavfi", "-i", "nullsrc=size=64x48:rate=10:duration=90", "-vf", "geq=lum='48+mod((X+N)*13+Y*7+mod((X+N)*Y,123),160)':cb=128:cr=128,setpts=PTS+5/TB", "-c:v", "ffv1", paths[0])
-	var synthWG sync.WaitGroup
-	synthErrs := make([]error, 3)
-	synthWG.Go(func() {
-		if err := runCmd("-i", paths[0], "-vf", "setpts=PTS-STARTPTS,tpad=start=30:start_mode=add:color=black,setpts=N/(10*TB)", "-c:v", "ffv1", paths[1]); err != nil {
-			synthErrs[0] = err
-			return
-		}
-		synthErrs[0] = runCmd("-i", paths[1], "-vf",
-			"zscale=primariesin=bt709:transferin=bt709:matrixin=bt709:rangein=limited:primaries=bt2020:transfer=smpte2084:matrix=bt2020nc:range=limited,format=yuv420p10le",
-			"-c:v", "ffv1", paths[3])
-	})
-	synthWG.Go(func() {
-		synthErrs[1] = runCmd("-copyts", "-i", paths[0], "-vf", "trim=start=7,setpts=PTS-STARTPTS", "-c:v", "ffv1", paths[2])
-	})
-	synthWG.Go(func() {
-		synthErrs[2] = runCmd("-copyts", "-i", paths[0], "-vf", "crop=64:44:0:2", "-c:v", "ffv1", paths[4])
-	})
-	synthWG.Wait()
-	for _, err := range synthErrs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	run(t, []string{"-f", "lavfi", "-i", "nullsrc=size=64x48:rate=10:duration=90"},
+		"-vf", "geq=lum='48+mod((X+N)*13+Y*7+mod((X+N)*Y,123),160)':cb=128:cr=128,setpts=PTS+5/TB", "-c:v", "ffv1", paths[0])
+	run(t, []string{"-i", paths[0]}, "-vf", "setpts=PTS-STARTPTS,tpad=start=30:start_mode=add:color=black,setpts=N/(10*TB)", "-c:v", "ffv1", paths[1])
+	run(t, []string{"-copyts", "-i", paths[0]}, "-vf", "trim=start=7,setpts=PTS-STARTPTS", "-c:v", "ffv1", paths[2])
+	run(t, []string{"-i", paths[1]}, "-vf",
+		"zscale=primariesin=bt709:transferin=bt709:matrixin=bt709:rangein=limited:primaries=bt2020:transfer=smpte2084:matrix=bt2020nc:range=limited,format=yuv420p10le",
+		"-c:v", "ffv1", paths[3])
+	run(t, []string{"-copyts", "-i", paths[0]}, "-vf", "crop=64:44:0:2", "-c:v", "ffv1", paths[4])
 	cfg := config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(root, "app.sqlite")}}
 	renderer := &comparisonWindowRecorder{comparisonFrameRenderer: screenshots.NewService(cfg, api.NopLogger{}, root, nil)}
 	private := workflowMediaPrivateArtifacts{ComparisonSources: map[string]workflowComparisonSource{}, ArtifactImages: map[api.PublicResourceID]api.ScreenshotImage{}}
@@ -2354,7 +2331,7 @@ func TestComparisonBoundedAlignmentUsesNativeNonzeroClocks(t *testing.T) {
 	matched, err := b.matchWorkflowComparisons(ctx, &private, plan, progress)
 	renderer.cropFailurePath = ""
 	if err != nil || len(matched.Rows) != 2 {
-		t.Fatalf("bounded match rows=%+v err=%v", matched.Rows, err)
+		t.Fatalf("bounded match rows=%+v analysis=%+v err=%v cause=%v", matched.Rows, matched.Analysis, err, errors.Unwrap(err))
 	}
 	if renderer.cropFailures != 1 {
 		t.Fatalf("expected one recoverable main crop probe, got %d", renderer.cropFailures)
@@ -2402,7 +2379,7 @@ func TestComparisonBoundedAlignmentUsesNativeNonzeroClocks(t *testing.T) {
 	media := api.MediaArtifactSet{}
 	captured, err := b.captureWorkflowComparisons(ctx, api.ReleaseRef{SourcePath: paths[0], Generation: 1}, &media, &private, capturePlan, progress, false)
 	if err != nil || len(media.Artifacts) != 10 {
-		t.Fatalf("bounded captures=%d err=%v", len(media.Artifacts), err)
+		t.Fatalf("bounded captures=%d err=%v cause=%v failures=%+v", len(media.Artifacts), err, errors.Unwrap(err), media.Failures)
 	}
 	for r, row := range matched.Rows {
 		for c, cell := range row.Cells {
@@ -2447,10 +2424,10 @@ func TestComparisonBoundedAlignmentUsesNativeNonzeroClocks(t *testing.T) {
 	}
 	makeMPEG4Fixture := sync.OnceValues(func() ([]string, error) {
 		paths := []string{filepath.Join(root, "Example.Native.MPEG4.mkv"), filepath.Join(root, "Example.Native.MPEG4.Copy.mkv")}
-		if err := runCmd("-f", "lavfi", "-i", "nullsrc=size=64x48:rate=10:duration=120", "-vf", "geq=lum='48+mod((X+N)*13+Y*7+mod((X+N)*Y,123),160)':cb=128:cr=128", "-c:v", "mpeg4", "-bf", "2", "-g", "50", "-q:v", "2", paths[0]); err != nil {
+		if err := runCmd(t.Context(), []string{"-f", "lavfi", "-i", "nullsrc=size=64x48:rate=10:duration=120"}, "-vf", "geq=lum='48+mod((X+N)*13+Y*7+mod((X+N)*Y,123),160)':cb=128:cr=128", "-c:v", "mpeg4", "-bf", "2", "-g", "50", "-q:v", "2", paths[0]); err != nil {
 			return nil, err
 		}
-		if err := runCmd("-i", paths[0], "-c:v", "copy", paths[1]); err != nil {
+		if err := runCmd(t.Context(), []string{"-i", paths[0]}, "-c:v", "copy", paths[1]); err != nil {
 			return nil, err
 		}
 		return paths, nil
@@ -2528,8 +2505,8 @@ func TestComparisonBoundedAlignmentUsesNativeNonzeroClocks(t *testing.T) {
 				var shortPaths []string
 				if test.intra {
 					shortPaths = []string{filepath.Join(t.TempDir(), "Example.Native.mkv"), filepath.Join(t.TempDir(), "Example.Native.Copy.mkv")}
-					run(t, "-i", paths[0], "-vf", "trim=duration=9,setpts=PTS-STARTPTS", "-c:v", "ffv1", shortPaths[0])
-					run(t, "-i", shortPaths[0], "-c:v", "copy", shortPaths[1])
+					run(t, []string{"-i", paths[0]}, "-vf", "trim=duration=9,setpts=PTS-STARTPTS", "-c:v", "ffv1", shortPaths[0])
+					run(t, []string{"-i", shortPaths[0]}, "-c:v", "copy", shortPaths[1])
 				} else {
 					shortPaths = getMPEG4Fixture(t)
 					renderer.flatPeak = new(60.0)
@@ -2963,7 +2940,7 @@ func TestComparisonBoundedAlignmentUsesNativeNonzeroClocks(t *testing.T) {
 				t.Parallel()
 				b, renderer := newSubBuilder(t)
 				path := filepath.Join(t.TempDir(), "Example.Variant.mkv")
-				run(t, "-y", "-copyts", "-i", paths[0], "-vf", tc.filter, "-fps_mode", "vfr", "-c:v", "ffv1", path)
+				run(t, []string{"-y", "-copyts", "-i", paths[0]}, "-vf", tc.filter, "-fps_mode", "vfr", "-c:v", "ffv1", path)
 				source, err := renderer.InspectComparisonSource(t.Context(), path)
 				if err != nil {
 					t.Fatal(err)
