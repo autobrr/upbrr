@@ -24,6 +24,7 @@ import (
 
 	"github.com/autobrr/upbrr/internal/config"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
+	"github.com/autobrr/upbrr/internal/services/screenshots/comparisonfixture"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -95,12 +96,13 @@ func TestComparisonDecoderLimitTerminatesNativeProcess(t *testing.T) {
 	if err != nil {
 		t.Skip("native decoder limit test requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	runner := finiteComparisonRunner{base: commandRunner{}, outputLimit: 256}
 	// The first native frame exceeds both the admitted output and the pipe's
 	// normal write buffer. Termination cannot depend on tiny-frame batching.
-	_, err = runner.Run(ctx, executable, []string{"-hide_banner", "-loglevel", "info", "-filter_threads", "1", "-f", "lavfi", "-i", "testsrc2=size=256x256:rate=100", "-threads", "1", "-vf", "showinfo", "-pix_fmt", "gray", "-flush_packets", "1", "-f", "rawvideo", "-"}, "")
+	_, err = runner.Run(ctx, executable, []string{"-hide_banner", "-loglevel", "info", "-cpucount", "1", "-filter_threads", "1", "-f", "lavfi", "-i", "testsrc2=size=256x256:rate=100", "-threads", "1", "-vf", "showinfo", "-pix_fmt", "gray", "-flush_packets", "1", "-f", "rawvideo", "-"}, "")
 	if !errors.Is(err, errComparisonDecoderLimit) || ctx.Err() != nil {
 		t.Fatalf("output overflow did not terminate the owned decoder promptly: %v context=%v", err, ctx.Err())
 	}
@@ -126,6 +128,7 @@ func TestComparisonInspectionRetainsFirstDecodedPictureFacts(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("native comparison inspection requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	// This shared synthetic PQ fixture has reordered pictures. FFmpeg 6 feeds
 	// ahead of its output limit unless inspection also bounds the filter input.
 	path := filepath.Join("..", "hdranalysis", "testdata", "decoded-pq-cuts-25.mkv")
@@ -751,17 +754,16 @@ func TestComparisonSamplingNormalizesHDRWithoutLosingIdentity(t *testing.T) {
 
 // Synthetic native media verifies decoded identity and time origin, not HDR fidelity.
 func TestComparisonNativeSourceClockAndSampling(t *testing.T) {
-	t.Parallel()
 	executable, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("native comparison check requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	path := filepath.Join(t.TempDir(), "Example.Offset.Movie.mkv")
-	if _, err := (commandRunner{}).Run(t.Context(), executable, []string{
-		"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration=12",
-		"-vf", "setpts=PTS+5/TB", "-c:v", "ffv1", path,
-	}, ""); err != nil {
-		t.Fatal(err)
+	cmd := comparisonfixture.Command(t.Context(), executable, []string{"-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration=12"},
+		"-vf", "setpts=PTS+5/TB", "-c:v", "ffv1", path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("author offset native fixture: %v %s", err, output)
 	}
 	service := NewService(config.Config{}, api.NopLogger{}, t.TempDir(), nil)
 	source, err := service.InspectComparisonSource(t.Context(), path)
@@ -830,14 +832,12 @@ func TestComparisonNativeSourceClockAndSampling(t *testing.T) {
 	}
 	// Independently select absolute source PTS to verify the adapter did not merely
 	// return the same wrong seek from two entrypoints.
-	witness, err := (commandRunner{}).Run(t.Context(), executable, []string{
-		"-hide_banner", "-loglevel", "error", "-copyts", "-i", path, "-map", "0:V:0", "-an", "-sn", "-dn",
-		"-vf", "select='gte(t,5.8)',format=rgb24", "-frames:v", "1", "-vcodec", "png", "-f", "image2pipe", "-",
-	}, "")
+	witness, err := comparisonfixture.Command(t.Context(), executable, []string{"-copyts", "-i", path}, "-map", "0:V:0", "-an", "-sn", "-dn",
+		"-vf", "select='gte(t,5.8)',format=rgb24", "-frames:v", "1", "-vcodec", "png", "-f", "image2pipe", "-").Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("decode independent frame at absolute PTS 5.8: %v", err)
 	}
-	witnessImage, _, err := image.Decode(bytes.NewReader(witness.Stdout))
+	witnessImage, _, err := image.Decode(bytes.NewReader(witness))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -946,12 +946,14 @@ func TestComparisonNativeFileClockReset(t *testing.T) {
 	if err != nil {
 		t.Skip("native reset fixture requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	var movie []byte
 	boundary := 0
 	for _, colour := range []string{"red", "blue"} {
-		segment, err := exec.CommandContext(t.Context(), executable, "-v", "error", "-f", "lavfi", "-i", "color=c="+colour+":s=64x64:r=10:d=2", "-c:v", "mpeg2video", "-threads", "1", "-g", "1", "-muxdelay", "0", "-f", "mpegts", "pipe:1").Output()
+		segment, err := comparisonfixture.Command(t.Context(), executable, []string{"-f", "lavfi", "-i", "color=c=" + colour + ":s=64x64:r=10:d=2"},
+			"-c:v", "mpeg2video", "-g", "1", "-muxdelay", "0", "-f", "mpegts", "pipe:1").Output()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("author %s clock-reset segment: %v", colour, err)
 		}
 		if colour == "blue" {
 			boundary = len(movie)
@@ -1037,17 +1039,16 @@ func TestComparisonNativeFileClockReset(t *testing.T) {
 }
 
 func TestComparisonNativeFractionalFrameRoundTrip(t *testing.T) {
-	t.Parallel()
 	executable, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("native comparison check requires FFmpeg")
 	}
+	comparisonfixture.Serialize(t)
 	path := filepath.Join(t.TempDir(), "Example.Fractional.Movie.mp4")
-	if _, err := (commandRunner{}).Run(t.Context(), executable, []string{
-		"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=24000/1001:duration=1",
-		"-c:v", "libx264", "-threads", "1", "-video_track_timescale", "24000", path,
-	}, ""); err != nil {
-		t.Fatal(err)
+	cmd := comparisonfixture.Command(t.Context(), executable, []string{"-f", "lavfi", "-i", "testsrc2=size=96x64:rate=24000/1001:duration=1"},
+		"-c:v", "libx264", "-video_track_timescale", "24000", path)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("author fractional native fixture: %v %s", err, output)
 	}
 	service := NewService(config.Config{}, api.NopLogger{}, t.TempDir(), nil)
 	source, err := service.InspectComparisonSource(t.Context(), path)
