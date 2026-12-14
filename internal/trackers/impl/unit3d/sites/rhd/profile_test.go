@@ -39,7 +39,7 @@ func TestProfileNameParity(t *testing.T) {
 				Type:           "DISC",
 				Region:         "GER",
 				Tag:            "-GRP",
-				Audio:          "DTS-HD MA 5.1",
+				Audio:          "Dubbed DTS-HD MA 5.1 Dual-Audio",
 				VideoCodec:     "AVC",
 				AudioLanguages: []string{"German", "English"},
 				Release: api.ReleaseInfo{
@@ -104,22 +104,22 @@ func TestProfileNameParity(t *testing.T) {
 		{
 			name: "seasonless part",
 			meta: api.UploadSubject{
-Type: "WEBDL",
- Tag: "-GRP",
- Release: api.ReleaseInfo{Title: "Example Show"},
- EpisodeCoverage: api.EpisodeCoverage{Part: "Part.1"},
-},
+				Type:            "WEBDL",
+				Tag:             "-GRP",
+				Release:         api.ReleaseInfo{Title: "Example Show"},
+				EpisodeCoverage: api.EpisodeCoverage{Part: "Part.1"},
+			},
 			want: "Example Show Part.1 WEB-DL-GRP",
 		},
 		{
 			name: "dated part",
 			meta: api.UploadSubject{
-Type: "WEBDL",
- Tag: "-GRP",
- Release: api.ReleaseInfo{Title: "Example Show"},
- DailyEpisodeDate: "2026-02-03",
- EpisodeCoverage: api.EpisodeCoverage{Part: "Part.1"},
-},
+				Type:             "WEBDL",
+				Tag:              "-GRP",
+				Release:          api.ReleaseInfo{Title: "Example Show"},
+				DailyEpisodeDate: "2026-02-03",
+				EpisodeCoverage:  api.EpisodeCoverage{Part: "Part.1"},
+			},
 			want: "Example Show 2026-02-03 Part.1 WEB-DL-GRP",
 		},
 	}

@@ -510,6 +510,14 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 			return ResolvedReleaseNames{}, err
 		}
 	}
+	// Full discs carry no automatic audio language markers; manual components stay.
+	if IsFullDiscUpload(subject.DiscType, subject.Type) {
+		for _, role := range []api.ReleaseNameRole{api.NameRoleDualAudio, api.NameRoleDubbed, api.NameRoleLanguageMarker} {
+			if err := editor.Omit(role); err != nil {
+				return ResolvedReleaseNames{}, err
+			}
+		}
+	}
 	if err := normalizeProviderName(editor, subject, binding.TitleProvider); err != nil {
 		return ResolvedReleaseNames{}, err
 	}

@@ -147,11 +147,6 @@ func TestAitherMultilingualBalanceNamingUsesSourceEvidence(t *testing.T) {
 	if got := aitherLanguage(subject); got != "" {
 		t.Fatalf("stale balance answer reused: %q", got)
 	}
-	subject.Type = "DISC"
-	subject.AudioLanguages = []string{"Japanese"}
-	if got := aitherLanguage(subject); got != "JAPANESE" {
-		t.Fatalf("full disc changed: %q", got)
-	}
 }
 
 func TestAitherMultilingualSourceAnswerReachesStructuredName(t *testing.T) {
