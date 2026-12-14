@@ -16,8 +16,11 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-// Rules retains LST's independent MediaInfo requirement.
-func Rules() *trackers.RuleSet { return &trackers.RuleSet{RequireValidMISetting: true} }
+// Rules retains LST's independent MediaInfo requirement and accepts only season
+// packs once the selected season's finale airs.
+func Rules() *trackers.RuleSet {
+	return &trackers.RuleSet{RequireValidMISetting: true, RequirePackAtFinale: true}
+}
 
 func languageAssessment(subject api.TrackerValidationSubject) []api.RuleFailure {
 	if trackers.IsFullDiscUpload(subject.DiscType, subject.Type) {

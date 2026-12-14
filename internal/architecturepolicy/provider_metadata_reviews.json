@@ -1512,16 +1512,16 @@
     "sha256": "80ee885d2191b5435842907ac71bca1924004cf45ed9c6c50020e946cefa4709"
   },
   "internal/trackers/impl/unit3d/sites/lst/source_validation.go:sourceQuestionKey": {
-    "reason": "Reviewed fingerprint dependencies for current source, generation, finalized per-resource technical evidence and source-scoped provider metadata. Provider data binds warning freshness, never replaces inspected technical facts or manual identity authority.",
-    "sha256": "9bf5af60a7fdb181c45d0a612062c0e780ccfa2a409a065a37609f33bce87b7c"
+    "reason": "Reviewed fingerprint dependencies including AnimeKnown/Anime and EpisodeCoverage.Part alongside current source, generation, finalized per-resource technical evidence and source-scoped provider metadata. Provider data binds warning freshness, never replaces inspected technical facts or manual identity authority.",
+    "sha256": "26bfb4f006dd58a908bf0d5252c05421f96b2b464a0d36ea6d3ed82799515f7d"
   },
   "internal/trackers/impl/unit3d/sites/lst/source_validation.go:sourceValidationFailures": {
-    "reason": "Reviewed diagnostic resource labels only. Unknown source history is guidance; measured findings remain evidence-bound warnings. Labels change reason text, not inspected facts, current-source provider checks, manual metadata precedence, prohibited-source or payload contracts.",
-    "sha256": "33950703bc87ad3ce8615a4b8368f1213e7caf059fa3e3dd7676e1d58a5334d2"
+    "reason": "Leaves known or conflicting selected-season finale evidence to the shared season rule (including explicit partial-season folders), keeps the source- and generation-bound ended-series fallback otherwise, and enforces anime-only AV1 encodes from finalized AnimeKnown/Anime (advisory when unknown, waivable when non-anime, WEB-DL exempt). Preserves inspected technical facts, current-source provider checks, manual metadata precedence, prohibited-source and payload contracts.",
+    "sha256": "91a895b8d20b9f4d9ae3e9e48dcf405523b43a81732638b50e61805f6da24087"
   },
   "internal/trackers/impl/unit3d/sites/lst/validation.go:validationPolicy": {
-    "reason": "LST audio eligibility review: only the policy ID changes here. Six-channel FLAC with no reported layout uses a local 5.1 assumption and one advisory, preserving measured facts, anime classification and explicit-layout checks. Provider consumers, manual metadata precedence, source/generation binding and independent validation remain unchanged.",
-    "sha256": "4cae757e9816b5d5d705c358b60c324a812de73a4ef45562fe51af301daec816"
+    "reason": "Only the LST validation policy ID changes, to v19. Provider consumers, manual metadata precedence, source/generation binding and independent validation remain unchanged.",
+    "sha256": "9f01069b8c7cbec7139553427fa3f583e0b43fee92d30d5b9ba6bcc6167c4175"
   },
   "internal/trackers/impl/unit3d/sites/lume/name.go:applyLumeTVDBDisambiguation": {
     "reason": "Provider-title projection review: site qualifier decisions use exact current source/generation and positive matching TVDB identity independently of title wording; manual title and year authority and site-local ordering remain protected. Shared evidence helper and calling defaults reviewed together.",

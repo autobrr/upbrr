@@ -371,4 +371,7 @@ type RuleSet struct {
 	// BlockPostFinaleEpisodes makes single TV episodes waivably ineligible two
 	// hours after a confirmed season finale airs.
 	BlockPostFinaleEpisodes bool
+	// RequirePackAtFinale tightens BlockPostFinaleEpisodes to apply from
+	// finale airtime, including to multi-episode and partial-season releases.
+	RequirePackAtFinale bool
 }

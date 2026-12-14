@@ -257,7 +257,7 @@ func TestSingleResourceInspectionOverridesMisleadingNames(t *testing.T) {
 				found = true
 			}
 		}
-		if codec == "DTS-HD High-Res Audio" || codec == "ADPCM" {
+		if codec == "ADPCM" {
 			for _, failure := range failures {
 				if failure.Rule == "language_lst_audio_codec_evidence" || failure.Rule == "language_lst_audio_codec" {
 					t.Fatalf("measured lossy codec treated as unknown: %s %+v", codec, failure)

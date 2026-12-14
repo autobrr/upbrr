@@ -289,7 +289,7 @@ func (s *Service) prepareUploadPlans(
 			slot.plan = plan.withLiveTestPolicy(s.liveTest).withExecutionMode(mode)
 			if rules, hasRules := s.registry.LookupRules(tracker); hasRules && rules.BlockPostFinaleEpisodes {
 				slot.recheckPreSubmission = func(checkCtx context.Context, now time.Time) (*api.RuleFailure, error) {
-					return recheckPreSubmissionRules(checkCtx, input, now)
+					return recheckPreSubmissionRules(checkCtx, input, now, rules.RequirePackAtFinale)
 				}
 			}
 			slots[idx] = slot
@@ -1044,10 +1044,11 @@ func recheckPreSubmissionRules(
 	ctx context.Context,
 	input PreparationInput,
 	now time.Time,
+	seasonPackAtFinale bool,
 ) (*api.RuleFailure, error) {
 	subject := api.NewTrackerValidationSubject(input.Meta, input.Tracker)
 	subject.EvaluatedAt = now.UTC()
-	seasonFailures := evaluateSeasonEpisodeEligibility(ctx, RuleSubjectFromValidation(subject))
+	seasonFailures := evaluateSeasonEpisodeEligibility(ctx, RuleSubjectFromValidation(subject), seasonPackAtFinale)
 	if !slices.ContainsFunc(seasonFailures, api.IsBlockingRuleFailure) {
 		return nil, nil
 	}

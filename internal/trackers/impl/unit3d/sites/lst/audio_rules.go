@@ -51,11 +51,11 @@ func lossyAudio(codec string) bool {
 			"E-AC3",
 			"DTS",
 			"DTS-ES",
-			"DTS-HD HRA",
 			"ADPCM",
 			"DTS 96/24",
 			"AAC",
 			"HE-AAC",
+			"XHE-AAC",
 			"OPUS",
 			"VORBIS",
 			"MP3",
@@ -169,13 +169,14 @@ func audioTierFailures(subject api.TrackerValidationSubject) []api.RuleFailure {
 			layout = "5.1"
 			assumedLayouts++
 		}
-		if hd && !losslessAudio(codec) && !lossyAudio(codec) {
+		hdDisallowed := losslessAudio(codec) || codec == "DTS-HD HRA"
+		if hd && !hdDisallowed && !lossyAudio(codec) {
 			add(track, "codec_evidence", "audio codec compression class is unresolved", trackers.LanguageUnresolved)
 		}
-		if hd && losslessAudio(codec) && track.Role == "" && !track.Commentary {
+		if hd && hdDisallowed && track.Role == "" && !track.Commentary {
 			add(track, "role_evidence", "establish whether this track is programme, commentary or isolated score", trackers.LanguageUnresolved)
 		}
-		if hd && losslessAudio(codec) {
+		if hd && hdDisallowed {
 			if track.Commentary || track.Role == api.AudioRoleCommentary || track.Role == api.AudioRoleIsolatedScore {
 				add(track, "secondary_codec", "commentary and isolated scores require lossy audio", trackers.LanguageProhibited)
 			} else if codec != "FLAC" {

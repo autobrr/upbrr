@@ -4279,6 +4279,8 @@ func (s *Service) applyTVEpisodeMetadataWithLinks(
 		}
 	}
 
+	var seasonDetails *tmdb.SeasonDetails
+	seasonDetailsSeason := 0
 	if tmdbClient != nil && ids.TMDBID != 0 {
 		lookupSeason := metautil.FirstInt(season, fallbackSeason)
 		if explicitZero {
@@ -4307,6 +4309,8 @@ func (s *Service) applyTVEpisodeMetadataWithLinks(
 		}
 		if meta.TVPack && lookupSeason > 0 {
 			if details, err := tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, lookupSeason); err == nil {
+				seasonDetails = &details
+				seasonDetailsSeason = lookupSeason
 				if details.SeasonNumber > 0 {
 					season = details.SeasonNumber
 				}
@@ -4341,9 +4345,19 @@ func (s *Service) applyTVEpisodeMetadataWithLinks(
 	)
 	meta.EpisodeOverview = metautil.FirstNonEmptyTrimmed(episodeOverview, tvdbEpisodeOverview, tvmazeEpisodeOverview, tmdbEpisodeOverview)
 
-	if episodeScoped && !explicitZero && season > 0 && episode > 0 {
+	partialSeason := meta.TVPack && !meta.EpisodeCoverage.CompleteSeason && strings.TrimSpace(meta.EpisodeCoverage.Part) != ""
+	if !explicitZero && season > 0 && (episodeScoped && episode > 0 || partialSeason) {
 		if tmdbClient != nil && ids.TMDBID != 0 {
-			if details, err := tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, season); err == nil {
+			details := seasonDetails
+			var err error
+			if details == nil || seasonDetailsSeason != season {
+				var fetched tmdb.SeasonDetails
+				fetched, err = tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, season)
+				if err == nil {
+					details = &fetched
+				}
+			}
+			if err == nil && details != nil {
 				var tvdbEpisodes []api.TVDBEpisodeMetadata
 				if external != nil && external.TVDB != nil {
 					tvdbEpisodes = external.TVDB.Episodes
@@ -4354,11 +4368,15 @@ func (s *Service) applyTVEpisodeMetadataWithLinks(
 						return tvmazeClient.GetEpisodeByNumber(ctx, ids.TVmazeID, season, finaleEpisode, tvmaze.EpisodeLookupContext{})
 					}
 				}
+				selectedEpisode := episode
+				if len(meta.EpisodeCoverage.Episodes) > 0 {
+					selectedEpisode = max(selectedEpisode, slices.Max(meta.EpisodeCoverage.Episodes))
+				}
 				identityConflict := seasonFinaleIdentityConflict(ctx, *ids, external, tmdbClient, tvmazeClient, knownTMDBLinks, knownTVmazeLinks)
 				meta.SeasonFinale = resolveSeasonFinaleEvidence(
 					season,
-					episode,
-					&details,
+					selectedEpisode,
+					details,
 					tvdbEpisodes,
 					matchedTVmazeEpisode,
 					lookupTVmazeFinale,
