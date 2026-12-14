@@ -9,5 +9,5 @@ import (
 )
 
 func namePolicy() trackers.ReleaseNamePolicyBinding {
-	return unit3d.LocalizedReleaseNamePolicy("unit3d/lcd/v3")
+	return unit3d.LocalizedReleaseNamePolicy("unit3d/lcd/v4")
 }

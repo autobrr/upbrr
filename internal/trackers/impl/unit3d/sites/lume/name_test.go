@@ -92,22 +92,25 @@ func TestLumeLanguageMarkersCountKnownProgrammeLanguages(t *testing.T) {
 	}
 }
 
-func TestLumeLanguageMarkersPreserveManualAndDiscNames(t *testing.T) {
+func TestLumeLanguageMarkersPreserveManualAndOmitDiscMarkers(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		manual      bool
 		releaseType string
 		discType    string
+		want        string
 	}{
 		{
 			name:        "manual marker",
 			manual:      true,
 			releaseType: "WEBDL",
+			want:        "Example 2026 WEB-DL Dual-Audio DD 2.0-GRP",
 		},
 		{
 			name:        "full disc",
 			releaseType: "DISC",
 			discType:    "BDMV",
+			want:        "Example 2026 DD 2.0-GRP",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -129,8 +132,8 @@ func TestLumeLanguageMarkersPreserveManualAndDiscNames(t *testing.T) {
 					subject.GeneratedName.Components[index].Manual = test.manual
 				}
 			}
-			if got := lumeName(t, subject, nil); got != subject.ReleaseName {
-				t.Fatalf("preserved name = %q, want %q", got, subject.ReleaseName)
+			if got := lumeName(t, subject, nil); got != test.want {
+				t.Fatalf("name = %q, want %q", got, test.want)
 			}
 		})
 	}
