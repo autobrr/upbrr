@@ -1,0 +1,194 @@
+// Copyright (c) 2025-2026, Audionut and the autobrr contributors.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package yemapt
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/trackers"
+	"github.com/autobrr/upbrr/internal/trackers/dupe"
+	"github.com/autobrr/upbrr/internal/trackers/submission"
+	"github.com/autobrr/upbrr/pkg/api"
+)
+
+const sample = "d4:infod6:lengthi1e4:name1:x12:piece lengthi16384e6:pieces20:01234567890123456789ee"
+
+type transport func(*http.Request) string
+
+func (f transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(f(req))),
+		Header:     make(http.Header),
+	}, nil
+}
+
+func TestUploadAndLookup(t *testing.T) {
+	digest, err := piecesHash([]byte(sample))
+	if err != nil || digest != "74d55b7a5cd178ebdf4548f18aaf618628bf9e6c" {
+		t.Fatalf("digest %s: %v", digest, err)
+	}
+	for _, mode := range []string{"duplicate", "accepted", "rejected", "pending", "unknown"} {
+		t.Run(mode, func(t *testing.T) {
+			state := upload{
+				key:      "example",
+				artifact: filepath.Join(t.TempDir(), "registered.torrent"),
+				digest:   digest,
+				torrent:  []byte(sample),
+				fields:   map[string]string{"showName": "Example"},
+			}
+			uploads := 0
+			client := &http.Client{Transport: transport(func(r *http.Request) string {
+				if r.Method == http.MethodPost && r.Header.Get("Authorization") != "example" {
+					t.Error("missing authorization")
+				}
+				switch r.URL.Path {
+				case "/openApi/torrent/fetchTorrentIdWithPiecesHash.json":
+					body, _ := io.ReadAll(r.Body)
+					if !bytes.Contains(body, []byte(digest)) {
+						t.Error("wrong piece hash")
+					}
+					if mode == "duplicate" {
+						return fmt.Sprintf(`{"success":true,"data":{"%s":42}}`, digest)
+					}
+					return `{"success":true,"data":{}}`
+				case "/openApi/torrent/uploadTorrent.json":
+					uploads++
+					if err := r.ParseMultipartForm(1024); err != nil {
+						t.Fatal(err)
+					}
+					f, _, err := r.FormFile("file")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer f.Close()
+					raw, _ := io.ReadAll(f)
+					if string(raw) != sample || r.FormValue("showName") != "Example" {
+						t.Error("invalid multipart")
+					}
+					if mode == "rejected" {
+						return `{"success":false,"errorCode":2401,"errorMessage":"private"}`
+					}
+					if mode == "unknown" {
+						return "invalid"
+					}
+					return `{"success":true,"data":42}`
+				case "/openApi/torrent/generateDownloadKey.json":
+					if r.URL.Query().Get("id") != "42" {
+						t.Error("wrong id")
+					}
+					if mode == "pending" {
+						return `{"success":false}`
+					}
+					return `{"success":true,"data":"+/="}`
+				case "/api/torrent/download1":
+					if r.Header.Get("Authorization") != "" || r.URL.Query().Get("token") != "+/=" || r.Method != http.MethodGet {
+						t.Error("bad download authorization")
+					}
+					return sample
+				default:
+					t.Fatal("unexpected endpoint")
+					return ""
+				}
+			})}
+			summary, err := state.submit(t.Context(), client)
+			if mode == "duplicate" {
+				if uploads != 0 || submission.OutcomeOf(err) != submission.NotSent {
+					t.Fatal("duplicate submitted")
+				}
+				return
+			}
+			if uploads != 1 {
+				t.Fatal("submission count")
+			}
+			if mode == "rejected" || mode == "unknown" {
+				want := submission.Rejected
+				if mode == "unknown" {
+					want = submission.Unknown
+				}
+				if submission.OutcomeOf(err) != want || strings.Contains(err.Error(), "private") {
+					t.Fatal("unsafe outcome")
+				}
+				return
+			}
+			if err != nil || summary.Uploaded != 1 || summary.UploadedTorrents[0].TorrentID != "42" {
+				t.Fatalf("result: %+v %v", summary, err)
+			}
+			if mode == "accepted" {
+				raw, err := os.ReadFile(state.artifact)
+				if err != nil || string(raw) != sample {
+					t.Fatal("missing registered torrent")
+				}
+			} else if summary.UploadedTorrents[0].TorrentPath != "" {
+				t.Fatal("pending returned an artifact")
+			}
+		})
+	}
+}
+
+func TestDryRun(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "example.torrent")
+	if err := os.WriteFile(path, []byte(sample), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := trackers.PreparationInput{
+		Intent:        trackers.PreparationIntentDryRun,
+		Tracker:       tracker,
+		TrackerConfig: config.TrackerConfig{APIKey: "example", Anon: true},
+		Meta: api.UploadSubject{
+			TorrentPath: path,
+			Identity:    api.ExternalIdentity{Category: api.CanonicalCategoryTV, IMDBID: 111161},
+			SeasonInt:   1,
+			Release:     api.ReleaseInfo{Title: "Example", Resolution: "1080p"},
+		},
+		Projection: &api.TrackerReleaseProjection{
+			Readiness:         api.ReadinessStatusReady,
+			UploadReady:       true,
+			UploadReleaseName: "Example.S01.1080p",
+		},
+	}
+	plan, fail := trackers.PrepareAdapter(t.Context(), input, nil, prepareUpload)
+	if fail != nil {
+		t.Fatal(fail)
+	}
+	fields := plan.DryRun().Payload
+	for k, v := range map[string]string{
+		"categoryId":          "5",
+		"imdb":                "0111161",
+		"season":              "1",
+		"standard":            "4",
+		"uploadUserAnonymous": "y",
+		"showName":            "Example.S01.1080p",
+	} {
+		if fields[k] != v {
+			t.Errorf("wrong field %s", k)
+		}
+	}
+	if _, err := plan.Submit(t.Context()); err == nil {
+		t.Error("dry run can submit")
+	}
+}
+
+func TestDupeSearch(t *testing.T) {
+	client := &http.Client{Transport: transport(func(r *http.Request) string {
+		q := r.URL.Query()
+		if q.Get("apikey") != "sample" || q.Get("t") != "tvsearch" || q.Get("imdbid") != "0111161" {
+			t.Error("incorrect query")
+		}
+		return `<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>Example</title><size>12</size><torznab:attr name="torrentid" value="7"/></item></channel></rss>`
+	})}
+	adapter := newDuplicateAdapter(dupe.NewDependencies(tracker, config.TrackerConfig{APIKey: "sample"}, "", client, nil))
+	result := adapter.Search(t.Context(), api.DuplicateSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV, IMDBID: 111161}})
+	if len(result.Entries()) != 1 || result.Entries()[0].Link != detailURL+"7" || !result.SearchEvidence().Complete {
+		t.Fatal("missing match")
+	}
+}

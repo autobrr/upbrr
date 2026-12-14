@@ -32,6 +32,7 @@ import (
 	"github.com/autobrr/upbrr/internal/trackers/impl/standalone/spd"
 	"github.com/autobrr/upbrr/internal/trackers/impl/standalone/tl"
 	"github.com/autobrr/upbrr/internal/trackers/impl/standalone/tvc"
+	"github.com/autobrr/upbrr/internal/trackers/impl/standalone/yemapt"
 	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
 	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d/sites/acm"
 	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d/sites/aither"
@@ -179,6 +180,7 @@ func standaloneDefinitions() []trackers.Definition {
 		spd.New(),
 		tl.New(),
 		tvc.New(),
+		yemapt.New(),
 	}
 }
 

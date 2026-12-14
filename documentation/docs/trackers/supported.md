@@ -72,5 +72,6 @@ upbrr supports the trackers listed below. For configuration and authentication, 
 - TV Chaos UK
 - ULCX
 - UTOPIA
+- YemaPT
 - YUSCENE
 - Zenith

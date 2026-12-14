@@ -1375,6 +1375,26 @@
     "reason": "Annotation-display review: copies canonical ReleaseFeatures, EpisodeCoverage, SeasonFinale, and the ordered display-only projection into detached fields. Existing provider snapshot, identity, manual provenance and validation mappings remain unchanged; display text is not semantic evidence.",
     "sha256": "7766540cd05226491f3169b0bf331564c4eb14389dc7487c073707ee85c50128"
   },
+  "internal/trackers/impl/standalone/yemapt/dupe.go:searcher.Search": {
+    "reason": "Queries the canonical IMDb ID or the effective title with manual precedence. Provider candidates never select the work.",
+    "sha256": "59d2cbc68bf06d59e4dbbd559577f889ebab1d449cebe47823895e890e86f837"
+  },
+  "internal/trackers/impl/standalone/yemapt/payload.go:payload": {
+    "reason": "Uses the reviewed upload name and effective subtitle. The canonical IMDb ID and season come from the prepared subject.",
+    "sha256": "57264bf7e4bb8ed898a260513f7beea931cd9e85690a92fc94e4c8ac523ff072"
+  },
+  "internal/trackers/impl/standalone/yemapt/upload.go:prepareUpload": {
+    "reason": "Captures the reviewed name and prepared fields once for both preview and upload. No metadata refresh occurs.",
+    "sha256": "ea2f7a4287bd2bd613077a7e5839e1ec4ec791a5cf1256fa06209279fb3b690f"
+  },
+  "internal/trackers/impl/standalone/yemapt/validation.go:synopsis": {
+    "reason": "Reads only the prepared TMDB overview. It does not replace any effective title, year, identity or genre.",
+    "sha256": "440b7366f70a9a31e1948f4822c23d2c28abb201e4fdf805d44c2d15cfbfd395"
+  },
+  "internal/trackers/impl/standalone/yemapt/validation.go:validationPolicy": {
+    "reason": "Checks the canonical category and presence of the prepared IMDb ID or overview without reselecting provider metadata.",
+    "sha256": "ab870f2d818763971623ab6c81f2656b4ce0944123e0f109833887d9edc40da6"
+  },
   "internal/trackers/impl/unit3d/additional_rules.go:Anime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
     "sha256": "b0963b0520f2ab2c7ddf838ff6db4a01c086322786a58aecf9c6409243c0468f"

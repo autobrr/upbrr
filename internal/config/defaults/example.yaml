@@ -448,6 +448,10 @@ trackers:
     link_dir_name: ""
     api_key: ""
     anon: false
+  YEMAPT:
+    link_dir_name: ""
+    api_key: ""
+    anon: false
   YUS:
     link_dir_name: ""
     api_key: ""

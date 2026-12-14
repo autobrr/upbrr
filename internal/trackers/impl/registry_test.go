@@ -869,10 +869,11 @@ func TestNewRegistryCapabilityInventory(t *testing.T) {
 		}
 	}
 	specialModes := map[string]trackers.UploadContentMode{
-		"ANT": trackers.UploadContentModeOptionalDescription,
-		"BTN": trackers.UploadContentModeNone,
-		"NBL": trackers.UploadContentModeNone,
-		"RTF": trackers.UploadContentModeScreenshots,
+		"ANT":    trackers.UploadContentModeOptionalDescription,
+		"BTN":    trackers.UploadContentModeNone,
+		"NBL":    trackers.UploadContentModeNone,
+		"YEMAPT": trackers.UploadContentModeNone,
+		"RTF":    trackers.UploadContentModeScreenshots,
 	}
 	for _, name := range names {
 		descriptor, ok := registry.LookupDescriptor(name)
