@@ -403,9 +403,8 @@ Start tests with affected packages and callers. Add `-race` when concurrency or 
 
 `make lint` runs its five independent policy checks concurrently before Go lint. Set `LINT_JOBS=1` for a serial run on a constrained machine; the default is five. Go and golangci-lint caches make subsequent runs faster.
 
-`make test-go` bounds package concurrency (`-p=4`) and each race-enabled test
-binary (`-cpu=4 -parallel=4`) so concurrently running packages do not
-oversubscribe the host with `GOMAXPROCS * 4` race-instrumented workers. Override
+`make test-go` and `make test-go-fast` bound package concurrency (`-p=4`) and
+each test binary (`-cpu=4 -parallel=4`) to limit oversubscription. Override
 `GO_TEST_SCHEDULER_FLAGS` when benchmarking another limit, or set it empty to
 use Go defaults:
 
@@ -413,6 +412,13 @@ use Go defaults:
 make test-go GO_TEST_SCHEDULER_FLAGS="-p=2 -cpu=2 -parallel=2"
 make test-go GO_TEST_SCHEDULER_FLAGS=
 ```
+
+The default suite's native comparison tests in `internal/core` and
+`internal/services/screenshots` share an OS file lock across test processes and
+worktrees using the same user cache directory. They hold it through native
+fixture generation and comparison work, including parallel subtests. The OS
+releases the lock when the test process exits. Leave the lock file in place
+while tests may be running.
 
 For Go modernization, check changed-package drift with `make gofix-check-changed`; apply reviewed fixes with `make gofix-changed`. Both keep `omitzero` disabled until JSON semantics are reviewed.
 
