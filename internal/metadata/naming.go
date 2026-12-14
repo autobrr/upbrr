@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/autobrr/upbrr/internal/mediafacts"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 
@@ -1363,6 +1364,11 @@ func releaseNameRequestFromMeta(meta preparationstate.State, logger api.Logger) 
 		episodeTitle = ""
 	}
 
+	audio := meta.Audio
+	if mediafacts.IsFullDisc(meta.DiscType, typeValue) {
+		audio = metautil.FullDiscNameAudio(audio, meta.ReleaseNameOverrides.DualAudio)
+	}
+
 	return api.ReleaseNameRequest{
 		Category:              category,
 		Type:                  typeValue,
@@ -1372,7 +1378,7 @@ func releaseNameRequestFromMeta(meta preparationstate.State, logger api.Logger) 
 		Year:                  year,
 		Resolution:            meta.Release.Resolution,
 		Downscale:             downscaleFromRelease(meta.Release),
-		Audio:                 meta.Audio,
+		Audio:                 audio,
 		Service:               meta.Service,
 		Season:                strings.TrimSpace(meta.SeasonStr),
 		Episode:               strings.TrimSpace(meta.EpisodeStr),

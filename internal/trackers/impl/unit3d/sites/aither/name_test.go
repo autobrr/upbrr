@@ -13,15 +13,12 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func TestAitherFullDiscLanguageMarkerPreservesAggregateFacts(t *testing.T) {
+func TestAitherRemuxLanguageMarkerUsesProgrammeFacts(t *testing.T) {
 	for _, test := range []struct {
 		name, releaseType, discType string
 		aggregate, programme        []string
 		want                        string
 	}{
-		{"canonical disc keeps legacy marker", "DISC", "", []string{"Japanese"}, []string{"English"}, "JAPANESE"},
-		{"canonical disc keeps legacy English omission", "DISC", "", []string{"English"}, []string{"Japanese"}, ""},
-		{"labelled disc keeps legacy omission", "DISC", "BDMV", []string{"Japanese"}, []string{"Japanese"}, ""},
 		{"remux uses finalized programme facts", "REMUX", "", []string{"English"}, []string{"Japanese"}, "JAPANESE"},
 		{"disc-sourced remux uses programme facts", "REMUX", "BDMV", []string{"English"}, []string{"Japanese"}, "JAPANESE"},
 		{"disc-sourced silent remux keeps marker", "REMUX", "DVD", nil, []string{"ZXX"}, "ZXX"},
@@ -82,7 +79,7 @@ func TestAitherStructuredReleaseNamePolicy(t *testing.T) {
 			want: "Example Release 2026 480p DVDRip DD 1.0 x264-GRP",
 		},
 		{
-			name:      "DVD rip keeps video encode after dual audio marker",
+			name:      "DVD rip moves suffixed dual audio marker before audio",
 			languages: []string{"Japanese", "English"},
 			request: api.ReleaseNameRequest{
 				Category:    "MOVIE",
@@ -95,7 +92,23 @@ func TestAitherStructuredReleaseNamePolicy(t *testing.T) {
 				VideoEncode: "x264",
 				Tag:         "-GRP",
 			},
-			want: "Example Release 2026 480p DVDRip DD 1.0 Dual-Audio x264-GRP",
+			want: "Example Release 2026 480p DVDRip Dual-Audio DD 1.0 x264-GRP",
+		},
+		{
+			name:      "DVD remux keeps dual audio marker between video codec and audio",
+			languages: []string{"Japanese", "English"},
+			request: api.ReleaseNameRequest{
+				Category:   "MOVIE",
+				Type:       "REMUX",
+				Title:      "Example Release",
+				Year:       2026,
+				Resolution: "480p",
+				Source:     "NTSC DVD",
+				Audio:      "Dual-Audio DD 1.0",
+				VideoCodec: "MPEG-2",
+				Tag:        "-GRP",
+			},
+			want: "Example Release 2026 480p NTSC DVD REMUX MPEG-2 Dual-Audio DD 1.0-GRP",
 		},
 		{
 			name: "DVD rip omits video encode when audio marker is absent",

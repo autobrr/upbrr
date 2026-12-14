@@ -221,8 +221,12 @@ func TestOTWAudioMarkersUseProgrammeFactsAndPresentationControls(t *testing.T) {
 			t.Fatalf("contradictory facts added marker: %q", got)
 		}
 		meta.Type = "DISC"
-		if got := otwAudio(meta); got != audio {
-			t.Fatalf("full disc changed: %q", got)
+		if got := otwAudio(meta); got != "DD+ 5.1" {
+			t.Fatalf("full disc kept automatic marker: %q", got)
+		}
+		meta.ReleaseNameOverrides.DualAudio = &yes
+		if got := otwAudio(meta); got != "DD+ 5.1 Dual-Audio" {
+			t.Fatalf("full disc lost explicit marker: %q", got)
 		}
 	}
 	meta := api.UploadSubject{Audio: "DD+ 5.1", LanguageFacts: original}

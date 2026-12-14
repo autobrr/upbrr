@@ -4,6 +4,7 @@
 package impl
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -53,7 +54,7 @@ func TestEditionDisplayPreservesTrackerNamingPolicies(t *testing.T) {
 				Tag:         "-GRP",
 			}
 			legacy := editionDisplayNamingSubject(t, request)
-			want := editionDisplayReviewedName(t, descriptor.ReleaseNamePolicy, test.tracker, legacy, nil)
+			want := reviewedTrackerName(t, descriptor.ReleaseNamePolicy, test.tracker, legacy, nil)
 			request.Edition, request.EditionDisplay = "", test.edition
 			if strings.Contains(test.edition, "Collector's") {
 				request.Edition = "Collector's"
@@ -62,7 +63,7 @@ func TestEditionDisplayPreservesTrackerNamingPolicies(t *testing.T) {
 			if component, exists := display.GeneratedName.Component(api.NameRoleEditionDisplay); !exists || !component.Present {
 				t.Fatal("fixture did not render edition display")
 			}
-			if got := editionDisplayReviewedName(t, descriptor.ReleaseNamePolicy, test.tracker, display, nil); got != want {
+			if got := reviewedTrackerName(t, descriptor.ReleaseNamePolicy, test.tracker, display, nil); got != want {
 				t.Fatalf("display name = %q, legacy edition name = %q", got, want)
 			}
 			if display.GeneratedName.Render().Name != display.ReleaseName || display.Edition != request.Edition {
@@ -73,11 +74,11 @@ func TestEditionDisplayPreservesTrackerNamingPolicies(t *testing.T) {
 					legacy.GeneratedName.Components[index].Manual = true
 				}
 			}
-			if got := editionDisplayReviewedName(t, descriptor.ReleaseNamePolicy, test.tracker, legacy, nil); !strings.Contains(got, test.edition) {
+			if got := reviewedTrackerName(t, descriptor.ReleaseNamePolicy, test.tracker, legacy, nil); !strings.Contains(got, test.edition) {
 				t.Fatalf("manual edition changed: %q", got)
 			}
 			requested := "Manual Release Name-GRP"
-			if got := editionDisplayReviewedName(t, descriptor.ReleaseNamePolicy, test.tracker, display, &requested); got != requested {
+			if got := reviewedTrackerName(t, descriptor.ReleaseNamePolicy, test.tracker, display, &requested); got != requested {
 				t.Fatalf("manual full name = %q, want %q", got, requested)
 			}
 		})
@@ -144,7 +145,7 @@ func editionDisplayNamingSubject(t *testing.T, request api.ReleaseNameRequest) a
 	}
 }
 
-func editionDisplayReviewedName(t *testing.T, policy trackers.ReleaseNamePolicyBinding, tracker string, subject api.UploadSubject, requested *string) string {
+func reviewedTrackerName(t *testing.T, policy trackers.ReleaseNamePolicyBinding, tracker string, subject api.UploadSubject, requested *string) string {
 	t.Helper()
 	prepared, failure := trackers.PrepareInputWithReleaseNamePolicy(trackers.PreparationInput{
 		Tracker:             tracker,
@@ -152,7 +153,7 @@ func editionDisplayReviewedName(t *testing.T, policy trackers.ReleaseNamePolicyB
 		RequestedUploadName: requested,
 	}, policy)
 	if failure != nil {
-		t.Fatal(failure)
+		t.Fatalf("%v: %v", failure, errors.Unwrap(failure))
 	}
 	name, err := prepared.ReviewedUploadName()
 	if err != nil {

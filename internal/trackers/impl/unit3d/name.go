@@ -118,7 +118,7 @@ func applyLocalizedNameDefaults(editor *trackers.NameEditor, meta api.UploadSubj
 			return fmt.Errorf("normalize localized audio: %w", err)
 		}
 	}
-	if IsDiscType(meta.DiscType) {
+	if IsDiscType(meta.DiscType) || trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
 		return nil
 	}
 

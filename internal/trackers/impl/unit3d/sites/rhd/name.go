@@ -11,6 +11,7 @@ import (
 	"github.com/autobrr/upbrr/internal/languageutil"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
 	"github.com/autobrr/upbrr/pkg/api"
@@ -97,6 +98,9 @@ func buildName(meta api.UploadSubject, _ config.TrackerConfig) string {
 		parts = append(parts, meta.UHD)
 	}
 	parts = append(parts, typeAndSource(meta)...)
+	if trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
+		meta.Audio = metautil.FullDiscNameAudio(meta.Audio, meta.ReleaseNameOverrides.DualAudio)
+	}
 	if meta.Audio != "" {
 		parts = append(parts, meta.Audio)
 	}

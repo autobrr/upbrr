@@ -888,6 +888,69 @@ func TestApplyReleaseNameValueOverridesUpdatesCanonicalFacts(t *testing.T) {
 	}
 }
 
+func TestFullDiscNamesKeepOnlyExplicitAudioMarkers(t *testing.T) {
+	t.Parallel()
+	const marked, clean = "Dubbed DD 5.1 Dual-Audio", "DD 5.1"
+	for _, test := range []struct {
+		name, releaseType, discType, want string
+		overrides                         api.ReleaseNameOverrides
+	}{
+		{
+			name:        "canonical disc",
+			releaseType: "DISC",
+			want:        clean,
+		},
+		{
+			name:        "labelled disc",
+			releaseType: "DISC",
+			discType:    "BDMV",
+			want:        clean,
+		},
+		{
+			name:        "manual disc type",
+			releaseType: "ENCODE",
+			overrides:   api.ReleaseNameOverrides{Type: new("DISC")},
+			want:        clean,
+		},
+		{
+			name:        "explicit dual audio",
+			releaseType: "DISC",
+			discType:    "BDMV",
+			overrides:   api.ReleaseNameOverrides{DualAudio: new(true)},
+			want:        "DD 5.1 Dual-Audio",
+		},
+		{
+			name:        "disc-sourced remux",
+			releaseType: "REMUX",
+			discType:    "BDMV",
+			want:        marked,
+		},
+		{
+			name:        "encode",
+			releaseType: "ENCODE",
+			want:        marked,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			meta := preparationstate.State{
+				Type:                 test.releaseType,
+				DiscType:             test.discType,
+				Audio:                marked,
+				ReleaseNameOverrides: test.overrides,
+			}
+			applyReleaseNameValueOverrides(&meta)
+			if got := releaseNameRequestFromMeta(meta, api.NopLogger{}).Audio; got != test.want {
+				t.Fatalf("name audio = %q, want %q", got, test.want)
+			}
+			// Tracker payload tags still read the markers from the prepared fact.
+			if meta.Audio != marked {
+				t.Fatalf("audio fact = %q, want %q", meta.Audio, marked)
+			}
+		})
+	}
+}
+
 func TestApplyReleaseNameValueOverridesIgnoresManualYearForTV(t *testing.T) {
 	for _, manualYear := range []int{0, 2030} {
 		t.Run(strconv.Itoa(manualYear), func(t *testing.T) {

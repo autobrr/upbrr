@@ -1392,8 +1392,8 @@
     "sha256": "4adcfd955213f48da3f18a69627e1ef89b5f0cd9e89a9da8a39ca9d7862cdf07"
   },
   "internal/trackers/impl/unit3d/name.go:applyLocalizedNameDefaults": {
-    "reason": "Structured-name migration review: current prepared-source/generation provider evidence and manual fact/component precedence are preserved; callers and provider-value helpers were reviewed together.",
-    "sha256": "cfa1dbff84cec212b964eb4513cbe68f5514e9da2cab28531f5090fe994cdf37"
+    "reason": "Skips localized audio markers for full discs without a disc label. Provider/manual title and component precedence are unchanged.",
+    "sha256": "6f69af3bd1324b145be7e903f0942373be7d75f4e8e828e07e1c0d3d76cef428"
   },
   "internal/trackers/impl/unit3d/name.go:resolveOriginalLanguage": {
     "reason": "Structured-name migration review: current prepared-source/generation provider evidence and manual fact/component precedence are preserved; callers and provider-value helpers were reviewed together.",
@@ -1552,8 +1552,8 @@
     "sha256": "31f03c020b50ac67eecc6fa7d688fb167cb03619651bb0d8b4992339e46e7450"
   },
   "internal/trackers/impl/unit3d/sites/otw/name.go:releaseNamePolicy": {
-    "reason": "Advances OTW release-name policy to v18 for selected-resource pack audio markers; provider/manual title and year precedence and currentness guards remain unchanged, and canonical coverage is preserved.",
-    "sha256": "440c5f5d5a33d41e0108d5f273ce02d5bb885285b4e11d7f4f179be6ee1849c8"
+    "reason": "Advances OTW release-name policy to v19 to omit automatic full-disc audio markers. Provider/manual title and year precedence and currentness guards are unchanged.",
+    "sha256": "01fed3cc00e25ae734d96705776cf7bd4385ec00a05add24edf344758be5330a"
   },
   "internal/trackers/impl/unit3d/sites/otw/profile.go:Profile": {
     "reason": "Wires the OTW v7 release-name policy that preserves explicit upload names and finalized manual title, year and edition corrections. Existing TMDB selection, required metadata, language validation, season-zero behavior and duplicate policy remain unchanged.",
@@ -1584,12 +1584,12 @@
     "sha256": "776d1d6fcd4fc8c61202322f9b4388220565bfbb8bb64d8343df6a7b87c0db87"
   },
   "internal/trackers/impl/unit3d/sites/rhd/name.go:buildName": {
-    "reason": "Partial-season review-fix audit: provider/manual title and year precedence and currentness guards remain unchanged; part placement and versioned naming omissions preserve canonical coverage.",
-    "sha256": "75c725703c6d812e9445db1584fe05029b45bbde973a7417b4cf4c9834782b71"
+    "reason": "Omits automatic audio markers from full-disc names. Provider/manual title and year precedence and currentness guards are unchanged.",
+    "sha256": "0062e1da6d5b50e84906b8fa0489c24f0e8b8dcdb8e1871410f6a76a82ad6ebb"
   },
   "internal/trackers/impl/unit3d/sites/rhd/profile.go:Profile": {
-    "reason": "Partial-season review-fix audit: provider/manual title and year precedence and currentness guards remain unchanged; part placement and versioned naming omissions preserve canonical coverage.",
-    "sha256": "8aa3bd9e877ceac599c8af8aae3efeef0feb5b13c0aa3e7b800e305bcb4f007f"
+    "reason": "Advances the RHD name version for full-disc audio markers. Provider/manual title and year precedence is unchanged.",
+    "sha256": "3386d40d92bf1adfd9397542318fd06d5d1032abf06dd897468c7690eb46abfa"
   },
   "internal/trackers/impl/unit3d/sites/rmc/name.go:applyRMCNameDefaults": {
     "reason": "Structured-name migration review: current prepared-source/generation provider evidence and manual fact/component precedence are preserved; callers and provider-value helpers were reviewed together.",

@@ -348,3 +348,16 @@ func TrimTrailingParentheticalYear(title string, year int) string {
 	}
 	return strings.TrimSpace(strings.TrimSuffix(trimmed, suffix))
 }
+
+// FullDiscNameAudio returns the audio text for a full-disc release name. It drops
+// automatic language markers and keeps only an explicitly requested Dual-Audio.
+func FullDiscNameAudio(audio string, dualAudio *bool) string {
+	audio = strings.TrimSpace(audio)
+	for _, marker := range []string{"Dubbed", "Dual-Audio"} {
+		audio = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(audio, marker), marker))
+	}
+	if dualAudio != nil && *dualAudio {
+		audio = strings.TrimSpace(audio + " Dual-Audio")
+	}
+	return audio
+}
