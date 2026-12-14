@@ -24,6 +24,10 @@ import (
 
 const uaSignatureText = "Uploaded by upbrr"
 const uaSignatureLink = "https://github.com/autobrr/upbrr"
+
+// DefaultSignature is the attribution footer appended by the Unit3D composer.
+const DefaultSignature = "[right][url=" + uaSignatureLink + "][size=4]" + uaSignatureText + "[/size][/url][/right]"
+
 const dvdVOBMediaInfoHeader = "[spoiler=VOB MediaInfo][code]"
 const dvdVOBMediaInfoFooter = "[/code][/spoiler]"
 
@@ -248,8 +252,7 @@ func ComposeDescription(
 		appendUniquePart(customSignature, "custom_signature")
 		logger.Tracef("trackers: unit3d desc part=custom_signature len=%d", len(customSignature))
 	} else {
-		link, text := UppbrrSignatureLink()
-		appendUniquePart(fmt.Sprintf("[right][url=%s][size=4]%s[/size][/url][/right]", link, text), "signature")
+		appendUniquePart(DefaultSignature, "signature")
 		logger.Tracef("trackers: unit3d desc part=signature")
 	}
 

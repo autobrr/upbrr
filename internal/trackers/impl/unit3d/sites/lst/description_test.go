@@ -9,9 +9,82 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/autobrr/upbrr/internal/config"
 	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
+	"github.com/autobrr/upbrr/internal/trackers"
+	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
 	"github.com/autobrr/upbrr/pkg/api"
 )
+
+func TestLSTComposedDescriptionSourceDocumentation(t *testing.T) {
+	const rule = "language_source_documentation"
+	profile := Profile()
+	definition := unit3d.NewWithProfile(profile)
+	for _, test := range []struct {
+		name, body, reason string
+		subject            api.UploadSubject
+		disposition        api.RuleDisposition
+	}{
+		{
+			name:        "internal remux with screenshot and empty source heading",
+			body:        "[url=https://images.example.invalid/view][img]https://images.example.invalid/screen.png[/img][/url]\nSource:",
+			subject:     api.UploadSubject{Type: "REMUX", Internal: true},
+			reason:      "the final description is missing source references, source comparisons, eac3to logs",
+			disposition: api.RuleDispositionStrict,
+		},
+		{
+			name:        "personal encode",
+			subject:     api.UploadSubject{Type: "ENCODE", PersonalRelease: true},
+			reason:      "the final description is missing source references, source comparisons, encode logs",
+			disposition: api.RuleDispositionStrict,
+		},
+		{
+			name:        "ordinary encode with comparison link",
+			body:        "[url=https://slow.pics/c/example]Frame pairs[/url]",
+			subject:     api.UploadSubject{Type: "ENCODE"},
+			reason:      "the final description is missing source references, encode logs",
+			disposition: api.RuleDispositionAdvisory,
+		},
+		{
+			name:    "personal remux with linked evidence",
+			body:    "[url=https://examples.invalid/artifacts]Evidence[/url]",
+			subject: api.UploadSubject{Type: "REMUX", PersonalRelease: true},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			meta := test.subject
+			description, err := definition.RenderDescriptionSample(t.Context(), trackers.DescriptionSample{
+				Subject: meta,
+				Assets:  trackers.DescriptionAssets{Description: test.body},
+			}, config.DescriptionSettingsConfig{}, config.TrackerConfig{})
+			if err != nil || !strings.Contains(description, "[url=https://github.com/autobrr/upbrr]") {
+				t.Fatalf("expected composed description with default footer, got %q, err=%v", description, err)
+			}
+			meta.DescriptionGroupsFinal = true
+			meta.DescriptionOverride = description
+			failures := presentationReviewFailures(api.NewTrackerValidationSubject(meta, "LST"))
+			requireLSTValidationFailure(t, failures, rule, api.RuleDispositionAdvisory, api.MetadataEvidenceStatusPartial)
+			var complete api.RuleFailure
+			for _, failure := range failures {
+				if failure.Rule == rule && failure.EvidenceStatus == api.MetadataEvidenceStatusComplete {
+					complete = failure
+					break
+				}
+			}
+			if complete.Disposition != test.disposition || complete.Reason != test.reason {
+				t.Errorf("complete finding = %+v, want %s %q", complete, test.disposition, test.reason)
+			}
+			err = profile.Site.ValidateFinalDescription(meta, description, "", "")
+			if test.disposition == api.RuleDispositionStrict {
+				if err == nil || err.Error() != "LST: "+test.reason {
+					t.Errorf("final validation = %v, want %q", err, test.reason)
+				}
+			} else if err != nil {
+				t.Errorf("final validation rejected the description: %v", err)
+			}
+		})
+	}
+}
 
 func TestPromotedDocumentationChecksFinalDescriptionAndRemuxLogType(t *testing.T) {
 	meta := api.UploadSubject{Type: "REMUX", Internal: true}

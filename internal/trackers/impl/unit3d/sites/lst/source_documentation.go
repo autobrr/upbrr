@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -60,6 +61,7 @@ func missingSourceDocumentation(releaseType, description string) []string {
 	if !remux && !strings.EqualFold(strings.TrimSpace(releaseType), "ENCODE") {
 		return nil
 	}
+	description = strings.ReplaceAll(description, descriptionunit3d.DefaultSignature, "")
 	display := descriptionImages.ReplaceAllString(descriptionComparisons.ReplaceAllString(description, ""), "")
 	var lines []string
 	for line := range strings.Lines(display) {
