@@ -56,7 +56,7 @@ func (s *Service) inspectProgrammeTracks(ctx context.Context, meta preparationst
 		step.Update(processed, len(meta.FileList), "Reports may be retained or newly inspected.")
 		processed++
 		primary := pathing.SamePath(file, meta.VideoPath)
-		doc, _, inspectErr := inspectReleaseMediaInfoReports(ctx, s.mi, meta, file, fingerprint, root)
+		doc, reports, inspectErr := inspectReleaseMediaInfoReports(ctx, s.mi, meta, file, fingerprint, root)
 		if inspectErr != nil {
 			if ctx.Err() != nil {
 				return meta, fmt.Errorf("programme track inspection canceled: %w", ctx.Err())
@@ -97,25 +97,29 @@ func (s *Service) inspectProgrammeTracks(ctx context.Context, meta preparationst
 			}
 		}
 		encoder, codec, settings, depth := videoEncodeFromMedia(doc, meta.Type)
+		bitrateStatus, missingBitrates, unverifiedBitrates := inspectMediaInfoBitrates(reports.TextPath, doc)
 		meta.MediaFileFacts.Files = append(meta.MediaFileFacts.Files, mediafacts.ResolveResourceLanguages(api.MediaFileFact{
-			ResourceID:          mediaTrackResourceID(resource),
-			FileName:            filepath.Base(file),
-			Primary:             primary,
-			Container:           container,
-			HasEncodeSettings:   settings,
-			EncodeSettingsKnown: len(video) == 1,
-			RateControl:         mediafacts.VideoRateControlFromMediaInfo(doc),
-			Resolution:          resolutionFromMediaInfo(doc, file, ""),
-			VideoCodec:          codec,
-			VideoEncode:         encoder,
-			VideoEncoder:        measuredVideoEncoder(doc),
-			BitDepth:            depth,
-			HDRFacts:            mediafacts.HDRFromMediaInfoDocument(doc),
-			VideoTrackCount:     len(video),
-			AudioLanguages:      aggregateTrackLanguages(tracks, api.MediaTrackAudio),
-			SubtitleLanguages:   aggregateTrackLanguages(tracks, api.MediaTrackSubtitle),
-			AudioStatus:         api.MetadataEvidenceStatusComplete,
-			SubtitleStatus:      api.MetadataEvidenceStatusComplete,
+			ResourceID:             mediaTrackResourceID(resource),
+			FileName:               filepath.Base(file),
+			Primary:                primary,
+			Container:              container,
+			HasEncodeSettings:      settings,
+			EncodeSettingsKnown:    len(video) == 1,
+			RateControl:            mediafacts.VideoRateControlFromMediaInfo(doc),
+			Resolution:             resolutionFromMediaInfo(doc, file, ""),
+			VideoCodec:             codec,
+			VideoEncode:            encoder,
+			VideoEncoder:           measuredVideoEncoder(doc),
+			BitDepth:               depth,
+			HDRFacts:               mediafacts.HDRFromMediaInfoDocument(doc),
+			VideoTrackCount:        len(video),
+			BitrateReportStatus:    bitrateStatus,
+			MissingBitrateCount:    missingBitrates,
+			UnverifiedBitrateCount: unverifiedBitrates,
+			AudioLanguages:         aggregateTrackLanguages(tracks, api.MediaTrackAudio),
+			SubtitleLanguages:      aggregateTrackLanguages(tracks, api.MediaTrackSubtitle),
+			AudioStatus:            api.MetadataEvidenceStatusComplete,
+			SubtitleStatus:         api.MetadataEvidenceStatusComplete,
 		}, tracks))
 	}
 	step.Update(processed, len(meta.FileList), "Programme reports processed.")

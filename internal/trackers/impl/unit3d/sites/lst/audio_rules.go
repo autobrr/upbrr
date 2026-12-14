@@ -219,12 +219,18 @@ func audioTierFailures(subject api.TrackerValidationSubject) []api.RuleFailure {
 			}
 			add(track, "pcm", required, trackers.LanguageProhibited)
 		}
-		if (codec == "DTS-HD MA" || codec == "TRUEHD" || codec == "TRUEHD ATMOS") && layout == "2.0" {
-			outcome := trackers.LanguageAdvisory
-			if subject.PersonalRelease {
-				outcome = trackers.LanguageProhibited
+		if codec == "DTS-HD MA" || codec == "TRUEHD" || codec == "TRUEHD ATMOS" {
+			if layout == "" && promotedRules(subject) {
+				add(track, "stereo_codec_evidence", "verify the layout to determine whether FLAC 2.0 is required", trackers.LanguageAdvisory)
+				failures[len(failures)-1].EvidenceStatus = api.MetadataEvidenceStatusPartial
 			}
-			add(track, "stereo_codec", "stereo lossless audio should use FLAC", outcome)
+			if layout == "2.0" {
+				outcome := trackers.LanguageAdvisory
+				if promotedRules(subject) {
+					outcome = trackers.LanguageProhibited
+				}
+				add(track, "stereo_codec", "convert DTS-HD MA or TrueHD 2.0 to FLAC 2.0", outcome)
+			}
 		}
 	}
 	if assumedLayouts > 0 {

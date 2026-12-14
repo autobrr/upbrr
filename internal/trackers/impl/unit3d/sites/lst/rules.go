@@ -51,22 +51,34 @@ func languageAssessment(subject api.TrackerValidationSubject) []api.RuleFailure 
 		if facts.AudioAbsent {
 			continue
 		}
-		defaults, unknownDefaults := 0, 0
-		if !slices.ContainsFunc(resources[resource], func(t api.MediaTrackFacts) bool {
-			return t.Kind == api.MediaTrackAudio && (t.Role == api.AudioRoleProgramme || t.Role == api.AudioRoleAlternateMix)
-		}) {
-			unknownDefaults++
-		}
-		for _, track := range resources[resource] {
-			if track.Kind != api.MediaTrackAudio || (track.Role != api.AudioRoleProgramme && track.Role != api.AudioRoleAlternateMix) {
+		primaryDefaults, allDefaults := 0, 0
+		unknownPrimary, unknownFlags, secondaryDefault := false, false, false
+		for _, track := range facts.Tracks {
+			if track.Kind != api.MediaTrackAudio {
 				continue
 			}
+			primary := track.Role == api.AudioRoleProgramme || track.Role == api.AudioRoleAlternateMix
 			if !track.DefaultKnown {
-				unknownDefaults++
-			} else if track.Default {
-				defaults++
+				unknownFlags = true
+				unknownPrimary = unknownPrimary || primary || track.Role == ""
+				continue
+			}
+			if track.Default {
+				allDefaults++
+				switch {
+				case primary:
+					primaryDefaults++
+				case track.Role == "":
+					unknownPrimary = true
+				default:
+					secondaryDefault = true
+				}
 			}
 		}
+		knownZero := primaryDefaults == 0 && !unknownPrimary && facts.TrackCoverageComplete && facts.ProgrammeStatus == api.MetadataEvidenceStatusComplete
+		tooMany := !subject.Anime && primaryDefaults > 1
+		otherDefault := subject.AnimeKnown && !subject.Anime && secondaryDefault
+		extraDefault := subject.AnimeKnown && !subject.Anime && allDefaults > 1
 		switch {
 		case facts.ProgrammeStatus == api.MetadataEvidenceStatusContradictory:
 			add(
@@ -75,17 +87,29 @@ func languageAssessment(subject api.TrackerValidationSubject) []api.RuleFailure 
 				trackers.LanguageAdvisory,
 			)
 			failures[len(failures)-1].EvidenceStatus = api.MetadataEvidenceStatusContradictory
-		case !subject.Anime && defaults > 1 || defaults == 0 && unknownDefaults == 0 && facts.TrackCoverageComplete:
+		case knownZero || tooMany && (!promotedRules(subject) || subject.AnimeKnown) || otherDefault || extraDefault:
+			disposition := api.RuleDispositionAdvisory
+			if knownZero || tooMany {
+				disposition = api.RuleDispositionWaivable
+			}
+			if promotedRules(subject) {
+				disposition = api.RuleDispositionStrict
+			}
 			failure := trackers.NewEvidenceRuleFailure(
 				"language_default_audio",
-				fmt.Sprintf("resource %s: %d primary audio tracks are marked default; set exactly one default, or at least one for anime", resource, defaults),
-				api.RuleDispositionWaivable,
+				fmt.Sprintf(
+					"resource %s: %d audio tracks are marked default (%d primary); set exactly one primary track as default, or at least one for anime",
+					resource,
+					allDefaults,
+					primaryDefaults,
+				),
+				disposition,
 				api.MetadataEvidenceStatusComplete,
 			)
 			bindPresentationWarning(&failure, subject, resource)
 			failures = append(failures, failure)
-		case unknownDefaults > 0 && (!subject.Anime || defaults == 0) || defaults == 0 && !facts.TrackCoverageComplete:
-			add("default_audio", "resource "+resource+": primary audio default flags are unresolved", trackers.LanguageAdvisory)
+		case primaryDefaults == 0 || !subject.Anime && (unknownFlags || !facts.TrackCoverageComplete || allDefaults > 1):
+			add("default_audio", "resource "+resource+": primary or secondary audio default flags are unresolved", trackers.LanguageAdvisory)
 			failures[len(failures)-1].EvidenceStatus = api.MetadataEvidenceStatusPartial
 		}
 	}
@@ -129,7 +153,6 @@ func presentationLanguageFailures(subject api.TrackerValidationSubject, resource
 	failures := trackers.EvaluateLanguagePolicy(subject, trackers.LanguagePolicy{
 		OriginalFirst:   trackers.LanguageAdvisory,
 		OriginalDefault: trackers.LanguageAdvisory,
-		SubtitleDefault: trackers.LanguageAdvisory,
 	})
 	for i := range failures {
 		failure := &failures[i]
@@ -151,24 +174,21 @@ func presentationLanguageFailures(subject api.TrackerValidationSubject, resource
 			if subject.LanguageFacts.HasOriginalAudio() {
 				reason = "no original programme audio track is marked default; set an original programme track as default"
 			}
-		case "language_subtitle_default":
-			if slices.ContainsFunc(subject.LanguageFacts.Tracks, func(track api.MediaTrackFacts) bool {
-				return track.Kind == api.MediaTrackSubtitle && languageutil.ContainsLanguage(track.Languages, "English")
-			}) {
-				reason = "no English subtitle track is marked default for foreign content; set the appropriate English subtitle default flag"
-			}
 		}
 		if reason != "" && failure.EvidenceStatus == api.MetadataEvidenceStatusComplete &&
 			subject.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusContradictory && subject.LanguageFacts.SubtitleStatus != api.MetadataEvidenceStatusContradictory {
 			failure.Disposition = api.RuleDispositionWaivable
+			if promotedRules(subject) {
+				failure.Disposition = api.RuleDispositionStrict
+			}
 			failure.Reason = reason
 			bindPresentationWarning(failure, subject, resource)
-		} else if reason == "" && slices.Contains([]string{"language_original_order", "language_original_default", "language_subtitle_default"}, failure.Rule) {
+		} else if reason == "" && slices.Contains([]string{"language_original_order", "language_original_default"}, failure.Rule) {
 			failure.EvidenceStatus = api.MetadataEvidenceStatusPartial
 		}
 		failure.Reason = "resource " + resource + ": " + failure.Reason
 	}
-	return failures
+	return append(failures, subtitleFlagFailures(subject, resource)...)
 }
 
 func bindPresentationWarning(failure *api.RuleFailure, subject api.TrackerValidationSubject, resource string) {
@@ -178,6 +198,8 @@ func bindPresentationWarning(failure *api.RuleFailure, subject api.TrackerValida
 		Resource string
 		Prepared string
 		Anime    bool
+		Personal bool
+		Internal bool
 		Facts    api.LanguageFacts
 		Rule     string
 	}{
@@ -185,6 +207,8 @@ func bindPresentationWarning(failure *api.RuleFailure, subject api.TrackerValida
 		Resource: resource,
 		Prepared: subject.PreparedResourceFingerprint,
 		Anime:    subject.Anime,
+		Personal: subject.PersonalRelease,
+		Internal: subject.Internal,
 		Facts:    subject.LanguageFacts,
 		Rule:     failure.Rule,
 	})

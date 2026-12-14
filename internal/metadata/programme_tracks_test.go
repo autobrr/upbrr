@@ -79,10 +79,10 @@ func TestProgrammeInspectionUsesEveryResourceAndRetainsPrimary(t *testing.T) {
 	}
 }
 
-type programmeReportAnalyzer struct{ report string }
+type programmeReportAnalyzer struct{ report, text string }
 
 func (a *programmeReportAnalyzer) Analyze(_ context.Context, target string) (string, []byte, error) {
-	return "General\nComplete name : " + target, []byte(a.report), nil
+	return "General\nComplete name : " + target + "\n" + a.text, []byte(a.report), nil
 }
 
 func TestProgrammeInspectionRefreshesPrimaryAndRejectsIncompleteReports(t *testing.T) {
@@ -93,7 +93,10 @@ func TestProgrammeInspectionRefreshesPrimaryAndRejectsIncompleteReports(t *testi
 			t.Fatal(err)
 		}
 	}
-	analyzer := &programmeReportAnalyzer{report: packMediaReport}
+	analyzer := &programmeReportAnalyzer{
+		report: strings.Replace(packMediaReport, `"Default":"Yes"}]`, `"Default":"Yes"},{"@type":"Text","Language":"en-US","Forced":"No"}]`, 1),
+		text:   "Video\nBit rate : 1 200 kb/s\nAudio\nFormat : AC-3\nText\nMaximum bit rate : 100 b/s\n",
+	}
 	service := newTestService(t,
 		&stubRepo{},
 		WithMediaInfoExporter(mediainfo.NewService(nil, analyzer)),
@@ -110,6 +113,15 @@ func TestProgrammeInspectionRefreshesPrimaryAndRejectsIncompleteReports(t *testi
 		t.Fatal(err)
 	}
 	oldID := got.PrimaryAudioTrackID
+	file := got.MediaFileFacts.Files[1]
+	if file.BitrateReportStatus != api.MetadataEvidenceStatusComplete || file.MissingBitrateCount != 1 || file.UnverifiedBitrateCount != 1 {
+		t.Fatalf("inspected report lost bitrate evidence: %+v", file)
+	}
+	subtitle := got.MediaTracks[1]
+	if !subtitle.MediaInfoTagsInspected || subtitle.MediaInfoLanguageTag != "en-US" || !subtitle.ForcedKnown || subtitle.Forced {
+		t.Fatalf("inspected subtitle lost native tags: %+v", subtitle)
+	}
+	analyzer.text = "Video\nBit rate : 1 200 kb/s\n"
 	analyzer.report = strings.ReplaceAll(packMediaReport, `"Language":"ja"`, `"Language":"en"`)
 	state = got
 	state.SourceFingerprint = "two"
@@ -119,6 +131,9 @@ func TestProgrammeInspectionRefreshesPrimaryAndRejectsIncompleteReports(t *testi
 	}
 	if len(got.MediaTracks) != 2 || got.PrimaryAudioTrackID == oldID || len(got.TrackAudioLanguages) != 1 || got.TrackAudioLanguages[0] != "English" {
 		t.Fatalf("stale primary: %+v", got)
+	}
+	if file := got.MediaFileFacts.Files[1]; file.BitrateReportStatus != api.MetadataEvidenceStatusPartial || file.MissingBitrateCount != 0 {
+		t.Fatalf("partial text was treated as a missing bitrate: %+v", file)
 	}
 	for _, tc := range []struct {
 		name, report string

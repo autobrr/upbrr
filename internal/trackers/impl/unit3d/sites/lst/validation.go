@@ -13,9 +13,13 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+func promotedRules(subject api.TrackerValidationSubject) bool {
+	return subject.PersonalRelease || subject.Internal
+}
+
 func validationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.ValidationPolicyBinding{
-		ID: "unit3d-lst-payload-v19",
+		ID: "unit3d-lst-payload-v20",
 		Check: func(ctx context.Context, subject api.TrackerValidationSubject, _ api.Logger) ([]api.RuleFailure, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, fmt.Errorf("context canceled: %w", err)
@@ -27,6 +31,14 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 				api.RuleDispositionAdvisory,
 				api.MetadataEvidenceStatusPartial,
 			))
+			if subject.Internal {
+				failures = append(failures, presentationFinding(
+					subject,
+					"internal_benefit",
+					"Review whether this internal release gives a meaningful improvement or benefit over any existing release. Existing back catalogue releases are exempt.",
+					api.MetadataEvidenceStatusPartial,
+				))
+			}
 			failures = append(failures, presentationReviewFailures(subject)...)
 			failures = append(failures, audioTierFailures(subject)...)
 			failures = append(failures, audioProcessingGuidance(subject)...)

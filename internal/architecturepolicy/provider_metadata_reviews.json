@@ -1520,8 +1520,8 @@
     "sha256": "91a895b8d20b9f4d9ae3e9e48dcf405523b43a81732638b50e61805f6da24087"
   },
   "internal/trackers/impl/unit3d/sites/lst/validation.go:validationPolicy": {
-    "reason": "Only the LST validation policy ID changes, to v19. Provider consumers, manual metadata precedence, source/generation binding and independent validation remain unchanged.",
-    "sha256": "9f01069b8c7cbec7139553427fa3f583e0b43fee92d30d5b9ba6bcc6167c4175"
+    "reason": "Versions the promoted LST presentation policy and uses independently resolved internal group status for benefit review. Provider selection, manual metadata precedence, and source/generation binding still use the existing validation callbacks.",
+    "sha256": "5f2d10f2e9053a8799a667a3a3cc749c2f838f7cc4dbc4de4bb3d7309d53770c"
   },
   "internal/trackers/impl/unit3d/sites/lume/name.go:applyLumeTVDBDisambiguation": {
     "reason": "Provider-title projection review: site qualifier decisions use exact current source/generation and positive matching TVDB identity independently of title wording; manual title and year authority and site-local ordering remain protected. Shared evidence helper and calling defaults reviewed together.",

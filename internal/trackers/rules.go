@@ -450,6 +450,7 @@ func RuleSubjectFromValidation(subject api.TrackerValidationSubject) api.RuleSub
 		SceneRenamed:               subject.SceneRenamed,
 		SceneRenamedReason:         subject.SceneRenamedReason,
 		PersonalRelease:            subject.PersonalRelease,
+		Internal:                   subject.Internal,
 		Release:                    subject.Release,
 		ReleaseName:                subject.ReleaseName,
 		ReleaseNameNoTag:           subject.ReleaseNameNoTag,

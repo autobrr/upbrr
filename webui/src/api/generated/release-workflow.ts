@@ -1607,11 +1607,13 @@ export type MediaFileFact = Readonly<{
   AudioLanguages: readonly string[];
   AudioStatus: MetadataEvidenceStatus;
   BitDepth: string;
+  BitrateReportStatus?: MetadataEvidenceStatus;
   Container: string;
   EncodeSettingsKnown: boolean;
   FileName: string;
   HDRFacts: HDRFacts;
   HasEncodeSettings: boolean;
+  MissingBitrateCount?: number;
   Primary: boolean;
   RateControl: VideoRateControl;
   Resolution: string;
@@ -1619,6 +1621,7 @@ export type MediaFileFact = Readonly<{
   Source: string;
   SubtitleLanguages: readonly string[];
   SubtitleStatus: MetadataEvidenceStatus;
+  UnverifiedBitrateCount?: number;
   VideoCodec: string;
   VideoEncode: string;
   VideoEncoder: string;
@@ -1678,12 +1681,15 @@ export type MediaTrackFacts = Readonly<{
   DiscID: string;
   EmbeddedCompatibility: boolean;
   Forced: boolean;
+  ForcedKnown?: boolean;
   Hidden: boolean;
   ID: string;
   Kind: MediaTrackKind;
   LanguageProvenance: FactProvenance;
   Languages: readonly string[];
   ManifestFingerprint: string;
+  MediaInfoLanguageTag?: string;
+  MediaInfoTagsInspected?: boolean;
   NativeID: string;
   Ordinal: number;
   PlaylistID: string;

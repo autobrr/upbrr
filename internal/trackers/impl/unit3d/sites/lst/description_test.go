@@ -13,6 +13,40 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+func TestPromotedDocumentationChecksFinalDescriptionAndRemuxLogType(t *testing.T) {
+	meta := api.UploadSubject{Type: "REMUX", Internal: true}
+	description := "[b]Source[/b]: Example retail disc\n" +
+		"[comparison=Source,Encode]https://images.example.invalid/example.png[/comparison]\n" +
+		"x265 [info]: encode complete"
+	meta.DescriptionOverride = description +
+		"\n[url=https://images.example.invalid/page][img]https://images.example.invalid/screen.png[/img][/url]"
+	for _, failure := range presentationReviewFailures(api.NewTrackerValidationSubject(meta, "LST")) {
+		if failure.Disposition == api.RuleDispositionStrict {
+			t.Fatalf("pending description blocked: %+v", failure)
+		}
+	}
+	meta.DescriptionGroupsFinal = true
+	requireLSTValidationFailure(t, presentationReviewFailures(api.NewTrackerValidationSubject(meta, "LST")),
+		"language_source_documentation", api.RuleDispositionStrict, api.MetadataEvidenceStatusComplete)
+	if err := validateFinalDescription(meta, meta.DescriptionOverride, "", ""); err == nil || !strings.Contains(err.Error(), "eac3to logs") {
+		t.Fatalf("remux incorrectly accepted an encode log: %v", err)
+	}
+	if err := validateFinalDescription(meta, description+"\neac3to v3.52\nDone.", "", ""); err != nil {
+		t.Fatalf("remux documentation markers rejected: %v", err)
+	}
+	meta.Type = "ENCODE"
+	if err := validateFinalDescription(meta, description, "", ""); err != nil {
+		t.Fatalf("encode documentation markers rejected: %v", err)
+	}
+	emptyComparison := "[b]Source[/b]: Example retail disc\n[comparison=Source,Encode][/comparison]\nx265 [info]: encode complete"
+	if err := validateFinalDescription(meta, emptyComparison, "", ""); err == nil || !strings.Contains(err.Error(), "source comparisons") {
+		t.Fatalf("empty comparison markup escaped final-description validation: %v", err)
+	}
+	if err := validateFinalDescription(meta, "[url]https://examples.invalid/artifacts[/url]", "", ""); err != nil {
+		t.Fatalf("unread linked evidence treated as absent: %v", err)
+	}
+}
+
 func lstDescriptionScreenshots(meta *api.UploadSubject) string {
 	meta.ExactMedia = &api.ExactMediaAssets{}
 	images := make([]string, 0, 3)
