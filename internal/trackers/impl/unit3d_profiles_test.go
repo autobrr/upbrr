@@ -156,7 +156,7 @@ func TestExplicitUnit3DProfilesPreserveResolvers(t *testing.T) {
 	if shriData["region_id"] != "3" || shriData["distributor_id"] != "42" {
 		t.Fatalf("SHRI payload = %#v", shriData)
 	}
-	description := shri.Profile().Site.FinalizeDescription("Base description", api.UploadSubject{Release: api.ReleaseInfo{Group: "island"}})
+	description := shri.Profile().Site.FinalizeDescription("Base description", api.UploadSubject{Release: api.ReleaseInfo{Group: "island"}}, 350)
 	if !strings.Contains(description, "Release Shareisland") || !strings.Contains(description, "Base description") {
 		t.Fatalf("SHRI description = %q", description)
 	}
@@ -218,5 +218,99 @@ func TestExplicitUnit3DProfilesPreserveResolvers(t *testing.T) {
 	r4eMeta := api.UploadSubject{Identity: api.ExternalIdentity{Category: "TV"}, ProviderMetadata: api.SourceScopedMetadata{TMDB: &api.TMDBMetadata{GenreIDs: "99,18"}}}
 	if got := r4e.Profile().Site.ResolveCategoryID(r4eMeta); got != "2" {
 		t.Fatalf("R4E category ID = %q, want 2", got)
+	}
+}
+
+func TestUnit3DDescriptionsEmbedSizedFullImages(t *testing.T) {
+	t.Parallel()
+	registry, err := NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "https://images.example.invalid/"
+	untouched := []string{
+		"[comparison=Source,Encode]" + host + "inline-thumb.png " + host + "encode.png[/comparison]",
+		"[code][img=90]" + host + "inline-thumb.png[/img][/code]",
+		"[code][img=500]" + host + "new.png[/img][/code]",
+		"[NoParse][img=90]" + host + "inline-thumb.png[/img]\n[img=90]" + host + "new.png[/img][/nOpArSe]",
+		"[img=120]" + host + "unrelated.png[/img]",
+	}
+	hosted := func(name string) api.ScreenshotImage {
+		return api.ScreenshotImage{
+			ImgURL: host + name + "-thumb.png",
+			RawURL: host + name + ".png",
+			WebURL: host + name,
+		}
+	}
+	sized := hosted("sized")
+	const rawSized = "sized.png?x=1&y=2"
+	const encodedSized = "sized.png?x=1&amp;y=2"
+	sized.RawURL = host + rawSized
+	assets := trackers.DescriptionAssets{
+		Description: "Notes [url=" + host + "inline][img=300]" + host + "inline-thumb.png[/img][/url] " +
+			"[url=" + host + "sized][img width=500]" + host + encodedSized + "[/img][/url] " +
+			"[url=" + host + "single.png][img]" + host + "single.png[/img][/url]\n\n" + strings.Replace(strings.Join(untouched, "\n\n"), "[img=500]", "[img width=500]", 1),
+		MenuImages:  []api.ScreenshotImage{hosted("menu")},
+		Screenshots: []api.ScreenshotImage{hosted("inline"), sized, hosted("new"), {ImgURL: host + "single.png"}},
+	}
+	subject := api.UploadSubject{DescriptionTemplate: "Template [img]" + host + "menu-thumb.png[/img]"}
+	settings := config.DescriptionSettingsConfig{ThumbnailSize: 420}
+	for _, name := range registry.Names() {
+		registered, _ := registry.Lookup(name)
+		definition, ok := registered.(*unit3d.Definition)
+		if !ok {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			width := "[img=420]"
+			if name == "AITHER" || name == "DP" || name == "OE" {
+				width = "[img=350]"
+			}
+			preview, err := definition.RenderDescriptionSample(t.Context(), trackers.DescriptionSample{Subject: subject, Assets: assets}, settings, config.TrackerConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, failure := definition.Prepare(t.Context(), trackers.PreparationInput{
+				Intent:  trackers.PreparationIntentDescriptionPreview,
+				Tracker: name,
+				Meta:    subject,
+				Runtime: trackers.PreparationRuntimeFromConfig(config.Config{Description: settings}),
+				Logger:  api.NopLogger{},
+				Assets:  &assets,
+			})
+			if failure != nil {
+				t.Fatal(failure)
+			}
+			if production := plan.Description().Description; production != preview {
+				t.Errorf("production description differs from preview:\n%s\n---\n%s", production, preview)
+			}
+			screenshots := preview
+			for _, block := range untouched {
+				if !strings.Contains(preview, block) {
+					block = strings.Replace(block, "[img=500]", "[img width=500]", 1)
+				}
+				if !strings.Contains(preview, block) {
+					t.Errorf("content %q changed: %s", block, preview)
+				}
+				screenshots = strings.Replace(screenshots, block, "", 1)
+			}
+			if strings.Contains(screenshots, "-thumb.png") {
+				t.Errorf("hosted thumbnail embedded: %s", screenshots)
+			}
+			screenshots = strings.ReplaceAll(screenshots, host+encodedSized+"[/img]", sized.RawURL+"[/img]")
+			for image, want := range map[string]int{
+				"menu.png":   2,
+				"inline.png": 1,
+				rawSized:     1,
+				"new.png":    1,
+				"single.png": 1,
+			} {
+				tag := width + host + image + "[/img]"
+				if strings.Count(screenshots, tag) != want || strings.Count(screenshots, "]"+host+image+"[/img]") != want {
+					t.Errorf("image %q must render %d times as %q: %s", image, want, tag, screenshots)
+				}
+			}
+		})
 	}
 }

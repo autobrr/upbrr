@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
@@ -90,6 +91,7 @@ func submitPreparedUpload(
 	announceURL string,
 	artifactPath string,
 ) (api.UploadSummary, error) {
+	req.Logger = logging.FromContext(ctx, req.Logger)
 	httpReq, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
@@ -184,7 +186,7 @@ func prepareUploadState(_ context.Context, req trackers.PreparationInput) (uploa
 		trackers.LogDescriptionAssetResolutionFailure(req.Logger, req.Tracker, err)
 		assets = trackers.DescriptionAssets{}
 	}
-	description := buildDescription(req.Meta, req.TrackerConfig, req.Runtime.Description.AddLogo, assets)
+	description := buildDescription(req.Meta, req.TrackerConfig, req.Runtime.Description, assets)
 	releaseName, nameErr := req.ReviewedUploadName()
 	if nameErr != nil {
 		return uploadState{}, fmt.Errorf("trackers: TVC release name: %w", nameErr)

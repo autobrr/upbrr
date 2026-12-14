@@ -13,6 +13,18 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+func readDescriptionReport(req trackers.PreparationInput) string {
+	switch strings.ToUpper(strings.TrimSpace(req.Meta.DiscType)) {
+	case "DVD", "HDDVD":
+		return strings.TrimSpace(commonhttp.ReadOptionalFile(req.Meta.MediaInfoTextPath))
+	case "BDMV":
+		report, _ := trackers.ReadBDInfoForDescription(req.Runtime.DBPath, req.Meta)
+		return report
+	default:
+		return ""
+	}
+}
+
 func resolveRuntime(meta api.UploadSubject) int {
 	for _, candidate := range []string{
 		commonhttp.ReadOptionalFile(meta.MediaInfoTextPath),

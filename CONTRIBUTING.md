@@ -17,7 +17,7 @@ This document is a guide to help you through the process of contributing to upbr
 
 ## Reporting bugs and requesting features
 
-Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md) for unexpected behavior and the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md) for new capabilities. Search open and closed issues first. For development or PR builds, check the relevant Markdown documentation in this repository at the build's commit or branch; the published site describes released versions.
+Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md) for unexpected behavior and the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md) for new capabilities. Search open and closed issues first. For development or PR builds, check the relevant Markdown documentation in this repository at the build's commit or branch; the public introduction identifies the version covered by the site.
 
 ### Automated bug-report completeness check
 
@@ -50,13 +50,12 @@ Install the following on your machine:
 - [Go](https://golang.org/dl/) — see [go.mod](./go.mod) for the required version
 - [Node.js](https://nodejs.org) (`>=24` for the frontend and public documentation; Node 26 is within this range, while CI stays on Node 24 for a consistent baseline)
 - [pnpm](https://pnpm.io/installation) — use the version pinned in `webui/package.json` and `documentation/package.json` via `packageManager`
-- [GNU Make](https://www.gnu.org/software/make/) — top-level shortcuts for builds, checks, formatting, and hooks
-- [golangci-lint](https://golangci-lint.run/) — use the version pinned in the [CI workflow](./.github/workflows/golangci-lint.yml) for hooks and local checks
-- [Lefthook](https://github.com/evilmartians/lefthook) — git hooks runner (see [Git hooks](#git-hooks-lefthook))
+- [GNU Make](https://www.gnu.org/software/make/) — top-level shortcuts for builds, checks, and formatting
+- [golangci-lint](https://golangci-lint.run/) — use the version pinned in the [CI workflow](./.github/workflows/golangci-lint.yml) for local checks
 
 ### Supported platforms
 
-Every script, hook, and VS Code task runs on macOS, Linux, and Windows using native tooling:
+Local builds and contributor checks support native tooling on macOS, Linux, and Windows.
 
 - **macOS 13 Ventura or newer** — zsh or bash (required by Go 1.27).
 - **Linux** — bash.
@@ -68,23 +67,75 @@ Notes:
 - Prefer `make build` for full local builds. It dispatches to `scripts/build.sh` on macOS/Linux and `scripts/build.ps1` on Windows; use the scripts directly only when debugging script behavior.
 - Line endings are normalised via `.gitattributes` and `.editorconfig`.
 
-Pull-request Go checks use seven shards on Linux, Windows, and macOS: general
-core, native HDR core, decoded core, workflow, media, metadata/config/database, and
+Pull-request Go checks use six shards on Linux, Windows, and macOS: general
+core, comparison core, HDR/native/decoded core, workflow, combined media/metadata/config/database, and
 the remaining packages. Core tests are partitioned by their top-level names; all
 other packages enter exactly one shard. New packages default to the remaining
-packages shard unless they match an existing owner; `scripts/ci/go-test-packages.ps1 -Shard <name>` lists
-its packages. Linux shards use the race detector; Windows and macOS shards run native tests. `make test-go` still runs the full race suite locally.
-Go ownership/policy checks and golangci-lint run on separate runners.
+packages shard unless they match an existing owner. List the packages for a shard with
+`pwsh -NoProfile -File scripts/ci/go-test-packages.ps1 -Shard <name>`. Linux shards use the race detector; Windows and macOS shards run native tests. `make test-go` still runs the full race suite locally.
+Pull-request jobs start with the complete merge-base diff, including deletions and
+both sides of renames. The [checks workflow](.github/workflows/checks.yml)
+selects Go, frontend, documentation and vulnerability-monitor jobs. Frontend
+checks share one dependency install. Formatting config, ESLint config and
+the loopback test script select the checks that consume them. TS/TSX, unit
+tests, dependencies and generated inputs keep the full frontend set.
+
+Each PR workflow can reuse a check that passed on an earlier merge tree for
+the same PR, target branch and source repository. The selector verifies the
+merge parents and the successful jobs and steps through GitHub Actions. The
+earlier base and PR head must be ancestors of their current counterparts, so
+coverage can survive a fast-forward of the target branch even when the PR head
+stays the same. The selector compares the full tested merge trees so changes
+from either branch count toward the checks that need to run.
+
+A skipped job or step adds no coverage. The selector can look back past an
+intervening failed, canceled or skipped run and still checks the whole delta
+from the proven tree. Historical proof is limited to first attempts, unchanged
+trusted CI definitions, unchanged dependency configuration and up to 12
+recent successful runs per workflow. When the selector finds no usable proof,
+it uses the complete PR diff. Changed-file Go formatting always uses the
+complete PR diff when selected. The selector logs the run, attempt and merge
+commit used as evidence.
+
+Go PRs can narrow the matrix for edits to existing production Go files and
+their accompanying tests. For the first run, the selector compares the target
+tree with the PR merge tree. For incremental runs, it also compares each
+verified prior merge tree with the current merge tree. It uses Go's package and
+test dependencies from both sides of each comparison for Linux amd64 (including
+race), Windows amd64 and macOS arm64. Changes that only edit existing tests can
+narrow through the package list in [the checks selector](scripts/ci/checks-scope.mjs).
+
+A selected shard runs on all three platforms. Changes affecting core select all
+three core shards, and narrowed Go runs include the remaining-packages shard for
+repository-wide tests. Fixtures, shared inputs, Go file additions, deletions,
+renames and inputs that the selector cannot attribute use the full Go matrix. Missing
+or failed dependency graphs also use the full matrix. When changing the Go
+matrix's platforms or build flags, update the [graph contexts](scripts/ci/go-test-impact.mjs)
+to match. Main pushes still warm every Go shard's caches.
+
+Go lint and repository policies share one runner. Go test-only edits select
+Go lint, changed-file formatting, architecture, path and literal checks.
+Go tests under `internal/` and `cmd/upbrr/` also select logging policy.
+Frontend TS/TSX selects architecture. Frontend `.test.ts` and `.test.tsx`
+files also select logging policy. Generated transport types and correction
+choices select their generation checks. Logging reporter edits run the
+publisher tests without setting up Go. The trusted logging count report still
+follows each completed PR logging-policy workflow.
+
+Shared or unclassified paths use conservative defaults. Unreadable diffs or
+failed selectors run the applicable checks in full, and manual runs cover all
+suites. Selected frontend checks and Go policies can still report results
+after another check fails.
 
 ## How to contribute
 
 - **Fork and clone:** [Fork the upbrr repository](https://github.com/autobrr/upbrr/fork) and clone it to start working on your changes.
 - **Branching:** Create a descriptively named branch.
   - Example: `git checkout -b fix/bt-dupe-check` or `git checkout -b feat/playlist-selection`
-- **Coding:** Keep changes narrow and match the surrounding style. For Go, follow the rules in [`AGENTS.md`](./AGENTS.md) and let `golangci-lint` drive. For frontend work, see the [Web UI development guide](./webui/README.md) and [`webui/AGENTS.md`](./webui/AGENTS.md), and let the Lefthook Prettier + ESLint hooks do the work.
-- **Commit messages:** We enforce [Conventional Commits](https://www.conventionalcommits.org/) via a repo-local validator. See [Commit message format](#commit-message-format) below.
+- **Coding:** Keep changes narrow and match the surrounding style. For Go, follow [the backend guidance](internal/AGENTS.md) and run the applicable checks. For frontend work, see the [Web UI development guide](./webui/README.md) and [`webui/AGENTS.md`](./webui/AGENTS.md), and run the applicable Prettier and ESLint checks.
+- **Commit messages:** Follow [Conventional Commits](https://www.conventionalcommits.org/); a repo-local validator is available. See [Commit message format](#commit-message-format) below.
   - No need to force-push or rebase — we squash on merge.
-- **Pull requests:** Submit a PR with a clear description. Mark it _Draft_ if still in progress. Reference related issues. Update public documentation for user-visible changes.
+- **Pull requests:** Use the [pull request template](.github/pull_request_template.md) unless a maintainer explicitly specifies another format. Mark it _Draft_ if still in progress. Reference related issues. Update public documentation for user-visible changes.
 - **Code review:** Be open to feedback during review.
 
 ### Pull request Docker images
@@ -104,55 +155,50 @@ Production documentation is built from the exact release tag and published only 
 
 ### Temporary dependency exceptions
 
-#### WebUI glob matcher resolution
-
-The WebUI pins minimatch 11.0.3 for the exact ESLint 10.4.0,
-`@eslint/config-array` 0.23.5 and TypeScript-ESLint estree 8.60.0 consumers to
-address GHSA-g3hv-75wg-m249. Published parent upgrades still require affected
-minimatch 10 releases. The override is limited to their retained matching APIs;
-minimatch 11 removes APIs such as `makeRe` and changes some glob semantics.
-Reassess the override when updating these parents, and remove it once their
-declared ranges resolve a patched version. Keep frozen installs, cache-free lint,
-frontend checks and embedded E2E validation; no advisory is excluded from scans.
-
 #### Documentation tooling resolutions
 
 The documentation workspace scopes advisory fixes to exact installed parents:
-`docusaurus-plugin-llms@0.5.1` uses minimatch 11.0.1 and yaml 2.8.3;
 `copy-webpack-plugin@11.0.0` and `css-minimizer-webpack-plugin@5.0.1` use
-serialize-javascript 7.1.3; `@docusaurus/core@3.10.2` uses tinypool 2.1.2; and
-`sockjs@0.3.24` uses uuid 11.1.1. The unused deepmerge dependency edge is removed
+serialize-javascript 7.1.3; `@docusaurus/core@3.10.2` uses tinypool 2.1.2;
+`sockjs@0.3.24` uses uuid 11.1.1 and websocket-driver 0.8.3; and
+`cheerio-select@2.1.0`, `css-select@4.3.0`, `css-select@5.2.2`, and `svgo@3.3.5`
+use css-what 8.1.0. The unused deepmerge dependency edge is removed
 only from `@svgr/plugin-svgo@8.1.0`, whose shipped entrypoint does not load it.
 
 Several resolutions cross the parents' declared major ranges. Compatibility is
-limited to their retained consumers: the plugin's glob matching, webpack cache
-keys and CSS worker serialization, Docusaurus pooled SSG, SockJS's buffer-free
-`uuid.v4()` call, and SVGR optimization. Node 24 remains the supported baseline;
-these overrides do not grant compatibility with unused or removed dependency APIs.
-Reassess the resolutions when updating their exact parents, and remove them once
-upstream declarations resolve patched versions or drop unused edges. Keep frozen
-installs, cache-free documentation checks, affected consumer validation and
-unignored scans; no advisory is excluded from scanning.
+limited to their retained consumers: webpack cache keys and CSS worker
+serialization, Docusaurus pooled SSG, SockJS's buffer-free `uuid.v4()` call and
+RFC 6455 WebSocket handling (legacy draft75/draft76 protocols are disabled by
+default in websocket-driver 0.8), CSS selector parsing/matching via Node 24+
+`require(esm)` for css-what 8.1.0, and SVGR optimization. Node 24 remains the
+supported baseline; these overrides do not grant compatibility with unused or
+removed dependency APIs. Reassess the resolutions when updating their exact
+parents, and remove them once upstream declarations resolve patched versions or
+drop unused edges. Keep frozen installs, cache-free documentation checks,
+affected consumer validation and unignored scans; no advisory is excluded from
+scanning.
 
-#### Blu-ray collector development pin
+#### Blu-ray collector compatibility baseline
 
-The go-bdinfo collector API baseline follows the reviewed head of
-[upstream PR #46](https://github.com/autobrr/go-bdinfo/pull/46), currently
-`42be7cb0c64c29cec8c7abf8ab9e12c77ea5bf95`. ISO support additionally pins
-[the fork ISO fix](https://github.com/Audionut/go-bdinfo/pull/1) at
-`d14ed9d1f24ddfa8e172d09c5062ac09e7e7a228`; preserve that fix when reconciling
-subsequent upstream updates. The HDR bridge and native consumers use
-the first entry in each nonempty `Angles` list, the scanner's supported default;
-this does not provide configurable angle selection or separate Dolby Vision
-base/enhancement-layer support. Preserve strict clock, packet, range and completion
-validation when updating these dependencies.
+Native HDR analysis uses upstream `github.com/autobrr/go-bdinfo`
+`v0.4.3-0.20261116065354-69b06c7c9f7d`, containing the merged collector API
+from [PR #46](https://github.com/autobrr/go-bdinfo/pull/46) and the selected-SSIF
+MVC/reporting and scan-progress fixes from
+[PR #59](https://github.com/autobrr/go-bdinfo/pull/59). The go-bdinfo development-fork
+replacement is no longer needed.
 
-[Issue #829](https://github.com/autobrr/upbrr/issues/829) tracks subsequent PR-head
-changes and their compatibility tests. Review the full change from the previous
-pin, consume a compatible published bridge revision, and test the actual module
-graph without local replacement overlays. Reconcile dependent stacked work before
-advancing it. Eventual merged upstream adoption remains separate in
-[issue #754](https://github.com/autobrr/upbrr/issues/754).
+The HDR bridge remains at `2fff01f2f5bc`, the root HDR10+ library at
+`34d94903fa8c`, and go-dovi-extract at `2f59342e05cb`. The bridge and native
+consumers use the first entry in each nonempty `Angles` list, the scanner's
+supported default. This does not provide configurable angle selection or separate
+Dolby Vision base/enhancement-layer support. Preserve strict clock, packet, range
+and completion validation when updating these dependencies.
+
+[Issue #829](https://github.com/autobrr/upbrr/issues/829) records the pre-merge
+compatibility foundation; [issue #754](https://github.com/autobrr/upbrr/issues/754)
+tracks merged upstream adoption. Review the full change from the previous pin and
+test the actual module graph, including the companion bridge, without local
+replacement overlays. Reconcile dependent stacked work before advancing it.
 
 #### Vulnerability workflow history
 
@@ -185,40 +231,9 @@ Run the monitor's offline regression tests with Python 3.12 and PyYAML 6.0.3:
 python -m unittest discover -s scripts/vulnerability -v
 ```
 
-## Git hooks (Lefthook)
+## Local checks
 
-All contributors should install the git hooks once. They run Prettier, ESLint, golangci-lint formatting, the log-policy checker, the path-portability checker, and the repo's commit-message validator locally so issues surface before CI sees them.
-
-```sh
-# Go-only contributors (no Node required):
-go install github.com/evilmartians/lefthook/v2@v2.1.0
-lefthook install
-
-# Frontend / full-stack contributors:
-# `pnpm install` in webui/ brings in the Prettier + ESLint deps the hooks call.
-pnpm --dir webui install
-lefthook install
-```
-
-What runs when Git invokes hooks:
-
-- `pre-commit` — runs `prettier --write` (webui), `eslint` (webui/src), and `golangci-lint fmt` (Go) on staged files. Formatters auto-re-stage their fixes. Staged Go changes also trigger repository-wide composite-literal and path-policy checks; staged `internal/**` Go changes trigger the repository-wide log-policy check. These policy checks inspect the working tree, including unstaged changes.
-- `pre-push` — TypeScript changes trigger the full-project typecheck; Go changes trigger `make lint`, which runs the architecture ownership, path-portability, composite-literal layout, workflow-contract drift, and Input correction-choice drift checkers before golangci-lint. CI mirrors these Go policy checks and frontend checks for pull requests.
-- `commit-msg` — `go run ./cmd/commitmsgcheck` enforces [Conventional Commits](https://www.conventionalcommits.org/) without requiring Node.js or `pnpm install`.
-
-Makefile shortcuts:
-
-```sh
-make precommit  # staged hook + stronger local validation
-make prepush    # Lefthook pre-push
-```
-
-`make precommit` is intentionally stronger than the Git `pre-commit` hook. It runs `lefthook run pre-commit`, then `git diff --check`, `make gofix-check-changed`, `make lint`, `make logpolicy`, and `make test-frontend`. Use it before committing code changes when you want unstaged and full-repo lint/type/dead-code/unit/format issues caught locally.
-
-Bypass (use sparingly, e.g. for emergency fixes or WIP commits):
-
-- Skip one commit: `git commit --no-verify` (shortcut `-n`).
-- Skip all hooks in a shell session: `LEFTHOOK=0 git commit ...`.
+Choose checks based on the affected behavior and its callers; see [Other checks](#other-checks) and the scoped `AGENTS.md` files. Run `git diff --check` before committing. CI runs its own checks and does not replace local validation. If you previously installed Lefthook in an existing clone, run `lefthook uninstall` using your installed version to remove its Git hooks; the repository no longer installs or runs them.
 
 ## Commit message format
 
@@ -244,7 +259,7 @@ fix(bt): correct duplicate search payload
 chore(ci): switch to pnpm action v6
 ```
 
-VS Code users: `.vscode/settings.json` wires the Source Control input-box length warning and Copilot's _Generate commit message_ prompt to the same 115-character budget, so IDE output passes the hooks on first try.
+To validate a message file locally, run `go run ./cmd/commitmsgcheck <message-file>`; to validate a commit range, use `go run ./cmd/commitmsgcheck --from <base> --to <head>`.
 
 ## Development environment
 
@@ -281,18 +296,18 @@ make build
 
 On Windows, run `./dist/upbrr.exe serve --dev-no-auth` instead.
 
-Use `http://localhost:7480` for Playwright or browser automation. Avoid `5173` for embedded parity checks; stale embedded assets can otherwise hide or misrepresent frontend changes.
+The manually launched embedded server defaults to `http://localhost:7480`. Use that server for embedded parity checks. Vitest integration tests start their own embedded servers on dynamically allocated loopback ports.
 
 Stop the embedded server after inspection so later runs do not reuse an old process.
 
-For theme, page layout, and rendered-description changes, check the embedded UI at desktop and mobile widths in the supported light and dark modes. `make e2e` covers representative theme, MediaInfo, and description states; the separate visual suites sweep more routes and palette combinations. The [Web UI development guide](./webui/README.md) describes the styling and rendering owners, and [Playwright guidance](./webui/e2e/AGENTS.md) lists the visual commands.
+For theme, page layout, and rendered-description changes, check the embedded UI at desktop and mobile widths in the supported light and dark modes. Include actual touch, focus, startup paint and media rendering when the change affects those behaviors. See the [Web UI development guide](./webui/README.md) for the styling and rendering owners.
 
 Input correction suggestions are generated from the backend's metadata dictionaries. After changing supported service, region, resolution, or distributor values, run `make correction-choices` and include the updated `webui/src/pages/input/correctionChoices.json`. `make correction-choices-check` (also part of `make lint`) checks for drift. Category, Type, Source, and Resolution controls accept only the generated choices; Service, Region, and Distributor retain custom entry.
 
 ### Backend
 
 ```sh
-# Run the CLI (defaults to ~/.upbrr/db.sqlite):
+# Run the CLI:
 go run ./cmd/upbrr
 
 # Run the embedded web server:
@@ -302,6 +317,8 @@ go run ./cmd/upbrr serve
 go run ./cmd/upbrr serve --dev-no-auth
 
 ```
+
+By default the database is `~/.upbrr/db.sqlite`. With `XDG_CONFIG_HOME` set, the canonical path is `upbrr/db.sqlite` beneath that directory. An existing `.upbrr/db.sqlite` under the same directory is the fallback when the canonical database is absent.
 
 ### Build
 
@@ -325,7 +342,7 @@ make frontend-bundle  # Vite bundle only
 
 ### End-to-end checks
 
-Every pull request gets a lightweight change-selection check. The full Ubuntu 24.04 Playwright job runs only when the complete PR diff touches runtime, frontend, normal E2E, dependency, asset, or shared build inputs. Documentation-only changes, the separate visual suites, and unrelated tooling skip that job. [`scripts/ci/e2e-scope.mjs`](scripts/ci/e2e-scope.mjs) owns the exact paths; source-tree unit-test changes are included conservatively. Deleted paths and both sides of renames count. An unreadable diff runs the full suite, and manual workflow dispatch always runs it. The workflow keeps read-only permissions and does not need repository secrets for forks.
+One job selects the Ubuntu Vitest integration check from the PR diff and any verified earlier integration result. Relevant runtime, build and harness changes select the complete process suite. Go and frontend unit-only files can skip this check while their owning checks run. Manual runs, unreadable PR diffs and selector failures run the full suite. A trusted main job seeds the shared compilation and FFmpeg caches. See the [integration selector](scripts/ci/e2e-scope.mjs).
 
 Before local E2E validation, fetch the PR target branch and inspect the branch diff from its merge base, staged changes, unstaged changes, and untracked files. For a target of `origin/main` (use `upstream/main` for a fork when appropriate):
 
@@ -337,9 +354,11 @@ git diff --name-only --no-renames
 git ls-files --others --exclude-standard
 ```
 
-Skip local E2E for documentation-only or unrelated changes. Run the affected project or `--grep` for a narrow browser/test change; shared runtime, workflow/API, build, and dependency changes need all five projects. A unit-test-only edit needs its unit checks and E2E only when its behavior also warrants an integration check. Selector-only changes need `node --test scripts/ci/e2e-scope.test.mjs` and workflow validation. These are selection guidelines: an explicit `make e2e`, full validation request, or benchmark command still runs the complete requested suite, even with no diff.
+Skip local process integration checks for documentation-only or unrelated changes. After `make e2e-build`, run `pnpm --dir webui run test:integration embedded-http` for the embedded HTTP spec, or use `-t` with a specific test name. Run the complete suite for shared runtime, workflow/API, build and dependency changes. Selector-only edits need `node --test scripts/ci/e2e-scope.test.mjs` and workflow validation.
 
-`make e2e` builds the embedded application and runs all five projects against isolated local fake services. Install FFmpeg on `PATH` for the audio-analysis scenarios; no real service credentials are needed. Normal local runs default to eight fully parallel workers. CI distributes individual tests across four Ubuntu jobs using Playwright's `--shard=N/4`, each with two workers and its own embedded build. Developers on smaller or busy systems may need fewer workers: after `make e2e-build`, use `pnpm --dir webui exec playwright test --workers=2` or `--workers=1`. Rebuild when runtime, embedded assets, or build inputs change; test-only runs may reuse a matching build. The [E2E workflow](.github/workflows/e2e.yml) uploads JSON test timings from each completed shard, plus uniquely named reports and test results on failure. The separate visual suites retain their own configuration.
+`make e2e` builds the embedded application and runs the native CLI, API and embedded HTTP Vitest specs against isolated local fixtures. Install FFmpeg on `PATH` for media scenarios. No real service credentials are needed. Rebuild when runtime, embedded assets or build inputs change. The [integration workflow](.github/workflows/e2e.yml) uploads a Vitest JSON report.
+
+Linux CI runs the Go and Vitest suites with loopback-only networking after dependency setup. The guard counts blocked outbound packets and fails the run even if the test ignores a connection error. To use the same guard on Linux, install `nftables`, warm the dependencies, and prefix the test command with `bash scripts/ci/test-loopback.sh`. The guard uses noninteractive sudo to set up private Linux network and mount namespaces, then runs the tests as the calling user. Native Windows and macOS tests use the same service fakes. The opt-in live runner and CLI parity check remain separate.
 
 ### Other checks
 
@@ -349,14 +368,14 @@ Run checks for the areas you touched:
 
 ```sh
 # Backend/Go packages:
-go test -race -v -timeout 20m <package>
+go test -timeout 20m <package>
 
 # CLI changes:
-go test -race -v -timeout 20m ./cmd/upbrr ./internal/core ./pkg/api
+go test -timeout 20m ./cmd/upbrr ./internal/core ./pkg/api
 make backend
 
 # WebUI/API contracts:
-go test -race -v -timeout 20m ./internal/webserver/... ./pkg/api
+go test -timeout 20m ./internal/webserver/... ./pkg/api
 
 # Frontend TS/TSX:
 pnpm --dir webui run lint
@@ -380,26 +399,51 @@ make logpolicy
 make pathpolicy
 ```
 
-Use `make test-go-fast` for rapid full-suite iteration. It omits the race
-detector; run focused race tests while developing and `make test-go` before
-handoff when broad Go regressions are plausible.
+Start tests with affected packages and callers. Add `-race` when concurrency or synchronization is affected; expand to `make test-go-fast` or `make test-go` when reach, risk, or an explicit request warrants it. Run `make lint` for Go changes, even small ones. CI runs broader platform checks for Go changes.
 
-`make test-go` bounds each race-enabled test binary to four logical CPUs and
-four concurrent `t.Parallel` tests. Package test binaries retain Go's default
-`-p` concurrency. These per-binary limits prevent each concurrently running
-package from independently using the host's full CPU count. Override
-`GO_TEST_SCHEDULER_FLAGS` when benchmarking another per-binary limit, or set it
-empty to use Go defaults:
+`make lint` runs its five independent policy checks concurrently before Go lint. Set `LINT_JOBS=1` for a serial run on a constrained machine; the default is five. Go and golangci-lint caches make subsequent runs faster.
+
+`make test-go` and `make test-go-fast` bound package concurrency (`-p=4`) and
+each test binary (`-cpu=4 -parallel=4`) to limit oversubscription. Override
+`GO_TEST_SCHEDULER_FLAGS` when benchmarking another limit, or set it empty to
+use Go defaults:
 
 ```sh
-make test-go GO_TEST_SCHEDULER_FLAGS="-cpu=2 -parallel=2"
+make test-go GO_TEST_SCHEDULER_FLAGS="-p=2 -cpu=2 -parallel=2"
 make test-go GO_TEST_SCHEDULER_FLAGS=
 ```
 
+The default suite's native comparison tests in `internal/core` and
+`internal/services/screenshots` share an OS file lock across test processes and
+worktrees using the same user cache directory. They hold it through native
+fixture generation and comparison work, including parallel subtests. The OS
+releases the lock when the test process exits. Leave the lock file in place
+while tests may be running.
+
 For Go modernization, check changed-package drift with `make gofix-check-changed`; apply reviewed fixes with `make gofix-changed`. Both keep `omitzero` disabled until JSON semantics are reviewed.
 
-Alternatively, `make precommit` and `make prepush` run the configured Lefthook checks.
-`make precommit` also runs stronger local validation: whitespace/conflict-marker checks, changed-package Go fix drift, full Go lint plus architecture/path/literal policies, log policy, and frontend lint/dead-code/type/unit/format checks. Hook wrappers do not replace focused Go tests, CSS Stylelint, embedded parity checks, or E2E checks when those areas changed.
+Format every changed Go file, including `_test.go`, with `gofmt -w <files>`; verify with `gofmt -l <files>` (no output means success). The configured `golangci-lint fmt` excludes tests, so `make fmt-go` and `make lint` alone do not check their formatting. PR CI checks `gofmt` on changed Go files, including tests.
+
+### Native comparison authoring checks
+
+The reproducible DVD/Blu-ray comparison integration test authors synthetic media
+with FFmpeg, dvdauthor 0.7.2 and tsMuxeR 2.7.0. These are test-only prerequisites;
+they are not additional upbrr runtime dependencies. Install the authoring tools
+from their upstream distributions before opting in. Set executable paths when
+they are not on `PATH`:
+
+```powershell
+$env:UPBRR_TEST_DISC_AUTHORING = '1'
+$env:UPBRR_TEST_DVDAUTHOR = 'C:\Tools\dvdauthor\dvdauthor.exe'
+$env:UPBRR_TEST_TSMUXER = 'C:\Tools\tsMuxeR\tsMuxeR.exe'
+go test -count=1 -v ./internal/core -run TestComparisonAuthoredDiscFastAcceptance -timeout 20m
+```
+
+With the opt-in enabled, missing prerequisites fail the test. It verifies both
+file/disc pairs and a three-column set with a 24000/1001-to-25 playback-rate
+relationship, independent original-frame checks and retained native replay.
+Ordinary tests do not require private media. dvdauthor is only required for the
+opt-in authored-disc integration test.
 
 ## Project conventions
 
@@ -407,11 +451,11 @@ Alternatively, `make precommit` and `make prepush` run the configured Lefthook c
 - `internal/preparedrelease` owns canonical prepared generations and display projections; `internal/externalidentity`, `internal/sourcelayout` and `internal/clientdiscovery` own external identity, source resources and torrent-client discovery.
 - `internal/webserver` owns runtime activation and workflow HTTP adapters; `internal/releaseworkflow` owns durable coordination; `webui/src/releaseSession` owns frontend release state and operation coordination. `pkg/api` holds shared request/response contracts.
 - Tracker families live under `internal/trackers/impl/{unit3d,azfamily,standalone}`. `internal/trackers/impl/registry.go` is the sole supported manifest; generic auth/dupe/data coordination lives under `internal/trackers/{auth,dupe,data}`, and encrypted cookies under `internal/cookies`.
-- Before tracker changes, follow [`ADDING_TRACKERS.md`](ADDING_TRACKERS.md) for semantic file ownership, registration/config, auth, naming, questions, immutable upload preparation and validation contracts. Do not duplicate those algorithms in generic infrastructure or UI. In particular, [content-filename transformations are prohibited](ADDING_TRACKERS.md#content-filename-policy); upload/search-title resolution is separate.
+- Before tracker changes, follow [`ADDING_TRACKERS.md`](ADDING_TRACKERS.md) for semantic file ownership, registration/config, auth, naming, questions, immutable upload preparation and validation contracts. Do not duplicate those algorithms in generic infrastructure or UI.
 - Metadata producers resolve parser/provider/media/user precedence before publishing a generation. Trackers consume [finalized facts](ADDING_TRACKERS.md#finalized-metadata-source-of-truth), preserving provider overrides and presentation-independent facts. Changes need producer-to-projection coverage, conflicting/empty parser cases and a prepared-contract version bump when cached semantics change.
-- Generic release policy, paths, clients and metainfo live under `internal/releasepolicy`, `internal/pathing`, `internal/torrentclient` and `internal/torrent/metainfo`. Generic BBCode, descriptions and image hosting live under `internal/{bbcode,description,imagehosting}`; tracker policy stays tracker-owned.
+- Generic release policy, paths, clients and metainfo live under `internal/releasepolicy`, `internal/pathing`, `internal/torrentclient` and `internal/torrent/metainfo`. Follow the root [torrent structure and content-name rules](AGENTS.md#torrent-structure-and-content-names) when changing torrent creation, reuse, or validation. Generic BBCode, descriptions and image hosting live under `internal/{bbcode,description,imagehosting}`; tracker policy stays tracker-owned.
 - Managed release files share the `internal/pathing/layout.ReleaseTempDirFor` owner under application `tmp`; feature outputs may nest inside it. Source fingerprints and verified-content identity govern reuse independently of names. Artifact layout changes require coordinated producers, persistence/hydration, consumers, History cleanup and upgrade docs; never add automatic legacy cache discovery or migration.
-- `make architecturepolicy` enforces release artifact roots, tracker semantic ownership and reviewed-name boundaries; `make pathpolicy` checks filesystem portability and containment conventions. Generated frontend bundles, populated embedded assets, Playwright output and local binaries remain uncommitted local artifacts.
+- `make architecturepolicy` enforces release artifact roots, tracker semantic ownership and reviewed-name boundaries; `make pathpolicy` checks filesystem portability and containment conventions. Generated frontend bundles, populated embedded assets, integration test output and local binaries remain uncommitted local artifacts.
 
 ### Shareable fixtures and examples
 
@@ -434,6 +478,49 @@ Keep log levels purposeful.
 - `INFO` should provide concise, relevant progress or outcome details for end users during uploads and other top-level workflows.
 - `DEBUG` should include richer decision-making context useful for developer troubleshooting.
 - `TRACE` should capture near-complete operational flow for high-fidelity execution reporting.
+
+The [logging count reporter](.github/workflows/logpolicy-report.yml) posts a
+`github-actions[bot]` PR comment only when the analysis
+finds added Go logging statements. It refreshes the same comment when counts
+change, including a return to zero. Each report shows the counts by level and
+the analyzed head/base commits. It counts the added side of the complete
+merge-base diff, including edited multiline calls once; removals never
+subtract. Comments and string contents alone do not count. A trailing-comment
+edit re-adds its code line, so an actual logging call on that line counts.
+These are source-statement counts, not runtime volume. Analysis errors fail
+the reporting workflow without changing the comment; the separate policy
+check still reports its own result.
+
+The separate `workflow_run` reporter builds its analyzer from the trusted
+default-branch revision and type-checks PR source in a read-only job without
+running PR tests or binaries. Only a separate serialized publisher has comment
+write access; it consumes validated numeric results, not PR artifacts or code.
+Both fork and repository PRs use the same path. Head/base and rerun checks stop
+older results replacing newer reports. GitHub has no atomic head condition for
+comment updates, so a concurrent push can briefly stale a report; a post-write
+check marks it outdated and removes its counts. The report starts operating once
+its workflow is on the default branch. Rerunning `logpolicy` recomputes it.
+
+For a local added-statement report, check out the head and run:
+
+```sh
+go run ./cmd/logpolicy --source . --added-base <full-base-sha> --added-head <full-head-sha>
+node --test scripts/ci/logpolicy-report.test.cjs
+```
+
+The analyzer uses Go's type information to recognize the project logger
+contract, including narrower logging-only interfaces, rather than
+matching arbitrary `Infof`/`Errorf` methods. Shared files remain available in each
+matching build context; a call recognized in any context counts once. Changed Go
+sources must type-check in a supported Linux, Windows or macOS build context,
+with the repository’s `e2e`
+tag included. A changed file excluded by every analyzed context (including
+unsupported-platform and other custom-tag-only files) makes the entire report
+unavailable; it is never silently dropped from a supposedly complete total.
+Unavailable dependencies and type errors also fail analysis. Workflow logs
+identify the failed stage and a safe error category. Analyzer failures include
+the build OS/tag and error count where available; raw subprocess diagnostics
+and source text are deliberately withheld.
 
 ### Sensitive information
 
@@ -458,17 +545,18 @@ upbrr targets Windows, Linux, and macOS. Do not assume POSIX path behavior in Go
 - Do not build local filesystem paths with string concatenation, `fmt.Sprintf`, or `strings.Join(..., "/")`. Use `filepath.Join`.
 - Use `path.Base`, `path.Ext`, and related `path` APIs for URL/API paths. Use `filepath.Base`, `filepath.Ext`, and related `filepath` APIs for local paths. Legit stdlib `path` imports need import-local `//nolint:depguard // <slash-data reason>`.
 
-`make pathpolicy` runs the repo-local AST checker for hardcoded OS-rooted literals in `filepath` calls, string-built local paths, wrong `path`/`filepath` package use, slash-data filesystem calls, slash assertions without `filepath.ToSlash`, and ad-hoc local path guard helpers outside `internal/pathing`. Rare intentional checker exceptions need `//pathpolicy:allow <reason>` on the same or previous line. `make lint`, pre-commit, and pre-push run it automatically.
+`make pathpolicy` runs the repo-local AST checker for hardcoded OS-rooted literals in `filepath` calls, string-built local paths, wrong `path`/`filepath` package use, slash-data filesystem calls, slash assertions without `filepath.ToSlash`, and ad-hoc local path guard helpers outside `internal/pathing`. Rare intentional checker exceptions need `//pathpolicy:allow <reason>` on the same or previous line. `make lint` runs it as part of the full sweep.
 
 ## AI agent instructions
 
 [`AGENTS.md`](./AGENTS.md) contains cross-cutting repository rules and links to area guidance. Keep commands and contracts near their owner; do not repeat an ancestor's rules in every scoped file. Read the applicable ancestor chain and any explicitly required cross-area references before editing.
 
-- Go: [`internal/AGENTS.md`](internal/AGENTS.md), also referenced for `cmd/` and `pkg/` work.
+- Go across the repository is covered by [`internal/AGENTS.md`](internal/AGENTS.md).
+- MediaInfo artifact ownership is covered by [`internal/metadata/AGENTS.md`](internal/metadata/AGENTS.md).
 - CLI: [`cmd/upbrr/AGENTS.md`](cmd/upbrr/AGENTS.md); shared contracts: [`pkg/api/AGENTS.md`](pkg/api/AGENTS.md).
 - Tracker contracts: [`internal/trackers/AGENTS.md`](internal/trackers/AGENTS.md); duplicate evaluation: [`internal/trackers/dupe/AGENTS.md`](internal/trackers/dupe/AGENTS.md).
 - Browser transport/runtime: [`internal/webserver/AGENTS.md`](internal/webserver/AGENTS.md).
-- Frontend checks: [`webui/AGENTS.md`](webui/AGENTS.md); React, styling and workflow ownership: [`webui/src/AGENTS.md`](webui/src/AGENTS.md); browser tests: [`webui/e2e/AGENTS.md`](webui/e2e/AGENTS.md).
+- Frontend checks: [`webui/AGENTS.md`](webui/AGENTS.md); React, styling and workflow ownership: [`webui/src/AGENTS.md`](webui/src/AGENTS.md); process integration tests: [`webui/e2e/AGENTS.md`](webui/e2e/AGENTS.md).
 - Signal fidelity: [`internal/services/audioanalysis/AGENTS.md`](internal/services/audioanalysis/AGENTS.md).
 - Public site: [`documentation/AGENTS.md`](documentation/AGENTS.md); opt-in live harness: [`scripts/live-testing/AGENTS.md`](scripts/live-testing/AGENTS.md).
 

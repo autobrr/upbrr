@@ -8,6 +8,7 @@ import { useRouteViews } from "./RouteViews";
 
 const SettingsPage = lazy(() => import("../pages/settings"));
 const LoggingPage = lazy(() => import("../pages/logging"));
+const DescriptionDefaultsPage = lazy(() => import("../pages/description_defaults"));
 
 type ConfigOpStatus = {
   type: "success" | "error" | "warning";
@@ -116,9 +117,14 @@ export function LoggingRoute() {
         loadSettings={settings.loadSettings}
         handleSaveSettings={settings.handleSaveSettings}
         renderField={renderField}
-        updateConfigValue={settings.updateConfigValue}
         sectionFieldMeta={settings.sectionFieldMeta}
       />
     </Suspense>
   );
+}
+
+export function DescriptionDefaultsRoute() {
+  const { settings } = useRouteViews();
+  const { renderField } = createSettingsRenderers(settings.editorContext);
+  return <DescriptionDefaultsPage settings={settings} renderField={renderField} />;
 }

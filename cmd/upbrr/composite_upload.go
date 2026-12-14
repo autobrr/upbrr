@@ -48,7 +48,7 @@ func (s *cliWorkflowSession) completeComposite(
 		// would ask authority adoption to force a second generation.
 		request.Preparation.Force = false
 	}
-	ctx, request, err = resolveCLICompositeUploadInputs(ctx, request)
+	ctx, request, err = s.resolveCompositeUploadInputs(ctx, reader, request)
 	if err != nil {
 		return 0, err
 	}
@@ -59,6 +59,10 @@ func (s *cliWorkflowSession) completeComposite(
 		printCLIWorkflowDupeProgress(s.streams.out, update)
 	})
 	ctx = s.presentationProgressContext(ctx)
+	dupeQuestionnaireCtx := ctx
+	if cliBridgeFromOutput(s.streams.out) == nil {
+		dupeQuestionnaireCtx = api.WithDupeProgressReporter(ctx, func(api.DupeProgressUpdate) {})
+	}
 	startUpload := s.core.StartReleaseWorkflowUpload
 	if s.core.LiveTestEnabled() {
 		startUpload = s.core.StartLiveTestReleaseWorkflowUpload
@@ -82,6 +86,10 @@ func (s *cliWorkflowSession) completeComposite(
 		debug,
 	)
 	for range 64 {
+		if s.current.Workflow.Status == api.WorkflowStatusCanceled {
+			fmt.Fprintln(s.streams.out, "Workflow canceled.")
+			return 0, nil
+		}
 		if s.current.Workflow.AllSelectedTrackersAlreadyUploaded() {
 			fmt.Fprintln(s.streams.out, "Already uploaded to all selected trackers.")
 			return 0, nil
@@ -116,8 +124,13 @@ func (s *cliWorkflowSession) completeComposite(
 			s.publishDeclinedAction(*action)
 			return 0, nil
 		}
+		feedbackCtx := ctx
+		if action.Kind == api.RequiredActionReviewDuplicates && feedback.Response.Kind == api.ReleaseWorkflowUploadFeedbackQuestionnaire {
+			// Duplicate evidence is presented after the answers are applied.
+			feedbackCtx = dupeQuestionnaireCtx
+		}
 		next, submitErr := s.core.SubmitReleaseWorkflowUploadFeedback(
-			ctx,
+			feedbackCtx,
 			cliWorkflowOwnerID,
 			s.current.Workflow.ID,
 			feedback,
@@ -154,7 +167,7 @@ func cliWorkflowProjectionOutputEnabled(configured string, runOverride string, d
 }
 
 func cliWorkflowProjectionPolicyOutputEnabled(logger api.Logger) bool {
-	consoleLogger, ok := logger.(*logging.Logger)
+	consoleLogger, ok := logger.(interface{ ConsoleEnabled(logging.Level) bool })
 	return !ok || consoleLogger.ConsoleEnabled(logging.LevelDebug)
 }
 
@@ -167,6 +180,34 @@ func resolveCLICompositeUploadInputs(
 		return ctx, api.CreateReleaseWorkflowUploadRequest{}, fmt.Errorf("upbrr: resolve composite upload inputs: %w", err)
 	}
 	return resolvedContext, resolved, nil
+}
+
+func (s *cliWorkflowSession) resolveCompositeUploadInputs(ctx context.Context, reader *bufio.Reader,
+	request api.CreateReleaseWorkflowUploadRequest) (context.Context, api.CreateReleaseWorkflowUploadRequest, error) {
+	resolvedContext, resolved, err := resolveCLICompositeUploadInputs(ctx, request)
+	missing, missingMain := errors.AsType[*uploadinput.ComparisonMainRequiredError](err)
+	if !missingMain {
+		return resolvedContext, resolved, err
+	}
+	if s.intent.interaction == api.InteractionModeUnattended {
+		return ctx, api.CreateReleaseWorkflowUploadRequest{}, errors.New(
+			"upbrr: unattended comparison import requires --comparison_index with the main source group number",
+		)
+	}
+	action := api.RequiredAction{Prompt: "Choose the comparison column belonging to the main release input."}
+	for _, source := range missing.Sources {
+		action.Options = append(action.Options, api.RequiredActionOption{Value: source.ID, Label: source.ID + ": " + source.Label})
+	}
+	selected, err := selectCLICompositeOption(reader, s.streams.out, action, "Main comparison column")
+	if err != nil {
+		return ctx, api.CreateReleaseWorkflowUploadRequest{}, err
+	}
+	index, err := strconv.Atoi(selected)
+	if err != nil || index < 1 {
+		return ctx, api.CreateReleaseWorkflowUploadRequest{}, errors.New("upbrr: main comparison group must be a positive decimal number")
+	}
+	request.Media.Screenshots.ComparisonPrimaryIndex = &index
+	return resolveCLICompositeUploadInputs(ctx, request)
 }
 
 func (s *cliWorkflowSession) waitForCompositeUpload(
@@ -241,6 +282,11 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 	if s.intent.interaction == api.InteractionModeUnattended &&
 		action.Kind != api.RequiredActionAuthorizeRules && action.Kind != api.RequiredActionResolveTrackerPreparation &&
 		action.Kind != api.RequiredActionApproveTrackers {
+		if action.Kind == api.RequiredActionReviewComparisons {
+			return feedback, false, errors.New(
+				"upbrr: unattended comparison upload requires explicit image review; run interactively or with --uac to inspect and approve the retained comparisons",
+			)
+		}
 		return feedback, false, fmt.Errorf("upbrr: strict unattended upload requires global action %s: %s", action.Kind, action.Prompt)
 	}
 	s.bindAction(ctx, action, action.Prompt)
@@ -305,6 +351,8 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 		return s.collectCompositeDuplicateFeedback(reader, action, feedback)
 	case api.RequiredActionApproveTrackers:
 		return s.collectCompositeTrackerApproval(reader, logger, action, feedback)
+	case api.RequiredActionReviewComparisons:
+		return s.collectCompositeComparisonApproval(ctx, reader, feedback)
 	case api.RequiredActionApproveUpload: //nolint:staticcheck // Reject retained v1 actions explicitly.
 		return feedback, false, errors.New("upbrr: obsolete final upload approval requires a fresh workflow continuation")
 	case api.RequiredActionReprepare:
@@ -332,6 +380,50 @@ func (s *cliWorkflowSession) collectCompositeUploadFeedback(
 	default:
 		return feedback, false, fmt.Errorf("upbrr: unsupported composite upload action %s", action.Kind)
 	}
+	return feedback, false, nil
+}
+
+func (s *cliWorkflowSession) collectCompositeComparisonApproval(ctx context.Context, reader *bufio.Reader,
+	feedback api.ReleaseWorkflowUploadFeedback) (api.ReleaseWorkflowUploadFeedback, bool, error) {
+	if s.current.Media == nil || s.current.Media.Comparisons == nil || s.current.Media.Comparisons.Fingerprint == "" {
+		return feedback, false, errors.New("upbrr: comparison review requires retained images; import or capture comparisons first")
+	}
+	plan := s.current.Media.Comparisons
+	labels := make(map[string]string, len(plan.Sources))
+	for _, source := range plan.Sources {
+		labels[source.ID] = source.Label
+	}
+	fmt.Fprintln(s.streams.out, "Review the retained comparison images before uploading:")
+	for _, row := range plan.Rows {
+		if row.Excluded {
+			continue
+		}
+		fmt.Fprintf(s.streams.out, "Row %s:\n", safeTerminalText(row.ID))
+		for _, cell := range row.Cells {
+			path, err := s.core.ReleaseWorkflowMediaArtifactPath(ctx, cliWorkflowOwnerID, s.current.Workflow.ID,
+				api.MediaArtifactSetRef{ID: s.current.Media.ID, Revision: s.current.Media.Revision}, cell.ArtifactID)
+			if err != nil {
+				return feedback, false, fmt.Errorf("upbrr: resolve comparison image for review: %w", err)
+			}
+			//logpolicy:allow local CLI review intentionally exposes an owner-authorized retained artifact path
+			fmt.Fprintf(s.streams.out, "  %s (%s): %s\n", safeTerminalText(labels[cell.SourceID]), safeTerminalText(cell.SourceID), safeTerminalText(path))
+		}
+	}
+	fmt.Fprintf(s.streams.out, "Use main column %s as normal screenshots: %t\n", safeTerminalText(plan.MainSourceID), plan.ReuseMainScreenshots)
+	confirmed, err := askCLIConfirmation(reader, s.streams.out, cliPrompt{
+		Kind:       cliPromptConfirm,
+		Question:   "Have you inspected and approved these comparison images?",
+		DefaultYes: false,
+		Help:       "Open every retained image listed above. Approval applies only to these images, labels and row mapping. Decline to correct the comparison inputs before uploading.",
+	})
+	if err != nil {
+		return feedback, false, err
+	}
+	if !confirmed {
+		return feedback, true, nil
+	}
+	feedback.Response = api.ReleaseWorkflowUploadFeedbackResponse{Kind: api.ReleaseWorkflowUploadFeedbackComparisonApproval,
+		ComparisonApproval: &api.ReleaseWorkflowUploadComparisonApproval{Confirmed: true, ExpectedFingerprint: plan.Fingerprint}}
 	return feedback, false, nil
 }
 
@@ -408,6 +500,7 @@ func compositeCLIConfirmationFeedback(
 		api.ReleaseWorkflowUploadFeedbackTrackerPreparation,
 		api.ReleaseWorkflowUploadFeedbackDuplicateReview,
 		api.ReleaseWorkflowUploadFeedbackTrackerApproval,
+		api.ReleaseWorkflowUploadFeedbackComparisonApproval,
 		api.ReleaseWorkflowUploadFeedbackUploadApproval, //nolint:staticcheck // Reject retained v1 feedback explicitly.
 		api.ReleaseWorkflowUploadFeedbackReconciliation:
 		return feedback, false, fmt.Errorf("upbrr: unsupported confirmation feedback %s", kind)
@@ -424,6 +517,7 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 	if s.current.Projections == nil || s.current.Dupes == nil {
 		return feedback, false, errors.New("upbrr: post-dupe tracker review is unavailable")
 	}
+	diagnostic := s.current.Projections.ExecutionMode == api.WorkflowExecutionModeDebug
 	projectionByTracker := make(map[api.TrackerID]api.TrackerReleaseProjection, len(s.current.Projections.Projections))
 	for _, projection := range s.current.Projections.Projections {
 		projectionByTracker[projection.TrackerID] = projection
@@ -432,6 +526,7 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 	for _, result := range s.current.Dupes.Results {
 		dupeByTracker[result.TrackerID] = result
 	}
+	writer, _ := s.streams.out.(*cliPresentationWriter)
 	approved := make([]api.TrackerID, 0, len(action.Options))
 	for index, option := range action.Options {
 		trackerID := api.TrackerID(strings.ToUpper(strings.TrimSpace(option.Value)))
@@ -450,11 +545,24 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 		if !ok {
 			return feedback, false, fmt.Errorf("upbrr: tracker approval candidate %s has no current duplicate assessment", trackerID)
 		}
+		showDupeEvidence := true
+		review, reviewed := s.dupeReviews[trackerID]
+		if (writer == nil || !writer.terminal) && reviewed && review.workflow == s.current.Workflow.ID {
+			currentReview, err := s.duplicateReviewContext(dupe)
+			if err != nil {
+				return feedback, false, err
+			}
+			showDupeEvidence = currentReview != review
+		}
 		var evidence strings.Builder
 		// Build one detached context for the active presenter.
 		output := &evidence
-		fmt.Fprintf(output, "Tracker: %s (%s)\n", tracker, trackerID)
-		fmt.Fprintf(output, "Upload name: %q\n", projection.UploadReleaseName)
+		if showDupeEvidence || (diagnostic && len(action.Options) > 1) {
+			fmt.Fprintf(output, "Tracker: %s (%s)\n", tracker, trackerID)
+		}
+		if showDupeEvidence {
+			fmt.Fprintf(output, "Upload name: %q\n", projection.UploadReleaseName)
+		}
 		if len(projection.EditionFeatures) > 0 {
 			selected := make([]string, 0, len(projection.EditionFeatures))
 			for _, feature := range projection.EditionFeatures {
@@ -464,7 +572,9 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 			}
 			fmt.Fprintf(output, "%s edition/features: %s\n", trackerID, emptyCLIValue(strings.Join(selected, " ")))
 		}
-		printCLICompositeDupeEvidence(output, dupe)
+		if showDupeEvidence {
+			printCLICompositeDupeEvidence(output, dupe)
+		}
 		fmt.Fprintf(output, "Preparation: %d screenshots; %d DVD menu images.\n", projection.Artifacts.ScreenshotCount, projection.Artifacts.DVDMenuCount)
 		if projection.Artifacts.ImageHosting {
 			fmt.Fprintln(
@@ -474,9 +584,6 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 		}
 		if projection.Artifacts.Description {
 			fmt.Fprintln(output, "A tracker description will be prepared.")
-		}
-		if writer, ok := s.streams.out.(*cliPresentationWriter); ok {
-			writer.question.Evidence = safeTerminalText(evidence.String())
 		}
 		if logger != nil {
 			logger.Debugf(
@@ -499,8 +606,9 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 			})
 		defaultYes := releaseworkflow.ProjectionEligibleForDownstream(projection, dupe, true) &&
 			(clearCheck || waivedCheck) && !dupe.RequiresStaffToken && !cliDupeRequiresRiskAcknowledgement(dupe)
-		confirmed := defaultYes
-		if s.intent.interaction != api.InteractionModeUnattended {
+		// Debug prepares every diagnostic candidate; upload approval cannot prune previews.
+		confirmed := diagnostic || defaultYes
+		if !diagnostic && s.intent.interaction != api.InteractionModeUnattended {
 			choice := "[y/N]"
 			if defaultYes {
 				choice = "[Y/n]"
@@ -519,7 +627,7 @@ func (s *cliWorkflowSession) collectCompositeTrackerApproval(
 				return feedback, false, err
 			}
 		}
-		if s.intent.interaction == api.InteractionModeUnattended {
+		if diagnostic || s.intent.interaction == api.InteractionModeUnattended {
 			fmt.Fprint(s.streams.out, safeTerminalText(evidence.String()))
 		}
 		if confirmed {
@@ -553,14 +661,11 @@ func selectCLICompositeOption(
 	action api.RequiredAction,
 	label string,
 ) (string, error) {
-	if len(action.Options) == 0 {
-		return "", fmt.Errorf("upbrr: action %s has no options", action.Kind)
-	}
 	options := make([]cliPromptOption, len(action.Options))
 	for index, option := range action.Options {
-		options[index] = cliPromptOption{Label: option.Label, Value: strconv.Itoa(index + 1)}
+		options[index] = cliPromptOption{Label: strings.Join(strings.Fields(safeTerminalText(option.Label)), " "), Value: strconv.Itoa(index + 1)}
 	}
-	answer, err := askCLIField(reader, output, cliPrompt{
+	return selectCLIRequiredActionOption(reader, output, action, cliPrompt{
 		Kind:     cliPromptSelect,
 		Question: label + " number: ",
 		Evidence: action.Prompt,
@@ -569,18 +674,39 @@ func selectCLICompositeOption(
 		Options:  options,
 		Required: true,
 	})
+}
+
+func selectCLIRequiredActionOption(reader *bufio.Reader, output io.Writer, action api.RequiredAction, prompt cliPrompt) (string, error) {
+	if len(action.Options) == 0 {
+		return "", fmt.Errorf("upbrr: action %s has no options", action.Kind)
+	}
+	answer, err := askCLIField(reader, output, prompt)
 	if err != nil {
 		return "", err
 	}
+	answer = strings.TrimSpace(answer)
 	for index, option := range action.Options {
 		if answer == strconv.Itoa(index+1) {
 			return option.Value, nil
 		}
 	}
+	// A directly entered option value must match exactly or be unambiguous after folding case.
 	for _, option := range action.Options {
-		if strings.EqualFold(strings.TrimSpace(answer), option.Value) {
+		if answer == option.Value {
 			return option.Value, nil
 		}
+	}
+	match := -1
+	for index, option := range action.Options {
+		if strings.EqualFold(answer, option.Value) {
+			if match >= 0 {
+				return "", fmt.Errorf("upbrr: ambiguous option for %s; enter its number", action.Kind)
+			}
+			match = index
+		}
+	}
+	if match >= 0 {
+		return action.Options[match].Value, nil
 	}
 	return "", fmt.Errorf("upbrr: no valid option selected for %s", action.Kind)
 }
@@ -709,6 +835,48 @@ func (s *cliWorkflowSession) collectCompositeTrackerFeedback(
 	return feedback, false, nil
 }
 
+type cliDupeReviewContext struct {
+	workflow api.WorkflowID
+	evidence api.WorkflowFingerprint
+}
+
+type cliDupeOverrideConfirmation struct {
+	review cliDupeReviewContext
+	key    string
+}
+
+const cliUnchangedDupeEvidence = "Duplicate evidence is unchanged from the preceding review above."
+
+func (s *cliWorkflowSession) duplicateReviewContext(result api.TrackerDupeAssessment) (cliDupeReviewContext, error) {
+	// Staff-token requirements can change when the answer is applied. Bind the
+	// confirmation to the search and candidates the user reviewed before answering.
+	fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
+		Release       api.ReleaseRef
+		Tracker       api.TrackerID
+		UploadName    string
+		Target        api.WorkflowFingerprint
+		SearchInput   api.WorkflowFingerprint
+		Policy        string
+		Search        api.DupeSearchEvidence
+		Matches       []api.DupeMatchProjection
+		ReviewReasons []api.DupeReason
+	}{
+		Release:       s.current.Dupes.ReleaseRef,
+		Tracker:       result.TrackerID,
+		UploadName:    result.UploadReleaseName,
+		Target:        result.TargetFingerprint,
+		SearchInput:   result.SearchFingerprint,
+		Policy:        result.PolicyID,
+		Search:        result.Search,
+		Matches:       result.Matches,
+		ReviewReasons: result.ReviewReasons,
+	})
+	if err != nil {
+		return cliDupeReviewContext{}, fmt.Errorf("upbrr: fingerprint reviewed duplicate evidence: %w", err)
+	}
+	return cliDupeReviewContext{workflow: s.current.Workflow.ID, evidence: fingerprint}, nil
+}
+
 func (s *cliWorkflowSession) collectCompositeDuplicateFeedback(
 	reader *bufio.Reader,
 	action api.RequiredAction,
@@ -724,15 +892,41 @@ func (s *cliWorkflowSession) collectCompositeDuplicateFeedback(
 		return feedback, false, fmt.Errorf("upbrr: duplicate assessment for %s is unavailable", action.TrackerID)
 	}
 	result := s.current.Dupes.Results[resultIndex]
+	currentReview, err := s.duplicateReviewContext(result)
+	if err != nil {
+		return feedback, false, err
+	}
 	var evidence strings.Builder
 	fmt.Fprintf(&evidence, "Tracker: %s\nUpload name: %q\n", result.TrackerID, result.UploadReleaseName)
 	printCLICompositeDupeEvidence(&evidence, result)
 	if cliDupeRequiresRiskAcknowledgement(result) {
 		evidence.WriteString("Risk acknowledgement required: incomplete or manual evidence.\n")
 	}
-	if writer, ok := s.streams.out.(*cliPresentationWriter); ok {
-		writer.question.Evidence = safeTerminalText(evidence.String())
+	overrideQuestion := slices.IndexFunc(result.Questionnaire, func(field api.TrackerQuestionnaireRequirement) bool {
+		return field.DuplicateOverrideInput && cliQuestionnaireIsYesNo(field)
+	})
+	confirmation := s.dupeOverrideConfirmations[result.TrackerID]
+	if confirmation.key != "" && confirmation.review != currentReview {
+		delete(s.dupeOverrideConfirmations, result.TrackerID)
+		confirmation = cliDupeOverrideConfirmation{}
 	}
+	visibleEvidence := evidence.String()
+	followingEvidence := cliUnchangedDupeEvidence
+	writer, _ := s.streams.out.(*cliPresentationWriter)
+	if writer != nil && writer.terminal {
+		// The TUI replaces its evidence panel; keep it available for each question.
+		followingEvidence = visibleEvidence
+	} else if previous, reviewed := s.dupeReviews[result.TrackerID]; reviewed && previous.workflow == currentReview.workflow {
+		if previous == currentReview {
+			visibleEvidence = followingEvidence
+		} else {
+			visibleEvidence = "Duplicate evidence changed since the previous review.\n" + visibleEvidence
+		}
+	}
+	if s.dupeReviews == nil {
+		s.dupeReviews = make(map[api.TrackerID]cliDupeReviewContext)
+	}
+	s.dupeReviews[result.TrackerID] = currentReview
 	if len(result.Questionnaire) > 0 && s.intent.interaction != api.InteractionModeUnattended {
 		review := slices.ContainsFunc(result.Questionnaire, func(field api.TrackerQuestionnaireRequirement) bool {
 			return field.NeedsReview || (field.Required && strings.TrimSpace(field.Value) == "")
@@ -742,12 +936,13 @@ func (s *cliWorkflowSession) collectCompositeDuplicateFeedback(
 			review, reviewErr = askCLIConfirmation(reader, s.streams.out, cliPrompt{
 				Kind:     cliPromptConfirm,
 				Question: "Review comparison evidence before deciding? [y/N]: ",
-				Evidence: evidence.String(),
+				Evidence: visibleEvidence,
 				Help:     "Yes opens the current comparison questions and refreshes the assessment from your answers. No keeps the existing answers and continues to duplicate review. Neither answer approves upload.",
 			})
 			if reviewErr != nil {
 				return feedback, false, reviewErr
 			}
+			visibleEvidence = followingEvidence
 		}
 		if review {
 			projections := cliTrackerQuestionnaireProjection(s.current, action.TrackerID)
@@ -762,18 +957,39 @@ func (s *cliWorkflowSession) collectCompositeDuplicateFeedback(
 				}
 			}
 			instructions := cliProjectionInstructions(s.uploadRequest)
-			if _, collectErr := collectCLIWorkflowQuestionnaires(reader, s.streams.out, s.intent.interaction, projections, instructions); collectErr != nil {
+			if _, collectErr := collectCLIWorkflowQuestionnairesWithEvidence(
+				reader, s.streams.out, s.intent.interaction, projections, instructions, visibleEvidence, followingEvidence,
+			); collectErr != nil {
 				return feedback, false, collectErr
+			}
+			answers := instructions[action.TrackerID].Questionnaire
+			if overrideQuestion >= 0 {
+				key := result.Questionnaire[overrideQuestion].Key
+				delete(s.dupeOverrideConfirmations, result.TrackerID)
+				if answer := answers[key]; answer != nil && *answer == "yes" {
+					if s.dupeOverrideConfirmations == nil {
+						s.dupeOverrideConfirmations = make(map[api.TrackerID]cliDupeOverrideConfirmation)
+					}
+					s.dupeOverrideConfirmations[result.TrackerID] = cliDupeOverrideConfirmation{review: currentReview, key: key}
+				}
 			}
 			feedback.Response = api.ReleaseWorkflowUploadFeedbackResponse{
 				Kind: api.ReleaseWorkflowUploadFeedbackQuestionnaire,
 				Questionnaire: &api.ReleaseWorkflowUploadQuestionnaire{
 					TrackerID: action.TrackerID,
-					Answers:   cloneCLIStringPointerMap(instructions[action.TrackerID].Questionnaire),
+					Answers:   cloneCLIStringPointerMap(answers),
 				},
 			}
 			return feedback, false, nil
 		}
+	}
+	delete(s.dupeOverrideConfirmations, result.TrackerID)
+	if key := confirmation.key; key != "" && !result.RequiresStaffToken && s.current.Projections != nil &&
+		slices.ContainsFunc(s.current.Projections.Projections, func(projection api.TrackerReleaseProjection) bool {
+			return projection.TrackerID == result.TrackerID && projection.QuestionnaireAnswers[key] == "yes"
+		}) {
+		feedback.Response = cliDuplicateReviewResponse(result.TrackerID, api.DupeDecisionIgnored, false)
+		return feedback, false, nil
 	}
 	fmt.Fprintln(s.streams.out)
 	prompt := fmt.Sprintf("Upload to %s despite duplicate evidence? [y/N]: ", result.TrackerID)
@@ -788,10 +1004,15 @@ func (s *cliWorkflowSession) collectCompositeDuplicateFeedback(
 	if result.RequiresStaffToken {
 		help += "\nYes attests that you already have the required staff-issued token; do not enter the token here. No leaves this tracker blocked."
 	}
+	debug := s.current.Projections != nil && s.current.Projections.ExecutionMode == api.WorkflowExecutionModeDebug
+	if debug {
+		prompt = fmt.Sprintf("Record an override of the duplicate evidence for %s? [y/N]: ", result.TrackerID)
+		help = "Debug never submits tracker uploads. Yes records the diagnostic override; No preserves the duplicate block. Both answers continue to payload inspection when inputs permit it. Neither answer establishes missing evidence or confirms possession of a staff token."
+	}
 	allow, err := askCLIConfirmation(reader, s.streams.out, cliPrompt{
 		Kind:     cliPromptConfirm,
 		Question: prompt,
-		Evidence: evidence.String(),
+		Evidence: visibleEvidence,
 		Help:     help,
 	})
 	if err != nil {
@@ -802,15 +1023,19 @@ func (s *cliWorkflowSession) collectCompositeDuplicateFeedback(
 	if allow {
 		decision = api.DupeDecisionIgnored
 	}
-	feedback.Response = api.ReleaseWorkflowUploadFeedbackResponse{
+	feedback.Response = cliDuplicateReviewResponse(result.TrackerID, decision, result.RequiresStaffToken && allow && !debug)
+	return feedback, false, nil
+}
+
+func cliDuplicateReviewResponse(tracker api.TrackerID, decision api.DupeDecision, staffTokenConfirmed bool) api.ReleaseWorkflowUploadFeedbackResponse {
+	return api.ReleaseWorkflowUploadFeedbackResponse{
 		Kind: api.ReleaseWorkflowUploadFeedbackDuplicateReview,
 		DuplicateReview: &api.ReleaseWorkflowUploadDuplicateReview{
-			StaffTokenConfirmed: result.RequiresStaffToken && allow,
-			TrackerID:           result.TrackerID,
+			StaffTokenConfirmed: staffTokenConfirmed,
+			TrackerID:           tracker,
 			Decision:            decision,
 		},
 	}
-	return feedback, false, nil
 }
 
 // printCLICompositeDupeEvidence explains retained assessments without making or
@@ -827,7 +1052,7 @@ func printCLICompositeDupeEvidence(output io.Writer, result api.TrackerDupeAsses
 	case api.DupeDecisionIgnored:
 		decision = "An explicit duplicate override is retained for this assessment"
 	case api.DupeDecisionBypassed:
-		decision = "The run's debug authority bypasses this duplicate gate"
+		decision = "The retained assessment records a bypass of this duplicate gate"
 	case api.DupeDecisionSkipped:
 		decision = "The duplicate search was skipped by workflow policy"
 	}
@@ -1029,10 +1254,6 @@ func mapCLICompositeUploadRequest(
 		}
 		descriptions = append(descriptions, api.ReleaseWorkflowUploadDescriptionOverride{GroupKey: group, URL: &sourceURL})
 	}
-	checkCount := 1
-	if request.DoubleDupeCheck {
-		checkCount = 2
-	}
 	remoteCheck := !request.SkipDupeCheck
 	onEvidence := api.ReleaseWorkflowDuplicateDisposition("")
 	if request.SkipDupeAsActual {
@@ -1068,7 +1289,6 @@ func mapCLICompositeUploadRequest(
 		},
 		Duplicates: api.ReleaseWorkflowUploadDuplicates{
 			RemoteCheck: &remoteCheck,
-			CheckCount:  &checkCount,
 			OnEvidence:  onEvidence,
 			AllowUpload: normalizeCLIWorkflowTrackerIDs(request.IgnoreDupesFor),
 		},
@@ -1081,6 +1301,7 @@ func mapCLICompositeUploadRequest(
 				Frames:                 append([]int(nil), request.ScreenshotOverrides.ManualFrames...),
 				ComparisonPaths:        append([]string(nil), request.ScreenshotOverrides.ComparisonPaths...),
 				ComparisonPrimaryIndex: cloneCLIIntPointer(request.ScreenshotOverrides.ComparisonPrimaryIndex),
+				ComparisonReuseMain:    request.ScreenshotOverrides.ComparisonReuseMain,
 			},
 			DVDMenus: api.ReleaseWorkflowUploadDVDMenus{
 				Capture:   &captureMenus,

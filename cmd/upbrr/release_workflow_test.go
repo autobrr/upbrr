@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
@@ -56,6 +59,7 @@ type cliWorkflowCoreFake struct {
 	recoveryInput          api.ActiveInputSnapshot
 	recoverCalls           int
 	reconcileRequests      []api.ReconcileActiveInputRequest
+	reconcileError         error
 	audioResult            *api.AudioAnalysisResult
 }
 
@@ -125,6 +129,9 @@ func (f *cliWorkflowCoreFake) RecoverLegacyActiveInput(context.Context, string, 
 
 func (f *cliWorkflowCoreFake) ReconcileActiveInput(_ context.Context, _ string, request api.ReconcileActiveInputRequest) (api.ActiveInputSnapshot, error) {
 	f.reconcileRequests = append(f.reconcileRequests, request)
+	if f.reconcileError != nil {
+		return api.ActiveInputSnapshot{}, f.reconcileError
+	}
 	f.activeInput = api.ActiveInputSnapshot{State: api.ActiveInputEmpty}
 	return f.activeInput, nil
 }
@@ -512,6 +519,7 @@ func (f *cliWorkflowCoreFake) ContinueReleaseWorkflow(
 }
 
 func TestPrintCLIWorkflowDryRunIncludesClientOutcome(t *testing.T) {
+	encodedAttachment := base64.StdEncoding.EncodeToString([]byte("https://tracker.example/announce?passkey=never-print-this"))
 	output := captureWriter(func(output io.Writer) {
 		printCLIWorkflowDryRun(output, api.UploadDryRunResult{Reports: []api.TrackerDryRunReport{
 			{
@@ -524,6 +532,15 @@ func TestPrintCLIWorkflowDryRunIncludesClientOutcome(t *testing.T) {
 					Message: "Client injection completed with passkey=never-print-this.",
 				},
 				Warnings: []string{"Synthetic warning api_token=never-print-this."},
+				Endpoint: "https://example.invalid/upload?api_token=never-print-this",
+				Fields: []api.UploadPlanField{
+					{Key: "name", Value: "Example.Release.2026.BETA-GRP"},
+					{Key: "description", Value: "Synthetic description\npasskey=never-print-this"},
+					{Key: "api_token", Value: "never-print-this"},
+					{Key: "username", Value: "never-print-this"},
+					{Key: "file", Value: encodedAttachment},
+				},
+				Files: []api.UploadPlanFile{{Field: "torrent", Present: true}, {Field: "nfo", Present: false}, {Field: "file", Present: true}},
 			},
 		}}, false, nil)
 	})
@@ -531,6 +548,13 @@ func TestPrintCLIWorkflowDryRunIncludesClientOutcome(t *testing.T) {
 		!strings.Contains(output, "see each tracker's client injection outcome below") ||
 		!strings.Contains(output, "client injection: completed: Client injection completed with passkey=[REDACTED]") ||
 		!strings.Contains(output, "warning: Synthetic warning api_token=[REDACTED]") ||
+		!strings.Contains(output, "endpoint: https://example.invalid/upload") ||
+		!strings.Contains(output, `"name": "Example.Release.2026.BETA-GRP"`) ||
+		!strings.Contains(output, `"description": "Synthetic description`) ||
+		!strings.Contains(output, `"file": "[attachment]"`) ||
+		!strings.Contains(output, "attachment: torrent present=true") ||
+		!strings.Contains(output, "attachment: nfo present=false") ||
+		strings.Contains(output, encodedAttachment) ||
 		strings.Contains(output, "never-print-this") {
 		t.Fatalf("upload dry-run output = %q", output)
 	}
@@ -658,6 +682,21 @@ func TestPrintCLIWorkflowProjectionsIncludesAuditablePolicyDetails(t *testing.T)
 						Disposition:    api.RuleDispositionAdvisory,
 						EvidenceStatus: api.MetadataEvidenceStatusUnavailable,
 					},
+					{
+						Code:           "season_episode_ineligible",
+						Decision:       "authorization_required",
+						Blocking:       true,
+						Message:        "Individual episode upload is ineligible: Season 1 finale (E10) aired at 2026-05-20T01:00:00Z and the 2-hour window ended at 2026-05-20T03:00:00Z.",
+						Disposition:    api.RuleDispositionWaivable,
+						EvidenceStatus: api.MetadataEvidenceStatusComplete,
+					},
+					{
+						Code:           "guidance_season_episode_eligibility",
+						Decision:       "advisory",
+						Message:        "Individual episode permitted because Season 1 finale (E10, air date 2026-05-19) has uncertain timing (date-only).",
+						Disposition:    api.RuleDispositionAdvisory,
+						EvidenceStatus: api.MetadataEvidenceStatusPartial,
+					},
 				},
 			}},
 		}, nil, true)
@@ -666,6 +705,8 @@ func TestPrintCLIWorkflowProjectionsIncludesAuditablePolicyDetails(t *testing.T)
 		"code=unsupported_source decision=ineligible blocking=true disposition=strict evidence=complete reason=Example does not support the release source.",
 		"code=banned_group decision=bypassed blocking=false disposition=unspecified evidence=unspecified reason=Debug mode bypassed tracker banned-group policy.",
 		"code=metadata_poster decision=advisory blocking=false disposition=advisory evidence=unavailable reason=Poster metadata is unavailable.",
+		"code=season_episode_ineligible decision=authorization_required blocking=true disposition=waivable evidence=complete reason=Individual episode upload is ineligible: Season 1 finale (E10) aired at 2026-05-20T01:00:00Z and the 2-hour window ended at 2026-05-20T03:00:00Z.",
+		"code=guidance_season_episode_eligibility decision=advisory blocking=false disposition=advisory evidence=partial reason=Individual episode permitted because Season 1 finale (E10, air date 2026-05-19) has uncertain timing (date-only).",
 	} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("tracker projection output missing %q: %q", expected, output)
@@ -798,6 +839,8 @@ func (f *cliWorkflowCoreFake) ExecuteReleaseWorkflow(
 							DiscID:   "disc-one",
 							DiscName: "Disc 1",
 							File:     "00001.mpls",
+							Duration: 3600,
+							Score:    90,
 						},
 					},
 					{
@@ -808,6 +851,8 @@ func (f *cliWorkflowCoreFake) ExecuteReleaseWorkflow(
 							DiscID:   "disc-one",
 							DiscName: "Disc 1",
 							File:     "00002.mpls",
+							Duration: 7200,
+							Score:    40,
 						},
 					},
 					{
@@ -955,6 +1000,11 @@ func (f *cliWorkflowCoreFake) ReleaseWorkflowAudioAnalysisArtifactPath(
 	if artifactID == "stats-cli" {
 		return filepath.Join("test-output", "stats-cli.txt"), nil
 	}
+	return filepath.Join("test-output", string(artifactID)+".png"), nil
+}
+
+func (*cliWorkflowCoreFake) ReleaseWorkflowMediaArtifactPath(_ context.Context, _ string, _ api.WorkflowID,
+	_ api.MediaArtifactSetRef, artifactID api.PublicResourceID) (string, error) {
 	return filepath.Join("test-output", string(artifactID)+".png"), nil
 }
 
@@ -1201,7 +1251,7 @@ func TestCLIWorkflowUnattendedPlaylistActionDoesNotPrompt(t *testing.T) {
 	}
 }
 
-func TestCLIWorkflowLargestPlaylistUsesTypedFactReplacement(t *testing.T) {
+func TestCLIWorkflowBestPlaylistUsesTypedFactReplacement(t *testing.T) {
 	t.Parallel()
 
 	coreSvc := &cliWorkflowCoreFake{}
@@ -1251,27 +1301,77 @@ func TestSelectCLIWorkflowPlaylistsRequiresEveryDisc(t *testing.T) {
 
 	action := api.RequiredAction{Prompt: "Select playlist", Options: []api.RequiredActionOption{
 		{
-			Value:    "disc-one:00001.mpls",
-			Label:    "Disc 1 — 00001.mpls",
-			Playlist: &api.PlaylistInfo{DiscID: "disc-one"},
+			Value: "disc-one:00001.mpls",
+			Label: "Disc 1 — 00001.mpls",
+			Playlist: &api.PlaylistInfo{
+				DiscID:   "disc-one",
+				Duration: 7290.75,
+				Items: []api.PlaylistItem{
+					{File: "00001.m2ts", Size: 20 << 30},
+					{File: "00002.m2ts", Size: 19 << 30},
+					{File: "00003.m2ts", Size: 768 << 20},
+				},
+				Score: 32.125,
+			},
 		},
 		{
-			Value:    "disc-one:00002.mpls",
-			Label:    "Disc 1 — 00002.mpls",
-			Playlist: &api.PlaylistInfo{DiscID: "disc-one"},
+			Value: "disc-one:00002.mpls",
+			Label: "Disc 1 — 00002.mpls",
+			Playlist: &api.PlaylistInfo{
+				DiscID:   "disc-one",
+				Duration: 135.5,
+				Items:    []api.PlaylistItem{{File: "00004.m2ts", Size: 512 << 10}},
+				Score:    20.5,
+			},
 		},
 		{
-			Value:    "disc-two:00001.mpls",
-			Label:    "Disc 2 — 00001.mpls",
-			Playlist: &api.PlaylistInfo{DiscID: "disc-two"},
+			Value: "disc-two:00001.mpls",
+			Label: "Disc 2 — 00001.mpls",
+			Playlist: &api.PlaylistInfo{
+				DiscID:   "disc-two",
+				Duration: 45.9,
+				Score:    71,
+			},
 		},
 	}}
-	selected, err := selectCLIWorkflowPlaylists(bufio.NewReader(strings.NewReader("1,3\n")), io.Discard, action, false)
-	if err != nil {
-		t.Fatalf("select playlists: %v", err)
-	}
-	if !slices.Equal(selected, []string{"disc-one:00001.mpls", "disc-two:00001.mpls"}) {
-		t.Fatalf("selected playlists = %v", selected)
+	for _, terminal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("terminal=%t", terminal), func(t *testing.T) {
+			var transcript bytes.Buffer
+			var output io.Writer = &transcript
+			presenter := &modelPresenter{
+				model:   newCLITUIModel(t.Context(), newCLITUIBridge(), func() {}, nil, nil, false, false, true),
+				answers: []string{"1,2,3"},
+			}
+			if terminal {
+				presenter.model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+				output = &cliPresentationWriter{
+					Writer:    &transcript,
+					presenter: presenter,
+					ctx:       t.Context(),
+					terminal:  true,
+				}
+			}
+			selected, err := selectCLIWorkflowPlaylists(bufio.NewReader(strings.NewReader("1,2,3\n")), output, action, false)
+			if err != nil {
+				t.Fatalf("select playlists: %v", err)
+			}
+			if !slices.Equal(selected, []string{"disc-one:00001.mpls", "disc-one:00002.mpls", "disc-two:00001.mpls"}) {
+				t.Fatalf("selected playlists = %v", selected)
+			}
+			display := transcript.String()
+			if terminal {
+				display = presenter.prompts[0].Evidence
+			}
+			for _, label := range []string{
+				"1. Disc 1 — 00001.mpls | 2h 1m 30s | 3 files | 39.75 GB | Score: 32.13",
+				"2. Disc 1 — 00002.mpls | 2m 15s | 1 files | 512 KB | Score: 20.50",
+				"3. Disc 2 — 00001.mpls | 45s | 0 files | 0 B | Score: 71.00",
+			} {
+				if !strings.Contains(display, label) {
+					t.Errorf("playlist prompt %q does not contain %q", display, label)
+				}
+			}
+		})
 	}
 	if _, err := selectCLIWorkflowPlaylists(bufio.NewReader(strings.NewReader("1\n")), io.Discard, action, false); err == nil ||
 		!strings.Contains(err.Error(), "each disc") {
@@ -1410,9 +1510,8 @@ func TestCLIWorkflowCompletionUsesOneCompositeDebugRequest(t *testing.T) {
 			noSeed:      true,
 		},
 		uploadRequest: api.Request{
-			SourcePath:      "Example.Release.2026.1080p-GRP",
-			Trackers:        []string{"ALPHA"},
-			DoubleDupeCheck: true,
+			SourcePath: "Example.Release.2026.1080p-GRP",
+			Trackers:   []string{"ALPHA"},
 			Options: api.UploadOptions{
 				Screens:         2,
 				NoSeed:          true,
@@ -1434,7 +1533,7 @@ func TestCLIWorkflowCompletionUsesOneCompositeDebugRequest(t *testing.T) {
 	}
 	request := coreSvc.uploadRequests[0]
 	if request.Execution.Mode != api.ReleaseWorkflowUploadModeDebug ||
-		request.Duplicates.CheckCount == nil || *request.Duplicates.CheckCount != 2 ||
+		request.Duplicates.CheckCount != nil ||
 		request.Client.NoSeed == nil || !*request.Client.NoSeed ||
 		!slices.Equal(request.Trackers.Include, []api.TrackerID{"ALPHA"}) {
 		t.Fatalf("composite request = %#v", request)

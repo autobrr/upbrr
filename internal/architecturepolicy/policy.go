@@ -189,6 +189,7 @@ var unit3DCallbackFiles = map[string]string{
 	"AdjustSearchParams":       "dupe.go",
 	"AdjustTitleSearchParams":  "dupe.go",
 	"BuildDescription":         "description.go",
+	"KeepDescriptionHDR":       "description.go",
 	"BuildName":                "name.go",
 	"CategoryIDs":              "taxonomy.go",
 	"FinalizeDescription":      "description.go",
@@ -436,7 +437,7 @@ func ignoredDirectory(name string) bool {
 // checkGoFile enforces ownership boundaries that require Go syntax and type-name inspection.
 func checkGoFile(path string, relative string) ([]Violation, error) {
 	files := token.NewFileSet()
-	parsed, err := parser.ParseFile(files, path, nil, 0)
+	parsed, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", relative, err)
 	}
@@ -455,7 +456,7 @@ func checkGoFile(path string, relative string) ([]Violation, error) {
 	checkArtifactOwnership(parsed, relative, add)
 	ast.Inspect(parsed, func(node ast.Node) bool {
 		if strings.HasSuffix(relative, "_test.go") {
-			return true
+			return false
 		}
 		if strings.HasPrefix(relative, "internal/trackers/impl/") {
 			switch function := node.(type) {
@@ -814,7 +815,7 @@ func checkUnit3DCallbackOwnership(profilePath string, literal *ast.CompositeLit,
 
 func goFileDeclaresFunction(path string, name string) bool {
 	files := token.NewFileSet()
-	parsed, err := parser.ParseFile(files, path, nil, 0)
+	parsed, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return false
 	}

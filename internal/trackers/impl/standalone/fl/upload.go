@@ -14,8 +14,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/httpclient"
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
@@ -81,6 +83,7 @@ func submitPreparedUpload(
 	body []byte,
 	contentType string,
 ) (api.UploadSummary, error) {
+	req.Logger = logging.FromContext(ctx, req.Logger)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, bytes.NewReader(body))
 	if err != nil {
 		return api.UploadSummary{}, submission.NewError(submission.NotSent, fmt.Errorf("trackers: FL request build: %w", err))
@@ -93,6 +96,7 @@ func submitPreparedUpload(
 	})
 	match := successPattern.FindStringSubmatch(result.FinalURL)
 	if len(match) >= 2 {
+		acceptedAt := time.Now()
 		id := match[1]
 		artifactPath := ""
 		resolvedPath, pathErr := trackers.ResolveTrackerTorrentArtifactPath(req.Meta, req.Runtime.DBPath, "FL")
@@ -106,7 +110,8 @@ func submitPreparedUpload(
 			trackers.LogRegisteredTorrentUnavailable(req.Logger, "FL")
 		}
 		return api.UploadSummary{
-			Uploaded: 1,
+			AcceptedAt: acceptedAt,
+			Uploaded:   1,
 			UploadedTorrents: []api.UploadedTorrent{{
 				Tracker:     "FL",
 				TorrentID:   id,

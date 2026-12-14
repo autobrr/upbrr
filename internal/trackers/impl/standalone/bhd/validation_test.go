@@ -5,6 +5,8 @@ package bhd
 
 import (
 	"context"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"testing"
@@ -226,5 +228,63 @@ func TestAnimationAlreadyHasEnglishOriginalSoundtrack(t *testing.T) {
 				t.Fatal("existing foreign-dialogue subtitle guidance disappeared")
 			}
 		})
+	}
+}
+
+func TestBHDSelectedPackAnimatedAdvisoryAndForeignDialogueBoundary(t *testing.T) {
+	t.Parallel()
+	newPack := func(original string, audio ...string) api.TrackerValidationSubject {
+		subject := bhdValidationSubject()
+		dir := t.TempDir()
+		subject.SourcePath = dir
+		subject.VideoPath = filepath.Join(dir, "Example.S01E01.mkv")
+		subject.FileList = []string{subject.VideoPath, filepath.Join(dir, "Example.S01E02.mkv")}
+		subject.Anime = true
+		subject.LanguageFacts = bhdTestLanguageFacts(original, audio, nil)
+		subject.LanguageFacts.TrackCoverageComplete = false
+		subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
+		subject.LanguageFacts.AudioStatus = api.MetadataEvidenceStatusPartial
+		subject.LanguageFacts.PrimaryAudioTrackID = "audio-0"
+		for index := range subject.LanguageFacts.Tracks {
+			subject.LanguageFacts.Tracks[index].ResourceID = "selected-resource"
+			subject.LanguageFacts.Tracks[index].ManifestFingerprint = "selected-report"
+		}
+		return subject
+	}
+
+	origOnly := newPack("Japanese", "Japanese")
+	before := origOnly.LanguageFacts.Clone()
+	failures := languageAssessment(origOnly)
+	if !slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_animated_dual_audio" && f.Disposition == api.RuleDispositionAdvisory
+	}) {
+		t.Fatalf("selected animated original-only pack missed dual-audio advisory: %+v", failures)
+	}
+	if !reflect.DeepEqual(origOnly.LanguageFacts, before) || origOnly.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial {
+		t.Fatal("selected-pack BHD assessment mutated canonical facts")
+	}
+
+	dual := newPack("Japanese", "Japanese", "English")
+	if failures := languageAssessment(dual); slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_animated_dual_audio"
+	}) {
+		t.Fatalf("selected animated dual-audio pack emitted original-only advisory: %+v", failures)
+	}
+
+	unselected := newPack("Japanese", "Japanese")
+	unselected.VideoPath = ""
+	if failures := languageAssessment(unselected); slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_animated_dual_audio"
+	}) {
+		t.Fatalf("unselected partial pack emitted animated dual-audio advisory: %+v", failures)
+	}
+
+	// Selected ZXX pack keeps foreign-dialogue guidance because uninspected pack files may contain dialogue.
+	zxx := newPack("ZXX", "ZXX")
+	zxx.Anime = false
+	if failures := languageAssessment(zxx); !slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_foreign_dialogue_subtitles" && f.Disposition == api.RuleDispositionAdvisory
+	}) {
+		t.Fatalf("partial ZXX pack suppressed pack-wide foreign-dialogue guidance: %+v", failures)
 	}
 }

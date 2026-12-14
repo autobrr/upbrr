@@ -278,7 +278,6 @@ func TestMapCLICompositeUploadRequestPreservesPerUploadOptions(t *testing.T) {
 		IgnoreDupesFor:   []string{"BETA"},
 		SkipDupeCheck:    true,
 		SkipDupeAsActual: true,
-		DoubleDupeCheck:  true,
 		DescriptionGroups: []api.DescriptionBuilderGroup{{
 			GroupKey:    "unit3d",
 			Description: "Synthetic tracker description.",
@@ -402,7 +401,7 @@ func TestMapCLICompositeUploadRequestPreservesPerUploadOptions(t *testing.T) {
 		t.Fatalf("projection mapping = %#v", mapped.Trackers)
 	}
 	if mapped.Duplicates.RemoteCheck == nil || *mapped.Duplicates.RemoteCheck ||
-		mapped.Duplicates.CheckCount == nil || *mapped.Duplicates.CheckCount != 2 ||
+		mapped.Duplicates.CheckCount != nil ||
 		mapped.Duplicates.OnEvidence != api.ReleaseWorkflowDuplicateBlock ||
 		!slicesEqual(mapped.Duplicates.AllowUpload, []api.TrackerID{"BETA"}) {
 		t.Fatalf("duplicate mapping = %#v", mapped.Duplicates)
@@ -1382,6 +1381,68 @@ func TestCLICompositeTrackerApprovalDefaults(t *testing.T) {
 	}
 }
 
+func TestCLICompositeDebugTrackerApprovalIncludesDuplicateCandidates(t *testing.T) {
+	for _, mode := range []api.InteractionMode{api.InteractionModeInteractive, api.InteractionModeUnattendedConfirm, api.InteractionModeUnattended} {
+		t.Run(string(mode), func(t *testing.T) {
+			var output strings.Builder
+			session := &cliWorkflowSession{
+				intent:  cliWorkflowIntent{interaction: mode},
+				streams: cliIO{out: &output},
+				current: releaseworkflow.CommandResult{
+					Projections: &api.TrackerReleaseProjectionSet{
+						ExecutionMode: api.WorkflowExecutionModeDebug,
+						Projections: []api.TrackerReleaseProjection{
+							{
+								TrackerID:         "ALPHA",
+								UploadReleaseName: "Example.Release.2026-GRP",
+								Readiness:         api.ReadinessStatusReady,
+								UploadReady:       true,
+							},
+							{
+								TrackerID:         "BETA",
+								UploadReleaseName: "Example.Release.2026-GRP",
+								Readiness:         api.ReadinessStatusBlocked,
+								DiagnosticReady:   true,
+							},
+						},
+					},
+					Dupes: &api.DupeAssessment{Results: []api.TrackerDupeAssessment{
+						{
+							TrackerID: "ALPHA",
+							Decision:  api.DupeDecisionAccepted,
+							Status:    api.StageStatusCompleted,
+							Matches:   []api.DupeMatchProjection{{Reason: "in_client"}},
+						},
+						{
+							TrackerID: "BETA",
+							Decision:  api.DupeDecisionAccepted,
+							Status:    api.StageStatusCompleted,
+						},
+					}},
+				},
+			}
+			action := api.RequiredAction{
+				ID:               "debug-approval",
+				Kind:             api.RequiredActionApproveTrackers,
+				WorkflowRevision: 7,
+				Options:          []api.RequiredActionOption{{Value: "ALPHA"}, {Value: "BETA"}},
+			}
+			input := bufio.NewReader(strings.NewReader("n\nn\n"))
+			feedback, declined, err := session.collectCompositeUploadFeedback(t.Context(), input, config.Config{}, api.NopLogger{}, action)
+			if err != nil || declined || feedback.Response.TrackerApproval == nil ||
+				!slices.Equal(feedback.Response.TrackerApproval.TrackerIDs, []api.TrackerID{"ALPHA", "BETA"}) {
+				t.Fatalf("debug excluded diagnostic candidates: feedback=%+v declined=%t err=%v", feedback.Response, declined, err)
+			}
+			if remaining, _ := io.ReadAll(input); string(remaining) != "n\nn\n" {
+				t.Fatal("debug requested upload approval instead of preparing diagnostic candidates")
+			}
+			if !strings.Contains(output.String(), "Tracker: ALPHA") || !strings.Contains(output.String(), "Tracker: BETA") {
+				t.Fatal("debug hid the retained duplicate evidence")
+			}
+		})
+	}
+}
+
 func TestCLICompositeTargetReviewWithoutCandidates(t *testing.T) {
 	var output strings.Builder
 	session := &cliWorkflowSession{streams: cliIO{out: &output}, current: releaseworkflow.CommandResult{Dupes: &api.DupeAssessment{Results: []api.TrackerDupeAssessment{{
@@ -1511,5 +1572,55 @@ func TestCLISharedModifiedReleaseConfirmationSubmitsOneDecision(t *testing.T) {
 				t.Fatalf("prompts=%d, want %d", got, wantPrompts)
 			}
 		})
+	}
+}
+
+func TestPrintCLIClientTorrentsWarnsWhenIncompleteWithoutMatches(t *testing.T) {
+	var output bytes.Buffer
+	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{SearchIncomplete: true})
+	if !strings.Contains(output.String(), "Some clients or torrents could not be checked.") {
+		t.Fatalf("incomplete search lost its warning: %q", output.String())
+	}
+}
+
+func TestPrintCLIClientTorrentsShowsPieceSizeLinksAndReuseIssues(t *testing.T) {
+	var output bytes.Buffer
+	printCLIClientTorrents(&output, "Client torrents", &api.ClientTorrentSources{Groups: []api.ClientTorrentGroup{
+		{
+			Status:   api.TorrentSourceSizeMatched,
+			Reusable: true,
+			Torrents: []api.ClientTorrentLocation{{
+				Client:      "qui",
+				Name:        "Example.Release.2026.mkv",
+				InfoHash:    "aaaa",
+				PieceLength: 1 << 24,
+				DataLink:    api.TorrentDataHardlink,
+				Reusable:    true,
+				Selected:    true,
+			}},
+		},
+		{
+			Status: api.TorrentSourceSizeMatched,
+			Torrents: []api.ClientTorrentLocation{{
+				Client:      "qui",
+				Name:        "Example.Release.2026.DD5.1-GRP.mkv",
+				InfoHash:    "bbbb",
+				PieceLength: 1 << 19,
+				DataLink:    api.TorrentDataSymlink,
+				ReuseIssue:  `file name differs (selected → torrent): "Release  2026" → "Release 2026", the torrent omits a space`,
+			}},
+		},
+	}})
+	want := strings.Join([]string{
+		"Client torrents",
+		"  Matching the selected files (reusable):",
+		"    * Example.Release.2026.mkv on qui (aaaa; piece 16 MiB; hardlink of the selected source)",
+		"  Matching the selected files (not reusable):",
+		"    - Example.Release.2026.DD5.1-GRP.mkv on qui (bbbb; piece 0.5 MiB; symlink to the selected source; " +
+			`not reusable: file name differs (selected → torrent): "Release  2026" → "Release 2026", the torrent omits a space)`,
+		"",
+	}, "\n")
+	if output.String() != want {
+		t.Fatalf("output =\n%s\nwant:\n%s", output.String(), want)
 	}
 }

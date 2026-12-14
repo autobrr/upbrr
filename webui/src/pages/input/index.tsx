@@ -3,12 +3,18 @@
 
 import { FieldHelp } from "../../components/ui/field-help";
 import { pageStyle } from "../../components/ui/pageStyle";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { Button } from "../../components/ui/button";
-import { Checkbox, PillCheckbox } from "../../components/ui/checkbox";
+import { SourcePathInput } from "../../features/hostBrowser/SourcePathInput";
+import {
+  ProgrammeCandidates,
+  groupProgrammes,
+} from "../../features/programmes/ProgrammeCandidates";
+import { PillCheckbox } from "../../components/ui/checkbox";
 import { TrackerIconImage } from "../../components/ui/tracker-icon";
 import RenderedDescription from "../../components/RenderedDescription";
+import { ClientTorrentGroups } from "../../components/ClientTorrentGroups";
 import type { TrackerIconCache } from "../../hooks/useTrackerIcons";
 import { trackerIconFor } from "../../hooks/useTrackerIcons";
 import type { InputFacet } from "../../releaseSession/types";
@@ -35,7 +41,7 @@ import type {
   TMDBNetwork,
   TrackerUploadItem,
 } from "../../types";
-import type { SourcePathHistoryEntry } from "../../utils/inputHistory";
+import type { SourcePathHistoryEntry, SourcePathMode } from "../../utils/inputHistory";
 import {
   externalIDInfoFromIdentity,
   externalIdentityDraftFromIdentity,
@@ -805,6 +811,7 @@ const emptyInputIntent = (): InputFacet["view"]["intent"] => ({
 type Props = Readonly<{
   facet: InputFacet;
   sourcePathHistory: SourcePathHistoryEntry[];
+  onRememberSourcePath?: (path: string, mode: SourcePathMode) => void;
   handleBrowseFile: () => void;
   handleBrowseFolder: () => void;
   trackerUploadItems: TrackerUploadItem[];
@@ -821,6 +828,7 @@ export default function InputPage(props: Props) {
   const {
     facet,
     sourcePathHistory,
+    onRememberSourcePath,
     handleBrowseFile,
     handleBrowseFolder,
     trackerUploadItems,
@@ -834,7 +842,7 @@ export default function InputPage(props: Props) {
 
   const { view } = facet;
   const path = view.sourceDraft;
-  const sourceLookupURL = view.intent.sourceLookupURL;
+  const sourceLookupURL = view.sourceLookupURL;
   const loading = view.status === "running";
   const recovering = view.activeInput.state === "recovering";
   const opaqueRecovering =
@@ -878,46 +886,19 @@ export default function InputPage(props: Props) {
   const handleFetch = () =>
     void facet.prepareSource(
       path,
-      view.selectedSource && path.trim() !== view.selectedSource ? emptyInputIntent() : view.intent,
+      view.selectedSource && path.trim() !== view.selectedSource
+        ? { ...emptyInputIntent(), sourceLookupURL }
+        : view.intent,
     );
   const handleRefresh = handleFetch;
   const handleResetMetadata = () => void facet.resetSource(path, view.intent);
   const refreshDisabled = loading || !path.trim();
 
-  const [sourcePathHistoryOpen, setSourcePathHistoryOpen] = useState(false);
-  const sourcePathHistoryRef = useRef<HTMLDivElement | null>(null);
-  const sourcePathHistoryAvailable = sourcePathHistory.length > 0;
+  const [sourcePathMenuOpen, setSourcePathMenuOpen] = useState(false);
 
-  useEffect(() => {
-    if (!sourcePathHistoryOpen) {
-      return;
-    }
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node) || sourcePathHistoryRef.current?.contains(target)) {
-        return;
-      }
-      setSourcePathHistoryOpen(false);
-    };
-    document.addEventListener("pointerdown", handlePointerDown);
-    return () => document.removeEventListener("pointerdown", handlePointerDown);
-  }, [sourcePathHistoryOpen]);
-
-  useEffect(() => {
-    if (!sourcePathHistoryAvailable) {
-      setSourcePathHistoryOpen(false);
-    }
-  }, [sourcePathHistoryAvailable]);
-
-  const openSourcePathHistory = () => {
-    if (sourcePathHistoryAvailable) {
-      setSourcePathHistoryOpen(true);
-    }
-  };
-
-  const selectSourcePathHistory = (entry: SourcePathHistoryEntry) => {
-    setSourcePathHistoryOpen(false);
-    facet.selectSource(entry.path);
+  const selectSourcePath = (selectedPath: string, mode: SourcePathMode) => {
+    facet.selectSource(selectedPath);
+    onRememberSourcePath?.(selectedPath, mode);
   };
 
   const identityDraft = useMemo(
@@ -930,6 +911,12 @@ export default function InputPage(props: Props) {
   );
   const providerDisplays = preview.Display.Providers;
   const hasPreview = preview.ReleaseName || externalIDInfo.length > 0;
+  // Any listed torrent outside a reusable matching group cannot supply this source.
+  const hasUnusableClientTorrents = Boolean(
+    view.preview?.Display.clientTorrents?.groups.some(
+      (group) => group.status !== "matched" || !group.reusable,
+    ),
+  );
   const showReleaseDetails = Boolean(
     view.retainedReview ||
     hasPreview ||
@@ -1064,22 +1051,7 @@ export default function InputPage(props: Props) {
   const playlistSource = view.selectedSource || view.sourceDraft;
   const captureHDRMetadata =
     hdrCaptureDraft.sourcePath === playlistSource && hdrCaptureDraft.enabled;
-  const playlistGroups = playlist.candidates.reduce<
-    Array<{ discID: string; discName: string; candidates: typeof playlist.candidates }>
-  >((groups, candidate) => {
-    const discID = candidate.discId || "single-disc";
-    const existing = groups.find((group) => group.discID === discID);
-    if (existing) {
-      existing.candidates = [...existing.candidates, candidate];
-    } else {
-      groups.push({
-        discID,
-        discName: candidate.discName || "Blu-ray disc",
-        candidates: [candidate],
-      });
-    }
-    return groups;
-  }, []);
+  const playlistGroups = groupProgrammes(playlist.candidates);
   const selectedPlaylistIDs = new Set(playlist.selected);
   const playlistSelectionComplete =
     playlistGroups.length > 0 &&
@@ -1133,44 +1105,17 @@ export default function InputPage(props: Props) {
           </div>
           {playlist.error ? <p className={pageStyle.error}>{playlist.error}</p> : null}
           {playlist.candidates.length ? (
-            <div className="overflow-hidden rounded-md border border-border">
-              {playlistGroups.map((group) => (
-                <section key={group.discID} aria-label={group.discName}>
-                  <h3 className="border-b border-border bg-muted px-3 py-2 text-sm font-semibold text-foreground">
-                    {group.discName}
-                  </h3>
-                  {group.candidates.map((candidate) => {
-                    const totalSize = (candidate.items || []).reduce(
-                      (sum, item) => sum + item.size,
-                      0,
-                    );
-                    const checkboxID = `playlist-${encodeURIComponent(candidate.id)}`;
-                    return (
-                      <div
-                        key={candidate.id}
-                        className="grid gap-1 border-b border-border px-3 py-2 last:border-b-0 hover:bg-muted"
-                      >
-                        <div className="flex select-none items-center gap-2">
-                          <Checkbox
-                            id={checkboxID}
-                            checked={playlist.selected.includes(candidate.id)}
-                            onCheckedChange={() => togglePlaylist(candidate.id)}
-                          />
-                          <label className="cursor-pointer font-semibold" htmlFor={checkboxID}>
-                            {candidate.file}
-                          </label>
-                        </div>
-                        <span className="ml-6 text-xs text-muted-foreground">
-                          {formatPlaylistDuration(candidate.duration)} •{" "}
-                          {candidate.items?.length || 0} files • {formatPlaylistBytes(totalSize)} •
-                          Score: {candidate.score.toFixed(2)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </section>
-              ))}
-            </div>
+            <ProgrammeCandidates
+              name="playlist"
+              multiple
+              selected={playlist.selected}
+              onChoose={togglePlaylist}
+              candidates={playlist.candidates.map((candidate) => ({
+                ...candidate,
+                label: candidate.file,
+                description: `${formatPlaylistDuration(candidate.duration)} • ${candidate.items?.length || 0} files • ${formatPlaylistBytes((candidate.items || []).reduce((sum, item) => sum + item.size, 0))} • Score: ${candidate.score.toFixed(2)}`,
+              }))}
+            />
           ) : null}
           {playlist.candidates.length > 1 ? (
             <div className="flex flex-wrap gap-2">
@@ -1234,7 +1179,7 @@ export default function InputPage(props: Props) {
       ) : null}
 
       <section
-        className={`relative rounded-[var(--radius)] border border-border bg-card p-[14px] text-card-foreground shadow-[var(--shadow)] ${sourcePathHistoryOpen ? "z-40" : "z-[1]"}`}
+        className={`relative rounded-[var(--radius)] border border-border bg-card p-[14px] text-card-foreground shadow-[var(--shadow)] ${sourcePathMenuOpen ? "z-40" : "z-[1]"}`}
       >
         <div className="grid gap-3">
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 max-[1100px]:grid-cols-1">
@@ -1249,63 +1194,23 @@ export default function InputPage(props: Props) {
                   className={compactInputClass}
                   value={sourceLookupURL}
                   onChange={(event) => setSourceLookupURL(event.target.value)}
-                  placeholder="Paste tracker, metadata, or Blu-ray.com release URL"
+                  placeholder="Paste tracker, metadata, Blu-ray.com URL, or infohash"
                 />
                 <span className="text-xs leading-tight text-muted-foreground">
-                  Metadata IDs, tracker description/images, or an exact Blu-ray.com release.
+                  Metadata IDs, tracker description/images, an exact Blu-ray.com release, or a
+                  client torrent infohash.
                 </span>
               </label>
 
-              <div
-                className="grid gap-1.5 text-sm text-muted-foreground"
-                ref={sourcePathHistoryRef}
-              >
-                <label htmlFor="source-path">Source path</label>
-                <div className="relative">
-                  <input
-                    id="source-path"
-                    className={compactInputClass}
-                    value={path}
-                    onChange={(event) => handleSourcePathChange(event.target.value)}
-                    onFocus={openSourcePathHistory}
-                    onClick={openSourcePathHistory}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setSourcePathHistoryOpen(false);
-                      }
-                    }}
-                    placeholder="Select a file or folder"
-                    aria-autocomplete="list"
-                    aria-expanded={sourcePathHistoryOpen}
-                    aria-haspopup="listbox"
-                    aria-controls="source-path-history"
-                  />
-                  {sourcePathHistoryOpen ? (
-                    <div
-                      id="source-path-history"
-                      className="absolute top-[calc(100%+5px)] right-0 left-0 z-30 grid max-h-[220px] gap-1 overflow-auto rounded-lg border border-foreground/10 bg-card p-1.5 shadow-[var(--shadow)]"
-                      role="listbox"
-                      aria-label="Source path history"
-                    >
-                      {sourcePathHistory.map((entry) => (
-                        <button
-                          key={entry.path}
-                          className="w-full cursor-pointer rounded-md border-0 bg-transparent px-2 py-[7px] text-left text-foreground hover:bg-foreground/10 focus:bg-foreground/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-                          type="button"
-                          role="option"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectSourcePathHistory(entry)}
-                        >
-                          <span className="font-mono text-[0.95rem]">{entry.path}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-                <span className="text-xs leading-tight text-muted-foreground">
-                  {discHint || "File, disc folder, or Season Pack folder."}
-                </span>
-              </div>
+              <SourcePathInput
+                value={path}
+                history={sourcePathHistory}
+                discHint={discHint}
+                inputClassName={compactInputClass}
+                onChange={handleSourcePathChange}
+                onSelect={selectSourcePath}
+                onOpenChange={setSourcePathMenuOpen}
+              />
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 max-[1100px]:justify-start">
@@ -1411,7 +1316,29 @@ export default function InputPage(props: Props) {
               key={`${diagnostic.Code}-${diagnostic.Message}`}
               className="whitespace-pre-line break-words text-muted-foreground"
             >
-              {diagnostic.Message}
+              {diagnostic.Code === "imdb_edition_mismatch"
+                ? diagnostic.Message.split("\n").map((line, index) => {
+                    const link =
+                      /^https:\/\/www\.imdb\.com\/title\/tt[0-9]+\/(technical|alternateversions)\/$/.exec(
+                        line,
+                      );
+                    return link ? (
+                      <a
+                        key={line}
+                        className="block underline"
+                        href={line}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {link[1] === "technical"
+                          ? "IMDb technical specifications"
+                          : "IMDb alternate versions"}
+                      </a>
+                    ) : (
+                      <Fragment key={index}>{line}</Fragment>
+                    );
+                  })
+                : diagnostic.Message}
             </p>
           ))}
       </section>
@@ -1631,6 +1558,26 @@ export default function InputPage(props: Props) {
                   No MediaInfo report is available for this source.
                 </p>
               )}
+            </div>
+          </details>
+        ) : null}
+
+        {view.preview?.Display.clientTorrents ? (
+          <details
+            className={editDropdownClass}
+            data-client-torrents
+            open={view.preview.Display.clientTorrents.groups.length === 0}
+          >
+            <summary
+              className={`${disclosureSummaryClass} border bg-card text-foreground ${hasUnusableClientTorrents ? "border-destructive" : "border-foreground/20"}`}
+            >
+              Client torrents
+              {hasUnusableClientTorrents ? (
+                <span className="sr-only"> (includes torrents that cannot be used)</span>
+              ) : null}
+            </summary>
+            <div className="mt-3 min-w-0">
+              <ClientTorrentGroups sources={view.preview.Display.clientTorrents} />
             </div>
           </details>
         ) : null}

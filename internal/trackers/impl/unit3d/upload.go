@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/internal/redaction"
 	"github.com/autobrr/upbrr/internal/trackers"
@@ -97,10 +98,11 @@ func submitUnit3DUpload(
 	decodeErr := json.Unmarshal(body, &result)
 	if !execution.Success {
 		failure := commonhttp.UploadHTTPError(trackerName, execution.StatusCode, bodyPreview)
-		logger.Errorf("trackers: %s upload request failed: %v", trackerName, failure)
-		if len(bodyPreview) > 0 {
-			logger.Tracef("trackers: %s response body: %s", trackerName, redaction.RedactValue(string(bodyPreview), nil))
+		detail := failure.Error()
+		if reason := unit3dUploadRejectionDetail(body, strings.TrimSpace(apiKey)); reason != "" {
+			detail += " response_reason=" + reason
 		}
+		logger.Errorf("trackers: %s upload request failed: %s", trackerName, detail)
 		if decodeErr == nil && result.Success != nil && !*result.Success {
 			return api.UploadSummary{}, submission.NewError(submission.Rejected, failure)
 		}
@@ -109,7 +111,6 @@ func submitUnit3DUpload(
 
 	if decodeErr != nil {
 		logger.Errorf("trackers: %s failed to parse response JSON: %v", trackerName, decodeErr)
-		logger.Tracef("trackers: %s response body: %s", trackerName, redaction.RedactValue(string(bodyPreview), nil))
 		return api.UploadSummary{}, fmt.Errorf("trackers: %s response json: %w", trackerName, decodeErr)
 	}
 	if result.Success == nil {
@@ -128,6 +129,7 @@ func submitUnit3DUpload(
 		return api.UploadSummary{}, submission.NewError(submission.Rejected, err)
 	}
 
+	acceptedAt := time.Now()
 	artifact, artifactErr := parseUnit3DUploadArtifact(baseURL, result.Data)
 	artifact.Tracker = trackerName
 	if artifact.TorrentID != "" {
@@ -137,6 +139,7 @@ func submitUnit3DUpload(
 	}
 
 	summary := api.UploadSummary{
+		AcceptedAt:       acceptedAt,
 		Uploaded:         1,
 		UploadedTorrents: []api.UploadedTorrent{artifact},
 	}
@@ -168,6 +171,27 @@ func submitUnit3DUpload(
 	return summary, nil
 }
 
+func unit3dUploadRejectionDetail(body []byte, apiKey string) string {
+	// UNIT3D can return validation errors in data as text or fields with messages.
+	var rejection struct {
+		Success *bool           `json:"success"`
+		Data    json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &rejection); err != nil || rejection.Success == nil || *rejection.Success || len(rejection.Data) == 0 {
+		return ""
+	}
+	data := rejection.Data
+	switch data[0] {
+	case '{', '[':
+		// Preserve the JSON structure during redaction so private fields can be masked.
+		data = []byte(redaction.RedactValue(string(data), nil, apiKey))
+	case '"':
+	default:
+		return ""
+	}
+	return commonhttp.ExtractHTTPErrorDetail(data, apiKey)
+}
+
 // prepareUnit3DUpload builds one preview for every intent. Upload intent
 // serializes its files during preparation and captures the payload, endpoint,
 // API key, and logger so submission does not reread mutable prepared inputs.
@@ -181,10 +205,11 @@ func prepareUnit3DUpload(
 	if err != nil {
 		return trackers.PreparedOperation{}, err
 	}
-	if req.Intent != trackers.PreparationIntentUpload {
+	debug := api.NormalizeWorkflowExecutionMode(req.ExecutionMode) == api.WorkflowExecutionModeDebug
+	if req.Intent != trackers.PreparationIntentUpload && !debug {
 		return trackers.NewPreparedOperation(preview, nil, nil), nil
 	}
-	if !strings.EqualFold(preview.Status, "ready") {
+	if !debug && !strings.EqualFold(preview.Status, "ready") {
 		return trackers.PreparedOperation{}, fmt.Errorf("trackers: %s upload blocked: %s", preview.Tracker, preview.Message)
 	}
 	reportGuidance := apiKeyGuidanceReporter(ctx, req, firstSiteProfile(profiles).APIKeyGuidance)
@@ -197,6 +222,13 @@ func prepareUnit3DUpload(
 	torrentPath := preparedFilePath(preview.Files, "torrent")
 	nfoPath := preparedFilePath(preview.Files, "nfo")
 	payload, contentType, err := buildMultipartPayload(preview.Payload, torrentPath, nfoPath, logger)
+	if debug {
+		if err != nil {
+			preview.Status = "blocked"
+			preview.Message = strings.TrimSpace(preview.Message + "; " + err.Error())
+		}
+		return trackers.NewPreparedOperation(preview, nil, nil), nil
+	}
 	if err != nil {
 		return trackers.PreparedOperation{}, err
 	}
@@ -216,7 +248,7 @@ func prepareUnit3DUpload(
 			payload,
 			req.Meta,
 			req.Runtime.DBPath,
-			logger,
+			logging.FromContext(submitCtx, logger),
 			reportGuidance,
 		)
 	}, nil), nil
@@ -363,9 +395,9 @@ func isNumericID(value string) bool {
 }
 
 // buildUploadDryRunUnit3D returns a Unit3D preview entry with the payload,
-// files, and endpoint that would be used locally. TV payloads with zero-valued
-// canonical season or episode metadata are returned as blocked because the
-// payload no longer satisfies upload prerequisites.
+// files, and endpoint that would be used locally. Missing canonical TV metadata
+// blocks the preview. Debug also retains final-description validation failures
+// alongside the inspectable payload without granting submission authority.
 func buildUploadDryRunUnit3D(
 	ctx context.Context,
 	req trackers.PreparationInput,
@@ -453,7 +485,7 @@ func buildUploadDryRunUnit3D(
 			description = ""
 		}
 	}
-	description = ensureUnit3DDVDVOBDescription(description, req.Meta)
+	description = ensureUnit3DDVDVOBDescription(description, req.Meta, req.Runtime.Description.VOBReportLabel)
 
 	mediainfo, bdinfo, err := loadUnit3DMedia(req.Meta, req.Runtime.DBPath, logger)
 	if err != nil {
@@ -465,8 +497,10 @@ func buildUploadDryRunUnit3D(
 		return api.TrackerDryRunEntry{}, err
 	}
 	data["mod_queue_opt_in"] = boolFlag(req.TrackerConfig.ModQ)
-	if err := applySubmissionRequirements(req, data, profile); err != nil {
-		return api.TrackerDryRunEntry{}, err
+	submissionRequirementErr := applySubmissionRequirements(req, data, profile)
+	if submissionRequirementErr != nil && (api.NormalizeWorkflowExecutionMode(req.ExecutionMode) != api.WorkflowExecutionModeDebug ||
+		!errors.Is(submissionRequirementErr, errFinalDescriptionRequirements)) {
+		return api.TrackerDryRunEntry{}, submissionRequirementErr
 	}
 	description = data["description"]
 	if req.TrackerConfig.Exclusive {
@@ -494,6 +528,10 @@ func buildUploadDryRunUnit3D(
 
 	message := "dry-run payload generated"
 	status := "ready"
+	if submissionRequirementErr != nil {
+		status = "blocked"
+		message += "; " + redaction.RedactValue(submissionRequirementErr.Error(), nil)
+	}
 	if metadataMessage, err := validateUnit3DTVPayloadMetadata(trackerName, req.Meta, data, profile); err != nil {
 		message += "; " + metadataMessage
 		status = "blocked"

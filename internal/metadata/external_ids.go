@@ -4,6 +4,7 @@
 package metadata
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/autobrr/upbrr/internal/logging"
 
@@ -25,6 +25,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/autobrr/upbrr/internal/config"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
 	"github.com/autobrr/upbrr/internal/externalidentity"
 	"github.com/autobrr/upbrr/internal/metadata/evidence"
@@ -69,6 +70,14 @@ type TMDBClient interface {
 // AniListClient is the keyless AniList metadata surface used by external-ID resolution.
 type AniListClient interface {
 	FetchAniListMetadata(ctx context.Context, malID int) (tmdb.AniListMetadataResult, error)
+}
+
+type animeResolver interface {
+	ResolveAnime(context.Context, string, tmdb.MetadataInput) (tmdb.AnimeLookupResult, error)
+}
+
+type logoArtworkClient interface {
+	SelectLogo(context.Context, int, string, []string) (string, string, error)
 }
 
 type seriesExternalIDsClient interface {
@@ -133,10 +142,12 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	if strings.TrimSpace(meta.SourcePath) == "" {
 		return preparationstate.State{}, internalerrors.ErrInvalidInput
 	}
-	meta.Identity = meta.Identity.WithoutResetPins(meta.IdentityResetFields)
+	sourceFingerprint := cmp.Or(meta.IdentitySourceFingerprint, meta.SourceFingerprint)
 	previousMALID := meta.Identity.MALID
-	meta.Identity = externalidentity.CompatibleStoredIdentity(meta.Identity)
-	meta.Identity = meta.Identity.WithProviderRetention(meta.ExternalIDOverrides)
+	meta.ProviderMetadata = externalidentity.StoredMetadataForSource(meta.ProviderMetadata, meta.Identity, meta.SourcePath, sourceFingerprint)
+	meta.Identity = externalidentity.StoredIdentityForSource(
+		meta.Identity.WithoutResetPins(meta.IdentityResetFields), meta.SourcePath, sourceFingerprint, meta.ExternalIDOverrides,
+	).WithProviderRetention(meta.ExternalIDOverrides)
 	if previousMALID != 0 && meta.MALID == previousMALID && meta.Identity.MALID == 0 {
 		meta.MALID = 0
 	}
@@ -153,22 +164,63 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		meta.ExternalIdentityCandidates = nil
 	}
 	ids := api.ExternalIdentity{SourcePath: meta.SourcePath}
+	storedIdentityVersion := previousIdentity.Resolution.ContractVersion
 	if refreshProviders && sourceScopedMetadataMatches(previousIdentity.SourcePath, meta.SourcePath) {
 		copyStoredProviderPins(&ids, previousIdentity)
 	}
-	if !refreshProviders && meta.StoredDataFresh && sourceScopedMetadataMatches(meta.Identity.SourcePath, meta.SourcePath) {
+	reuseStoredIDs := !refreshProviders && meta.StoredDataFresh && sourceScopedMetadataMatches(meta.Identity.SourcePath, meta.SourcePath)
+	if reuseStoredIDs {
 		ids = meta.Identity
 		if strings.TrimSpace(ids.SourcePath) == "" {
 			ids.SourcePath = meta.SourcePath
 		}
 	} else if storedIDs, err := s.repo.GetExternalIdentity(ctx, meta.SourcePath); err == nil {
-		storedIDs = externalidentity.CompatibleStoredIdentity(storedIDs)
-		copyStoredProviderPins(&ids, storedIDs.WithoutResetPins(meta.IdentityResetFields).WithProviderRetention(meta.ExternalIDOverrides))
+		storedIdentityVersion = storedIDs.Resolution.ContractVersion
+		storedIDs = externalidentity.StoredIdentityForSource(
+			storedIDs.WithoutResetPins(meta.IdentityResetFields), ids.SourcePath, sourceFingerprint, meta.ExternalIDOverrides,
+		).WithProviderRetention(meta.ExternalIDOverrides)
+		if sourceScopedMetadataMatches(storedIDs.SourcePath, ids.SourcePath) {
+			// The resolver also reads this record. Keep its lineage available for
+			// withdrawals. Reusing provider metadata still requires its own scope checks.
+			previousIdentity = storedIDs
+		}
+		copyStoredProviderPins(&ids, storedIDs)
 		if ids.HasRetainedProvider() {
 			meta.Identity.Category = ids.Category
 		}
 	} else if !errors.Is(err, internalerrors.ErrNotFound) {
 		return preparationstate.State{}, fmt.Errorf("metadata: load stored external identity: %w", err)
+	}
+	meta.WithdrawnStoredIDs = nil
+	recordWithdrawnStoredIDs := func(before, remaining api.ExternalIdentity) {
+		for _, provider := range []api.IdentityProvider{
+			api.IdentityProviderTMDB, api.IdentityProviderIMDB, api.IdentityProviderTVDB, api.IdentityProviderTVmaze, api.IdentityProviderMAL,
+		} {
+			id, hadID := previousIdentity.ProviderID(provider)
+			previousID, _ := before.ProviderID(provider)
+			if _, kept := remaining.ProviderID(provider); hadID && id == previousID && !kept {
+				if meta.WithdrawnStoredIDs == nil {
+					meta.WithdrawnStoredIDs = make(map[api.IdentityProvider]int)
+				}
+				meta.WithdrawnStoredIDs[provider] = id
+			}
+		}
+	}
+	if !reuseStoredIDs {
+		// Collection starts from pins, but the resolver can still consider the
+		// stored automatic IDs. Check their lineage within the stored scope.
+		prior := previousIdentity
+		if invalidateIdentityDependencies(&prior, false) > 0 {
+			recordWithdrawnStoredIDs(previousIdentity, prior)
+		}
+	}
+	invalidateCandidateDependencies := func(invalidateUnrecorded bool) int {
+		before := ids
+		invalidated := invalidateIdentityDependencies(&ids, invalidateUnrecorded)
+		if invalidated > 0 {
+			recordWithdrawnStoredIDs(before, ids)
+		}
+		return invalidated
 	}
 	metadata := api.SourceScopedMetadata{SourcePath: meta.SourcePath}
 	retainedMetadata := meta.ProviderMetadata
@@ -181,18 +233,24 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		if strings.TrimSpace(metadata.SourcePath) == "" {
 			metadata.SourcePath = meta.SourcePath
 		}
-	} else if !refreshProviders && !replayProviders {
+	} else if !replayProviders && (!refreshProviders || retainedMetadata.TMDB == nil &&
+		sourceFingerprint != "" && previousIdentity.Resolution.SourceFingerprint == sourceFingerprint) {
 		storedMeta, err := s.repo.GetExternalMetadata(ctx, meta.SourcePath)
 		if err != nil && !errors.Is(err, internalerrors.ErrNotFound) {
 			return preparationstate.State{}, fmt.Errorf("metadata: load stored external metadata: %w", err)
 		}
 		if err == nil {
-			metadata.Bluray = storedMeta.Bluray
-			metadata.AniList = storedMeta.AniList
+			storedMeta = externalidentity.StoredMetadataForSource(storedMeta, previousIdentity, ids.SourcePath, sourceFingerprint)
+			if !refreshProviders {
+				metadata.Bluray = storedMeta.Bluray
+				metadata.AniList = storedMeta.AniList
+			}
 			retainedMetadata = storedMeta
 		}
 	}
 	candidates := externalIdentityCandidateEvidence{}
+	var lastIMDbSearch imdb.SearchResult
+	tentativeIMDb := false
 	previousCategory := normalizeCategory(string(ids.Category))
 	categoryPref := resolveCategoryPreference(meta)
 	if categoryPref != "" {
@@ -216,7 +274,27 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	overrideTVDB, clearedTVDB := positiveProviderOverride(effectiveOverrides.TVDBID), clearedProviderOverride(effectiveOverrides.TVDBID)
 	overrideTVmaze, clearedTVmaze := positiveProviderOverride(effectiveOverrides.TVmazeID), clearedProviderOverride(effectiveOverrides.TVmazeID)
 	overrideMAL, clearedMAL := positiveProviderOverride(effectiveOverrides.MALID), clearedProviderOverride(effectiveOverrides.MALID)
-	invalidated := invalidateIdentityDependencies(&ids, clearedTMDB || clearedIMDB || clearedTVDB || clearedTVmaze || clearedMAL)
+	if storedIdentityVersion != externalidentity.ContractVersion &&
+		(storedIdentityVersion != "" || hasPositiveProviderOverride(effectiveProviderOverrides(api.ExternalIDOverrides{}, ids))) {
+		if overrideIMDB && !keepProvider(effectiveOverrides.KeepIMDB) {
+			metadata.IMDB = nil
+		}
+		if overrideTVDB && !keepProvider(effectiveOverrides.KeepTVDB) && metadata.TVDB != nil {
+			metadata.TVDB = &api.TVDBMetadata{
+				TVDBID:      metadata.TVDB.TVDBID,
+				RemoteLinks: metadata.TVDB.RemoteLinks,
+			}
+		}
+	}
+	manualSeason, manualEpisode, manualSeasonSet := manualSeasonEpisodeInstructionValues(meta.ReleaseNameOverrides)
+	tmdbManualSeason := ""
+	if manualSeasonSet {
+		tmdbManualSeason = seasonep.FormatSeason(manualSeason)
+		if manualSeason == 0 {
+			tmdbManualSeason = "S00"
+		}
+	}
+	invalidated := invalidateCandidateDependencies(clearedTMDB || clearedIMDB || clearedTVDB || clearedTVmaze || clearedMAL)
 	if invalidated > 0 {
 		logger.Debugf("metadata: provider inputs changed decision=resolve_again count=%d", invalidated)
 	}
@@ -226,26 +304,26 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 
 	trackerTMDB, trackerIMDB, trackerTVDB, trackerMAL := resolveTrackerIDs(meta.TrackerData)
 	if !overrideTMDB && !clearedTMDB {
-		applyResolvedID(&ids.TMDBID, &ids.Provenance.TMDB, trackerTMDB, "tracker")
+		applyDirectProviderID(&ids.TMDBID, &ids.Provenance.TMDB, &ids.Dependencies.TMDB, trackerTMDB, "tracker")
 	}
 	if !overrideIMDB && !clearedIMDB {
 		applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, trackerIMDB, "tracker")
 	}
 	if !overrideTVDB && !clearedTVDB {
-		applyResolvedID(&ids.TVDBID, &ids.Provenance.TVDB, trackerTVDB, "tracker")
+		applyDirectProviderID(&ids.TVDBID, &ids.Provenance.TVDB, &ids.Dependencies.TVDB, trackerTVDB, "tracker")
 	}
 	if !overrideMAL && !clearedMAL {
 		applyResolvedID(&ids.MALID, &ids.Provenance.MAL, trackerMAL, "tracker")
 	}
 
 	if !overrideTMDB && !clearedTMDB {
-		applyResolvedID(&ids.TMDBID, &ids.Provenance.TMDB, meta.MediaInfoTMDBID, "mediainfo")
+		applyDirectProviderID(&ids.TMDBID, &ids.Provenance.TMDB, &ids.Dependencies.TMDB, meta.MediaInfoTMDBID, "mediainfo")
 	}
 	if !overrideIMDB && !clearedIMDB {
 		applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, meta.MediaInfoIMDBID, "mediainfo")
 	}
 	if !overrideTVDB && !clearedTVDB {
-		applyResolvedID(&ids.TVDBID, &ids.Provenance.TVDB, meta.MediaInfoTVDBID, "mediainfo")
+		applyDirectProviderID(&ids.TVDBID, &ids.Provenance.TVDB, &ids.Dependencies.TVDB, meta.MediaInfoTVDBID, "mediainfo")
 	}
 
 	if !overrideTMDB && !clearedTMDB {
@@ -266,17 +344,18 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	if !overrideMAL && !clearedMAL && applyResolvedID(&ids.MALID, &ids.Provenance.MAL, meta.MALID, "prepared") {
 		ids.Dependencies.MAL = api.IdentityDependency{ID: ids.MALID}
 	}
+	arrSource := metautil.FirstNonEmptyTrimmed(strings.TrimSpace(meta.ArrSource), "arr")
 	if !overrideTMDB && !clearedTMDB {
-		applyResolvedID(&ids.TMDBID, &ids.Provenance.TMDB, meta.ArrTMDBID, metautil.FirstNonEmptyTrimmed(strings.TrimSpace(meta.ArrSource), "arr"))
+		applyDirectProviderID(&ids.TMDBID, &ids.Provenance.TMDB, &ids.Dependencies.TMDB, meta.ArrTMDBID, arrSource)
 	}
 	if !overrideIMDB && !clearedIMDB {
-		applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, meta.ArrIMDBID, metautil.FirstNonEmptyTrimmed(strings.TrimSpace(meta.ArrSource), "arr"))
+		applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, meta.ArrIMDBID, arrSource)
 	}
 	if !overrideTVDB && !clearedTVDB {
-		applyResolvedID(&ids.TVDBID, &ids.Provenance.TVDB, meta.ArrTVDBID, metautil.FirstNonEmptyTrimmed(strings.TrimSpace(meta.ArrSource), "arr"))
+		applyDirectProviderID(&ids.TVDBID, &ids.Provenance.TVDB, &ids.Dependencies.TVDB, meta.ArrTVDBID, arrSource)
 	}
 	if !overrideTVmaze && !clearedTVmaze {
-		applyResolvedID(&ids.TVmazeID, &ids.Provenance.TVmaze, meta.ArrTVmazeID, metautil.FirstNonEmptyTrimmed(strings.TrimSpace(meta.ArrSource), "arr"))
+		applyDirectProviderID(&ids.TVmazeID, &ids.Provenance.TVmaze, &ids.Dependencies.TVmaze, meta.ArrTVmazeID, arrSource)
 	}
 	hasExplicitProviderAnchor := hasPositiveProviderOverride(effectiveOverrides)
 	if hasExplicitProviderAnchor {
@@ -284,11 +363,6 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	}
 	if !refreshProviders {
 		copyRetainedProviderMetadata(&metadata, retainedMetadata, ids, effectiveOverrides)
-	}
-	if keepProvider(effectiveOverrides.KeepTMDB) && !overrideMAL && !clearedMAL && ids.MALID == 0 &&
-		usableTMDBMetadata(metadata.TMDB, ids.TMDBID, ids.Category) && metadata.TMDB.MALID > 0 {
-		applyLinkedProviderID(&ids.MALID, &ids.Provenance.MAL, &ids.Dependencies.MAL, metadata.TMDB.MALID,
-			api.IdentityDependency{TMDBID: ids.TMDBID})
 	}
 	logger.Debugf(
 		"metadata: external ids initial tmdb=%d(%s) imdb=%d(%s) tvdb=%d(%s)",
@@ -303,6 +377,10 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	invalidateProviderMetadataForExplicitReconciliation(&metadata, effectiveOverrides)
 
 	tmdbClient, anilistClient, imdbClient, tvdbClient, tvmazeClient := s.ensureExternalClients(ctx)
+	animeClient, deferAnimeLookup := anilistClient.(animeResolver)
+	if !deferAnimeLookup {
+		animeClient, deferAnimeLookup = tmdbClient.(animeResolver)
+	}
 	// Resolve series links before title searches can choose an unrelated sibling.
 	// Saved failures remain suppressed until the source is removed from History.
 	var initialTVDBErr error
@@ -323,6 +401,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	}
 
 	var acceptedTMDBLinks providerExternalLinks
+	var acceptedTMDBSeriesLinksVerified bool
 	var acceptedTVmazeLinks providerExternalLinks
 	acceptedTMDBID := 0
 	acceptedTVmazeID := 0
@@ -331,21 +410,76 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	rejectedTVDBIMDbID := 0
 	unverifiedTVDBIMDbID := 0
 	inferredMALConflict := false
+	meta.AuthoritativeMAL = false
+	meta.AuthoritativeIMDB = false
+	meta.AuthoritativeTVmaze = false
+	markIMDbWithdrawal := func() {
+		meta.AuthoritativeIMDB = true
+		// The resolver may still have the stored TVmaze match even when
+		// collection has already dropped the IMDb ID that supplied it.
+		if previousIdentity.IMDBID > 0 && previousIdentity.Dependencies.TVmaze.IMDBID == previousIdentity.IMDBID {
+			meta.AuthoritativeTVmaze = true
+		}
+	}
+	// Rejected detail IDs must not return through a sibling provider or stored identity.
+	rejectedMovieIMDbIDs := make(map[int]bool)
+	excludeMovieIMDbCandidate := func(id int) {
+		rejectedMovieIMDbIDs[id] = true
+		lastIMDbSearch = lastIMDbSearch.WithoutCandidates(rejectedMovieIMDbIDs)
+		candidates.IMDB = slices.DeleteFunc(candidates.IMDB, func(candidate api.ExternalIdentityCandidate) bool {
+			return candidate.ID == id
+		})
+	}
+	rejectMovieIMDbEpisode := func() bool {
+		if ids.Category != api.CanonicalCategoryMovie || ids.IMDBID == 0 || overrideIMDB || clearedIMDB ||
+			metadata.IMDB == nil || metadata.IMDB.IMDBID != ids.IMDBID ||
+			!strings.EqualFold(strings.TrimSpace(metadata.IMDB.Type), "tvEpisode") {
+			return false
+		}
+		excludeMovieIMDbCandidate(ids.IMDBID)
+		markIMDbWithdrawal()
+		clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
+		ids.Dependencies.IMDB = api.IdentityDependency{}
+		invalidateCandidateDependencies(false)
+		invalidateMismatchedProviderMetadata(&metadata, ids)
+		appendIdentityCorrectionWarning(&meta, "The automatic IMDb match is a TV episode and was ignored for this movie.")
+		return true
+	}
+	rejectMovieIMDbEpisode()
+	replayedTVDBLinks := make(map[int]api.TVDBRemoteLinks)
 	hasAcceptedTMDBLinks := false
 	hasAcceptedTVmazeLinks := false
 	keptTMDBLinksAttempted := false
 	keptTVmazeLinksAttempted := false
+	selectedMALAuthority := overrideTMDB || effectiveOverrides.MALID != nil
+	compareSelectedSeriesMAL := overrideTMDB && overrideTVDB && effectiveOverrides.MALID == nil
 	linksConflictWithTVDB := func(tmdbLinks, tvmazeLinks providerExternalLinks) bool {
-		if !overrideTVDB || metadata.TVDB == nil || metadata.TVDB.TVDBID != ids.TVDBID {
+		if ids.TVDBID == 0 || metadata.TVDB == nil || metadata.TVDB.TVDBID != ids.TVDBID {
 			return false
+		}
+		if selectedMALAuthority && metadata.TVDB.RemoteLinks.Status == api.MetadataEvidenceStatusContradictory {
+			return true
 		}
 		links := providerExternalLinks{TVDBID: ids.TVDBID}
 		for _, link := range metadata.TVDB.RemoteLinks.Links {
 			if link.State != "valid" {
 				continue
 			}
+			if link.Provider == api.IdentityProviderMAL {
+				if !providerIDMatchesExplicit(effectiveOverrides.MALID, link.ID) ||
+					compareSelectedSeriesMAL &&
+						acceptedTMDBID == ids.TMDBID && acceptedTMDBMALID > 0 && acceptedTMDBMALID != link.ID {
+					return true
+				}
+			}
+			if !overrideTVDB {
+				continue
+			}
 			switch link.Provider {
 			case api.IdentityProviderIMDB:
+				if !providerIDMatchesExplicit(effectiveOverrides.IMDBID, link.ID) {
+					return true
+				}
 				links.IMDBID = link.ID
 			case api.IdentityProviderTMDB:
 				if overrideTMDB && *effectiveOverrides.TMDBID != link.ID {
@@ -358,34 +492,92 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			case api.IdentityProviderTVDB, api.IdentityProviderMAL:
 			}
 		}
-		return overrideTMDB && providerExternalLinksConflict(tmdbLinks, links) ||
-			overrideTVmaze && providerExternalLinksConflict(tvmazeLinks, links)
+		return overrideTVDB && (overrideTMDB && providerExternalLinksConflict(tmdbLinks, links) ||
+			overrideTVmaze && providerExternalLinksConflict(tvmazeLinks, links))
 	}
-	reconcileTVDBMALLinks := func() {
-		if overrideTMDB || effectiveOverrides.MALID != nil || metadata.TVDB == nil || metadata.TVDB.TVDBID != ids.TVDBID ||
-			!hasAcceptedTMDBLinks || acceptedTMDBID != ids.TMDBID || acceptedTMDBMALID <= 0 {
+	linksMatchSelectedIDs := func(links providerExternalLinks) bool {
+		return providerIDMatchesExplicit(effectiveOverrides.IMDBID, links.IMDBID) &&
+			providerIDMatchesExplicit(effectiveOverrides.TVDBID, links.TVDBID)
+	}
+	selectedSiblingLinksConflict := func(tmdbLinks, tvmazeLinks providerExternalLinks) bool {
+		return overrideTMDB && !linksMatchSelectedIDs(tmdbLinks) ||
+			overrideTVmaze && !linksMatchSelectedIDs(tvmazeLinks) ||
+			overrideTMDB && overrideTVmaze && providerExternalLinksConflict(tmdbLinks, tvmazeLinks) ||
+			linksConflictWithTVDB(tmdbLinks, tvmazeLinks)
+	}
+	reconcileTVDBMALLinks := func(tmdbID, malID int) {
+		if ids.TVDBID == 0 || metadata.TVDB == nil || metadata.TVDB.TVDBID != ids.TVDBID || tmdbID != ids.TMDBID {
 			return
 		}
-		for _, link := range metadata.TVDB.RemoteLinks.Links {
-			if link.Provider == api.IdentityProviderMAL && link.State == "valid" && link.ID != acceptedTMDBMALID {
-				inferredMALConflict = true
-				markTVDBLinkConflict(metadata.TVDB, api.IdentityProviderMAL, link.ID)
+		links := metadata.TVDB.RemoteLinks
+		if selectedMALAuthority {
+			if !hasTVDBMALConflict(links) {
+				return
+			}
+			malID = 0
+			if effectiveOverrides.MALID != nil {
+				malID = *effectiveOverrides.MALID
 			}
 		}
-		if inferredMALConflict {
-			appendIdentityCorrectionWarning(&meta, "TMDB and TVDB reference different MAL IDs. Select the intended MAL ID before resolving its metadata.")
-			if ids.Provenance.MAL == api.IdentityProvenanceProvider {
-				clearInferredProviderID(&ids.MALID, &ids.Provenance.MAL)
+		if hasTVDBMALConflict(links) {
+			// Persisted conflicting links have no ID. Replay the raw series evidence
+			// and restore the MAL namespace if the new scope has no disagreement.
+			raw, replayed := replayedTVDBLinks[ids.TVDBID]
+			if !replayed && tvdbClient != nil {
+				fetched, err := tvdbClient.GetSeriesRemoteLinks(ctx, ids.TVDBID)
+				if err == nil {
+					raw = fetched
+				}
+				replayedTVDBLinks[ids.TVDBID] = raw
 			}
-			invalidateIdentityDependencies(&ids, false)
+			links = restoreAgreeingTVDBMALLinks(links, raw, malID, effectiveOverrides.MALID != nil)
+		}
+		current := *metadata.TVDB
+		current.RemoteLinks = links
+		if selectedMALAuthority {
+			metadata.TVDB = &current
+			return
+		}
+		copiedLinks := false
+		for _, link := range links.Links {
+			if malID > 0 && link.Provider == api.IdentityProviderMAL && link.State == "valid" && link.ID != malID {
+				if !copiedLinks {
+					if !hasTVDBMALConflict(links) {
+						replayedTVDBLinks[ids.TVDBID] = links
+					}
+					current.RemoteLinks.Links = slices.Clone(links.Links)
+					copiedLinks = true
+				}
+				markTVDBLinkConflict(&current, api.IdentityProviderMAL, link.ID)
+			}
+		}
+		metadata.TVDB = &current
+		inferredMALConflict = hasTVDBMALConflict(current.RemoteLinks)
+		if inferredMALConflict {
+			withdrawAutomaticAnimeMAL(&meta, &ids)
+			// A dependency carried into this preparation must pass the same
+			// admission rule as a newly discovered TVDB sibling.
+			if previousIdentity.TVDBID == ids.TVDBID || previousIdentity.Dependencies.IMDB.TVDBID == ids.TVDBID ||
+				previousIdentity.Dependencies.TVmaze.TVDBID == ids.TVDBID {
+				prior := previousIdentity
+				withdrawConflictingTVDBSiblings(&prior, ids.TVDBID)
+				recordWithdrawnStoredIDs(previousIdentity, prior)
+			}
+			withdrawConflictingTVDBSiblings(&ids, ids.TVDBID)
 			invalidateMismatchedProviderMetadata(&metadata, ids)
+		}
+	}
+	reconcileFetchedTMDBMALLinks := func() {
+		if !selectedMALAuthority && hasAcceptedTMDBLinks && acceptedTMDBMALID > 0 {
+			reconcileTVDBMALLinks(acceptedTMDBID, acceptedTMDBMALID)
 		}
 	}
 	replayKeptSeriesLinks := func() {
 		if !shouldUseTVDBForCategory(meta, ids) {
 			return
 		}
-		needed := ids.IMDBID == 0 && effectiveOverrides.IMDBID == nil || ids.TVDBID == 0 && effectiveOverrides.TVDBID == nil
+		needed := ids.IMDBID == 0 && effectiveOverrides.IMDBID == nil || ids.TVDBID == 0 && effectiveOverrides.TVDBID == nil ||
+			ids.TMDBID == 0 && effectiveOverrides.TMDBID == nil || ids.TVmazeID == 0 && effectiveOverrides.TVmazeID == nil
 		if metadata.TVDB != nil && metadata.TVDB.TVDBID == ids.TVDBID {
 			targets := tvdbSiblingTargets(&ids, effectiveOverrides)
 			for _, link := range metadata.TVDB.RemoteLinks.Links {
@@ -454,14 +646,12 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			*provider.links = providerExternalLinks{IMDBID: imdbID, TVDBID: tvdbID}
 			*provider.acceptedID = provider.id
 			*provider.accepted = true
-			if provider.name == "TMDB" {
+			if provider.name == "TMDB" && !deferAnimeLookup {
 				acceptedTMDBMALID = metadata.TMDB.MALID
 			}
 		}
-		conflict := hasExplicitProviderAnchor && hasAcceptedTMDBLinks && hasAcceptedTVmazeLinks &&
-			providerExternalLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks)
 		if overrideTMDB && !hasAcceptedTMDBLinks || overrideTVmaze && !hasAcceptedTVmazeLinks ||
-			linksConflictWithTVDB(acceptedTMDBLinks, acceptedTVmazeLinks) || conflict && overrideTMDB && overrideTVmaze {
+			selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks) {
 			return
 		}
 		for _, provider := range providers {
@@ -471,7 +661,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			if !provider.matches(effectiveOverrides.IMDBID, provider.links.IMDBID) || !provider.matches(effectiveOverrides.TVDBID, provider.links.TVDBID) {
 				continue
 			}
-			if effectiveOverrides.IMDBID == nil && ids.IMDBID == 0 && provider.links.IMDBID > 0 && provider.links.IMDBID != rejectedTVDBIMDbID &&
+			if !tentativeIMDb && effectiveOverrides.IMDBID == nil && ids.IMDBID == 0 && provider.links.IMDBID > 0 &&
+				!rejectedMovieIMDbIDs[provider.links.IMDBID] && provider.links.IMDBID != rejectedTVDBIMDbID &&
 				provider.links.IMDBID != unverifiedTVDBIMDbID {
 				applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, provider.links.IMDBID, provider.dependency)
 			}
@@ -480,45 +671,75 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			}
 		}
 	}
-	applyTVDBLinks := func() {
-		markTVDBLinkConflict(metadata.TVDB, api.IdentityProviderTMDB, rejectedTMDBID)
-		reconcileTVDBMALLinks()
-		replayKeptSeriesLinks()
-		// Wait for selected resources' raw links before choosing an unspecified sibling.
-		if overrideTMDB && !hasAcceptedTMDBLinks || overrideTVmaze && !hasAcceptedTVmazeLinks ||
-			linksConflictWithTVDB(acceptedTMDBLinks, acceptedTVmazeLinks) {
-			return
-		}
-		applyTVDBSeriesLinks(&meta, &ids, metadata, effectiveOverrides, unverifiedTVDBIMDbID)
-	}
-	reconcileTVDBLinkConflict := func() {
-		if !linksConflictWithTVDB(acceptedTMDBLinks, acceptedTVmazeLinks) {
-			return
-		}
-		appendIdentityCorrectionWarning(
-			&meta,
-			"Selected provider resources have conflicting TVDB series links. Correct the conflicting IDs before resolving missing siblings.",
-		)
+	withdrawSelectedConflictSiblings := func(identity *api.ExternalIdentity) {
 		for _, provider := range []struct {
 			id         *int
 			provenance *api.IdentityProvenance
+			dependency api.IdentityDependency
 			override   *int
 		}{
-			{&ids.TMDBID, &ids.Provenance.TMDB, effectiveOverrides.TMDBID},
-			{&ids.IMDBID, &ids.Provenance.IMDB, effectiveOverrides.IMDBID},
-			{&ids.TVmazeID, &ids.Provenance.TVmaze, effectiveOverrides.TVmazeID},
+			{&identity.TMDBID, &identity.Provenance.TMDB, identity.Dependencies.TMDB, effectiveOverrides.TMDBID},
+			{&identity.IMDBID, &identity.Provenance.IMDB, identity.Dependencies.IMDB, effectiveOverrides.IMDBID},
+			{&identity.TVDBID, &identity.Provenance.TVDB, identity.Dependencies.TVDB, effectiveOverrides.TVDBID},
+			{&identity.TVmazeID, &identity.Provenance.TVmaze, identity.Dependencies.TVmaze, effectiveOverrides.TVmazeID},
 		} {
-			if provider.override == nil && *provider.provenance == api.IdentityProvenanceProvider {
+			if provider.override == nil && provider.dependency.ID > 0 && !independentlyResolved(*provider.id, provider.dependency) {
 				clearInferredProviderID(provider.id, provider.provenance)
 			}
 		}
-		if !overrideTMDB && effectiveOverrides.MALID == nil && ids.Provenance.MAL == api.IdentityProvenanceProvider {
-			clearInferredProviderID(&ids.MALID, &ids.Provenance.MAL)
+		if (!overrideTMDB || identity.Dependencies.MAL.TMDBID == 0) && effectiveOverrides.MALID == nil && identity.Dependencies.MAL.ID > 0 &&
+			!independentlyResolved(identity.MALID, identity.Dependencies.MAL) {
+			clearInferredProviderID(&identity.MALID, &identity.Provenance.MAL)
 		}
-		invalidateIdentityDependencies(&ids, false)
+		invalidateIdentityDependencies(identity, false)
+	}
+	reconcileSelectedSiblingConflict := func() {
+		if !selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks) {
+			return
+		}
+		if linksConflictWithTVDB(acceptedTMDBLinks, acceptedTVmazeLinks) {
+			appendIdentityCorrectionWarning(&meta, tvdbSiblingConflictWarning)
+		}
+		prior := previousIdentity
+		withdrawSelectedConflictSiblings(&prior)
+		recordWithdrawnStoredIDs(previousIdentity, prior)
+		withdrawSelectedConflictSiblings(&ids)
 		invalidateMismatchedProviderMetadata(&metadata, ids)
 	}
-	applyTVDBLinks()
+	animeLookupFailed := false
+	applyTVDBLinks := func(bootstrap bool) {
+		markTVDBLinkConflict(metadata.TVDB, api.IdentityProviderTMDB, rejectedTMDBID)
+		if selectedMALAuthority {
+			reconcileTVDBMALLinks(ids.TMDBID, 0)
+		} else {
+			reconcileFetchedTMDBMALLinks()
+		}
+		replayKeptSeriesLinks()
+		reconcileSelectedSiblingConflict()
+		// Wait for selected resources' raw links before choosing an unspecified sibling.
+		if overrideTMDB && !hasAcceptedTMDBLinks || overrideTVmaze && !hasAcceptedTVmazeLinks ||
+			selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks) {
+			return
+		}
+		linkOverrides := effectiveOverrides
+		if tentativeIMDb {
+			linkOverrides.IMDBID = new(0)
+		}
+		if animeLookupFailed {
+			linkOverrides.MALID = new(0)
+		}
+		if bootstrap && !selectedMALAuthority && deferAnimeLookup && tmdbClient != nil && !clearedTMDB &&
+			metadata.TVDB != nil && slices.ContainsFunc(metadata.TVDB.RemoteLinks.Links, isUsableTVDBMALLink) {
+			// A TVDB link can identify TMDB before title collection. The other
+			// siblings wait until AniList can check the series' MAL evidence.
+			if ids.TMDBID != 0 || metadata.TVDB.RemoteLinks.Status == api.MetadataEvidenceStatusContradictory {
+				return
+			}
+			linkOverrides.IMDBID, linkOverrides.TVmazeID, linkOverrides.MALID = new(0), new(0), new(0)
+		}
+		applyTVDBSeriesLinks(&meta, &ids, metadata, linkOverrides, unverifiedTVDBIMDbID)
+	}
+	applyTVDBLinks(true)
 	if err := ctx.Err(); err != nil {
 		return preparationstate.State{}, fmt.Errorf("metadata: kept identity links canceled: %w", err)
 	}
@@ -533,7 +754,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		imdbSearchCategory = ids.Category
 		result, err := imdbClient.Search(ctx, imdb.SearchInput{
 			Filename:          filename,
-			SecondaryTitle:    secondary,
+			AlternateTitle:    normalizeSearchTitle(meta.Release.Alt),
+			Subtitle:          normalizeSearchTitle(meta.Release.Subtitle),
 			UntouchedFilename: pathutil.Base(meta.SourcePath),
 			SearchYear:        stageYear,
 			Category:          string(ids.Category),
@@ -543,17 +765,38 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			logger.Warnf("metadata: imdb search failed (year=%d): %v", stageYear, err)
 			return imdb.SearchResult{}
 		}
+		result = result.WithoutCandidates(rejectedMovieIMDbIDs)
+		lastIMDbSearch = result
 		if result.IMDbID != 0 {
 			applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, result.IMDbID, "imdb_search")
 			ids.Dependencies.IMDB = api.IdentityDependency{ID: ids.IMDBID}
 		}
 		if len(result.Candidates) > 0 && len(candidates.IMDB) == 0 {
 			candidates.IMDB = mapIMDBCandidates(result.Candidates)
+			if result.Tentative && len(candidates.IMDB) > 0 {
+				tentativeIMDb = true
+				for _, candidate := range result.Candidates {
+					if candidate.IMDbID == candidates.IMDB[0].ID {
+						candidates.IMDB[0].TentativeConfidence = new(candidate.Confidence)
+						break
+					}
+				}
+			}
 		}
 		return result
 	}
+	retryMovieIMDbCandidate := func() {
+		if ids.Category != api.CanonicalCategoryMovie || ids.IMDBID != 0 || imdbSearchCategory != ids.Category ||
+			len(rejectedMovieIMDbIDs) == 0 || effectiveOverrides.IMDBID != nil || hasExplicitProviderAnchor {
+			return
+		}
+		if applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, lastIMDbSearch.IMDbID, "imdb_search") {
+			ids.Dependencies.IMDB = api.IdentityDependency{ID: ids.IMDBID}
+		}
+	}
 	retryIMDbCategorySearch := func() {
-		if hasExplicitProviderAnchor || ids.TVDBID != 0 && shouldUseTVDBForCategory(meta, ids) || overrideIMDB || clearedIMDB ||
+		if imdbClient == nil || ids.IMDBID != 0 || len(candidates.IMDB) > 0 ||
+			hasExplicitProviderAnchor || ids.TVDBID != 0 && shouldUseTVDBForCategory(meta, ids) || overrideIMDB || clearedIMDB ||
 			imdbSearchCategory == ids.Category {
 			return
 		}
@@ -581,15 +824,17 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
 				ids.Dependencies.IMDB = api.IdentityDependency{}
 				candidates.IMDB = nil
+				tentativeIMDb = false
 			}
 			ids.Category, _ = api.NormalizeCanonicalCategory(category)
 			ids.Provenance.Category = api.IdentityProvenanceProvider
 			tmdbCategoryPref = category
-			invalidateIdentityDependencies(&ids, false)
+			invalidateCandidateDependencies(false)
 			invalidateMismatchedProviderMetadata(&metadata, ids)
 		}
 		return true
 	}
+	confirmedTentativeIMDb := false
 	lastTMDBLookupIMDB := 0
 	lastTMDBLookupTVDB := 0
 	resolveTMDBFromProviderIDs := func() {
@@ -597,6 +842,9 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			return
 		}
 		if ids.IMDBID == lastTMDBLookupIMDB && ids.TVDBID == lastTMDBLookupTVDB {
+			return
+		}
+		if selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks) {
 			return
 		}
 		if metadata.TVDB != nil && metadata.TVDB.TVDBID == ids.TVDBID && metadata.TVDB.RemoteLinks.Status == api.MetadataEvidenceStatusContradictory {
@@ -621,7 +869,10 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		})
 		if err != nil {
 			logger.Warnf("metadata: tmdb external lookup failed: %v", err)
-		} else if result.TMDBID != 0 && (!result.FilenameSearch || !hasExplicitProviderAnchor && (ids.TVDBID == 0 || !shouldUseTVDBForCategory(meta, ids))) && acceptTMDBCategory(result.Category) {
+		} else if result.TMDBID != 0 &&
+			(!result.FilenameSearch || !confirmedTentativeIMDb && !hasExplicitProviderAnchor && (ids.TVDBID == 0 || !shouldUseTVDBForCategory(meta, ids))) &&
+			(!confirmedTentativeIMDb || normalizeCategory(result.Category) == normalizeCategory(string(ids.Category))) &&
+			(confirmedTentativeIMDb || acceptTMDBCategory(result.Category)) {
 			inputs := api.IdentityDependency{}
 			if !result.FilenameSearch {
 				inputs.IMDBID = ids.IMDBID
@@ -640,6 +891,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	}
 	resolveTMDBFromProviderIDs()
 
+	titleMatchedTVTMDBID := 0
 	needsTMDBSearch := tmdbClient != nil && !overrideTMDB && !clearedTMDB && ids.TMDBID == 0 && !hasExplicitProviderAnchor &&
 		(ids.TVDBID == 0 || !shouldUseTVDBForCategory(meta, ids))
 	needsIMDBSearch := !overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && !hasExplicitProviderAnchor &&
@@ -695,6 +947,11 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			if stageNeedsTMDB && tmdbOutcome.TMDBID != 0 && acceptTMDBCategory(tmdbOutcome.Category) {
 				applyResolvedID(&ids.TMDBID, &ids.Provenance.TMDB, tmdbOutcome.TMDBID, "tmdb_search")
 				ids.Dependencies.TMDB = api.IdentityDependency{ID: ids.TMDBID}
+				// A sole TMDB result can be selected even below the title-match threshold.
+				if tmdbOutcome.AutoSelected && normalizeCategory(tmdbOutcome.Category) == "TV" && len(tmdbOutcome.Candidates) > 0 &&
+					tmdbOutcome.Candidates[0].TMDBID == ids.TMDBID && tmdbOutcome.Candidates[0].Similarity >= 0.75 {
+					titleMatchedTVTMDBID = ids.TMDBID
+				}
 			}
 			if stageNeedsTMDB && len(tmdbOutcome.Candidates) > 0 && len(candidates.TMDB) == 0 {
 				candidates.TMDB = mapTMDBCandidates(tmdbOutcome.Candidates, tmdbOutcome.Category)
@@ -720,12 +977,18 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	tvdbErr := initialTVDBErr
 	var tvmazeErr error
 	var anilistErr error
-	tvdbName := ""
 
 	isTVForTVmaze := func() bool {
 		return shouldUseTVDBForCategory(meta, ids)
 	}
 
+	logoLanguages, unsupportedLogoLanguages := config.ParseLogoLanguages(s.cfg.Description.LogoLanguage)
+	logoPreference := strings.Join(logoLanguages, ",")
+	if len(unsupportedLogoLanguages) > 0 {
+		ignored := redaction.RedactValue(strings.Join(unsupportedLogoLanguages, ", "), nil)
+		logger.Warnf("metadata: unsupported description_settings.logo_language entries ignored: %s", ignored)
+	}
+	logoClient, canSelectLogo := tmdbClient.(logoArtworkClient)
 	tmdbLogoFetchAttempted := false
 	tmdbMetadataFetchedID := 0
 	imdbMetadataFetchedID := 0
@@ -735,9 +998,21 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	tvmazeMetadataRejected := false
 	tvmazeAnchorVerificationAttempted := false
 	tvmazeMetadataFetchAttempted := false
-	anilistFetchAttempted := false
 	tvdbMetadataFetchAttempted := false
 	tvdbDisambiguationFetchAttempted := false
+	episodeProviderIDs := func() api.ExternalIdentity {
+		downstream := ids
+		if tmdbMetadataRejected {
+			downstream.TMDBID = 0
+		}
+		if tvdbMetadataRejected {
+			downstream.TVDBID = 0
+		}
+		if tvmazeMetadataRejected {
+			downstream.TVmazeID = 0
+		}
+		return downstream
+	}
 	rejectTMDBMetadata := func() {
 		previousID := ids.TMDBID
 		metadata.TMDB = nil
@@ -762,16 +1037,19 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		if overrideTMDB {
 			return !tmdbAnchorVerificationAttempted
 		}
+		if tentativeIMDb && tmdbMetadataFetchedID != ids.TMDBID {
+			// Retained title fields may echo earlier inputs. Replay the raw link.
+			return true
+		}
 		if !usableTMDBMetadata(metadata.TMDB, ids.TMDBID, ids.Category) {
 			return true
 		}
 		if requiresProviderMetadataRefresh(meta.MetadataRequirements, ids.Category, meta, ids, metadata, api.IdentityProviderTMDB) {
 			return true
 		}
-		return strings.TrimSpace(metadata.TMDB.Logo) == "" && !metadata.TMDB.LogoLookupAttempted && !tmdbLogoFetchAttempted
+		return !canSelectLogo && strings.TrimSpace(metadata.TMDB.Logo) == "" && !metadata.TMDB.LogoLookupAttempted && !tmdbLogoFetchAttempted
 	}
 	imdbSpecialSeason, imdbSpecialEpisode := meta.HasExplicitSeasonZero(), meta.EpisodeInt
-	manualSeason, manualEpisode, manualSeasonSet := manualSeasonEpisodeInstructionValues(meta.ReleaseNameOverrides)
 	if meta.ReleaseNameOverrides.Season != nil {
 		imdbSpecialSeason = manualSeasonSet && manualSeason == 0
 	}
@@ -794,6 +1072,12 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				return !episode.SeasonKnown && episode.Season == 0 && parseIMDBEpisodeNumber(episode.EpisodeText) == imdbSpecialEpisode
 			}) {
 			imdbSeasonReplayID = ids.IMDBID
+			return true
+		}
+		// Reopening a movie can reuse its IMDb identity, but older title
+		// snapshots need the new runtime evidence before comparing editions.
+		if meta.ExternalFreshness == api.ExternalFreshnessLoad && ids.Category == api.CanonicalCategoryMovie &&
+			metadata.IMDB != nil && metadata.IMDB.EditionRuntimes == nil && imdbMetadataFetchedID != ids.IMDBID {
 			return true
 		}
 		return !usableIMDBMetadata(metadata.IMDB, ids.IMDBID) ||
@@ -836,16 +1120,13 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		if overrideTVmaze {
 			return !tvmazeAnchorVerificationAttempted
 		}
-		return !usableTVmazeMetadata(metadata.TVmaze, ids.TVmazeID) ||
+		return tentativeIMDb && !tvmazeMetadataFetchAttempted || !usableTVmazeMetadata(metadata.TVmaze, ids.TVmazeID) ||
 			requiresProviderMetadataRefresh(meta.MetadataRequirements, ids.Category, meta, ids, metadata, api.IdentityProviderTVmaze) ||
 			!metadata.TVmaze.BackdropLookupAttempted && !tvmazeMetadataFetchAttempted
 	}
 
 	shouldRunFetchPass := func() bool {
 		if shouldFetchTMDBMetadata() {
-			return true
-		}
-		if anilistClient != nil && shouldFetchAniListMetadata(ids.MALID, metadata.AniList) && !anilistFetchAttempted {
 			return true
 		}
 		if shouldFetchIMDBMetadata() || shouldFetchTVDBMetadata() || shouldRefreshTVDBDisambiguation() || shouldFetchTVmazeMetadata() {
@@ -861,9 +1142,219 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		return false
 	}
 
-	var lastFetchIDs [5]int
+	tmdbInput := func() tmdb.MetadataInput {
+		input := tmdb.MetadataInput{
+			TMDBID:        ids.TMDBID,
+			Category:      string(ids.Category),
+			SearchYear:    year,
+			IMDbID:        ids.IMDBID,
+			TVDBID:        ids.TVDBID,
+			AddLogo:       true,
+			LogoLanguages: logoLanguages,
+			Filename:      pathutil.Base(meta.SourcePath),
+		}
+		if ids.Category != api.CanonicalCategoryMovie {
+			input.ManualSeason, input.Season = tmdbManualSeason, meta.SeasonStr
+		}
+		return input
+	}
+
+	type animeRankingKey struct {
+		id, year     int
+		title, scope string
+	}
+	var rankedAnime animeRankingKey
+	var rankedTMDB *api.TMDBMetadata
+	animeWarning := ""
+	reconcileAnimeEvidence := func(season string) error {
+		current := metadata.TMDB
+		if current == nil || current.TMDBID != ids.TMDBID || !current.Anime || overrideMAL || clearedMAL ||
+			ids.MALID > 0 && keepProvider(effectiveOverrides.KeepMAL) {
+			return nil
+		}
+		scope := animeRankingScope(ids.Category, season)
+		if !deferAnimeLookup {
+			if tmdbMetadataFetchedID == ids.TMDBID {
+				anime := *current
+				anime.AnimeSeason = scope
+				metadata.TMDB = &anime
+			}
+			return nil
+		}
+		key := animeRankingKey{
+			id:    ids.TMDBID,
+			year:  current.Year,
+			title: current.Title,
+			scope: scope,
+		}
+		if key != rankedAnime {
+			rankedAnime = key
+			animeWarning = ""
+			anime := *current
+			previous := retainedMetadata.TMDB
+			sameScope := sourceScopedMetadataMatches(retainedMetadata.SourcePath, ids.SourcePath) &&
+				retainedMetadata.UpdatedAt.Equal(previousIdentity.ResolvedAt) && previousIdentity.Resolution.SourceFingerprint == sourceFingerprint &&
+				usableTMDBMetadata(previous, ids.TMDBID, ids.Category) && previous.Anime && previous.Title == anime.Title &&
+				previous.Year == anime.Year && previous.AnimeSeason == scope
+			resetMAL := ids.MALID == 0 && slices.Contains(meta.IdentityResetFields, api.CorrectionFieldIdentityMAL)
+			// Collection replays raw search evidence for the current ranking scope.
+			if sameScope && !previous.AnimeLookupPending && !refreshProviders && !resetMAL && !evidence.Enabled(ctx) {
+				copyAnimeRanking(&anime, previous)
+			} else {
+				input := tmdbInput()
+				if ids.Category != api.CanonicalCategoryMovie {
+					input.Season = season
+				}
+				result, err := animeClient.ResolveAnime(ctx, anime.Title, input)
+				if ctx.Err() != nil {
+					return fmt.Errorf("metadata: anime resolution canceled: %w", ctx.Err())
+				}
+				animeLookupFailed = err != nil || result.LookupFailed
+				switch {
+				case !animeLookupFailed:
+					anime.MALID, anime.AnimeSeason = result.MALID, scope
+					anime.RetrievedAKA, anime.Demographic = "", ""
+					if result.MALID > 0 {
+						anime.RetrievedAKA = tmdb.FormatRetrievedAKA(anime.Title, result.Romaji, anime.Year)
+						anime.Demographic = result.Demographic
+					}
+					if ids.MALID == 0 || ids.Dependencies.MAL.TMDBID == ids.TMDBID {
+						withdrawAutomaticAnimeMAL(&meta, &ids)
+					}
+				case sameScope && !resetMAL:
+					copyAnimeRanking(&anime, previous)
+					animeWarning = "AniList title search failed; kept the previous anime metadata for this release and season."
+					if ids.MALID == 0 && previousIdentity.MALID == previous.MALID {
+						applyLinkedProviderID(&ids.MALID, &ids.Provenance.MAL, &ids.Dependencies.MAL, previous.MALID, previousIdentity.Dependencies.MAL)
+					}
+					if metadata.AniList == nil && retainedMetadata.AniList != nil && retainedMetadata.AniList.MALID == ids.MALID {
+						metadata.AniList = retainedMetadata.AniList
+					}
+				default:
+					anime.MALID, anime.AnimeSeason, anime.RetrievedAKA, anime.Demographic = 0, "", "", ""
+					animeWarning = "AniList title search failed; automatic anime metadata is unavailable until the lookup succeeds."
+					withdrawAutomaticAnimeMAL(&meta, &ids)
+					invalidateMismatchedProviderMetadata(&metadata, ids)
+				}
+				anime.AnimeLookupPending = animeLookupFailed
+			}
+			rankedTMDB = &anime
+			metadata.TMDB = rankedTMDB
+		} else if current != rankedTMDB {
+			anime := *current
+			copyAnimeRanking(&anime, rankedTMDB)
+			metadata.TMDB = &anime
+			rankedTMDB = &anime
+		}
+		if !animeLookupFailed || metadata.TMDB.MALID > 0 {
+			reconcileTVDBMALLinks(ids.TMDBID, metadata.TMDB.MALID)
+		}
+		if compareSelectedSeriesMAL && acceptedTMDBID == ids.TMDBID {
+			acceptedTMDBMALID = metadata.TMDB.MALID
+		}
+		return nil
+	}
+	type episodeMappingKey struct {
+		ids         [4]int
+		imdb        *api.IMDBMetadata
+		seriesTitle string
+	}
+	var mappedAnimeKey episodeMappingKey
+	mappedAnimeSeason := ""
+	mapAnimeSeasonForTVDBVote := func(preliminary bool) (string, bool) {
+		if ids.Category != api.CanonicalCategoryTV || !deferAnimeLookup || manualSeasonSet || meta.HasExplicitSeasonZero() ||
+			metadata.TMDB == nil || !metadata.TMDB.Anime || metadata.TVDB == nil || tvdbClient == nil || meta.TVPack {
+			return "", false
+		}
+		links := metadata.TVDB.RemoteLinks
+		if !slices.ContainsFunc(links.Links, isUsableTVDBMALLink) && !hasTVDBMALConflict(links) {
+			return "", false
+		}
+		_, episode := meta.SeasonEpisodeWithParsedFallback()
+		if episodeLookupDate(meta) == "" && episode == 0 && manualEpisode == 0 && seasonep.Extract(meta.SourcePath, meta).AbsoluteEpisode == 0 {
+			return "", false
+		}
+		// A sibling supplied by TVDB cannot help select the MAL ID that checks TVDB's vote.
+		episodeIDs := episodeProviderIDs()
+		episodeMetadata := metadata
+		tvdbID := episodeIDs.TVDBID
+		if tvdbID == 0 {
+			return "", false
+		}
+		imdbFromTVDB := episodeIDs.IMDBID != 0 && episodeIDs.Dependencies.IMDB.TVDBID == tvdbID
+		tvmazeFromTVDB := episodeIDs.TVmazeID != 0 && (episodeIDs.Dependencies.TVmaze.TVDBID == tvdbID ||
+			imdbFromTVDB && episodeIDs.Dependencies.TVmaze.IMDBID == episodeIDs.IMDBID)
+		imdbFromTVmaze := tvmazeFromTVDB && episodeIDs.Dependencies.IMDB.TVmazeID == episodeIDs.TVmazeID
+		tmdbFromTVDB := episodeIDs.TMDBID != 0 && (episodeIDs.Dependencies.TMDB.TVDBID == tvdbID ||
+			episodeIDs.IMDBID != 0 && (imdbFromTVDB || imdbFromTVmaze) && episodeIDs.Dependencies.TMDB.IMDBID == episodeIDs.IMDBID ||
+			tvmazeFromTVDB && episodeIDs.Dependencies.TMDB.TVmazeID == episodeIDs.TVmazeID)
+		if !preliminary && !imdbFromTVDB && !tvmazeFromTVDB && !tmdbFromTVDB {
+			return "", false
+		}
+		// The final pass can use an IMDb episode mapping to disqualify the TVDB
+		// vote that corroborated IMDb, provided the mapping did not come via TVmaze.
+		if preliminary && imdbFromTVDB || imdbFromTVmaze {
+			episodeIDs.IMDBID = 0
+			episodeMetadata.IMDB = nil
+		}
+		if tvmazeFromTVDB {
+			episodeIDs.TVmazeID = 0
+			episodeMetadata.TVmaze = nil
+		}
+		if tmdbFromTVDB {
+			episodeIDs.TMDBID = 0
+			episodeMetadata.TMDB = nil
+		}
+		// IMDb episode evidence can arrive in a later fetch pass for the same ID.
+		key := episodeMappingKey{
+			ids:         [4]int{episodeIDs.TMDBID, episodeIDs.IMDBID, tvdbID, episodeIDs.TVmazeID},
+			imdb:        episodeMetadata.IMDB,
+			seriesTitle: resolveSeriesTitle(meta, &episodeMetadata),
+		}
+		if key != mappedAnimeKey {
+			episodeMetadata.TVDB = new(*metadata.TVDB)
+			episodeInput := meta
+			episodeInput.Anime = true
+			mappedAnimeSeason = s.applyTVEpisodeMetadata(ctx, episodeInput, &episodeIDs, &episodeMetadata, tmdbClient, tvdbClient, tvmazeClient).SeasonStr
+			mappedAnimeKey = key
+		}
+		return mappedAnimeSeason, true
+	}
+	initialAnimeSeason := func() string {
+		if ids.Category != api.CanonicalCategoryTV {
+			return ""
+		}
+		if manualSeasonSet {
+			return tmdbManualSeason
+		}
+		season := metautil.FirstNonEmptyTrimmed(meta.SeasonStr, seasonep.FormatSeason(meta.SeasonInt))
+		if !deferAnimeLookup || metadata.TMDB == nil || !metadata.TMDB.Anime || meta.HasExplicitSeasonZero() {
+			return season
+		}
+		if mappedSeason, ok := mapAnimeSeasonForTVDBVote(true); ok {
+			return mappedSeason
+		}
+		if season == "" && tmdbClient != nil && ids.TMDBID != 0 {
+			if parsed, err := time.Parse("2006-01-02", episodeLookupDate(meta)); err == nil {
+				mappedSeason, mappedEpisode, err := tmdbClient.DailyToSeasonEpisode(ctx, ids.TMDBID, parsed)
+				if err == nil && mappedSeason > 0 && mappedEpisode > 0 {
+					return seasonep.FormatSeason(mappedSeason)
+				}
+			}
+		}
+		return season
+	}
+	applyReconciledTVDBLinks := func() error {
+		if err := reconcileAnimeEvidence(initialAnimeSeason()); err != nil {
+			return err
+		}
+		applyTVDBLinks(false)
+		return nil
+	}
+
+	var lastFetchIDs [4]int
 	runFetchPass := func(allowProviderNameFallback bool) error {
-		lastFetchIDs = [5]int{ids.TMDBID, ids.IMDBID, ids.TVDBID, ids.TVmazeID, ids.MALID}
+		lastFetchIDs = [4]int{ids.TMDBID, ids.IMDBID, ids.TVDBID, ids.TVmazeID}
 		allowProviderNameFallback = allowProviderNameFallback && !hasExplicitProviderAnchor
 		fetchTMDB := shouldFetchTMDBMetadata()
 		if fetchTMDB {
@@ -878,10 +1369,6 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		if fetchTMDB {
 			tmdbLogoFetchAttempted = true
 		}
-		fetchAniList := anilistClient != nil && shouldFetchAniListMetadata(ids.MALID, metadata.AniList) && !anilistFetchAttempted
-		if fetchAniList {
-			anilistFetchAttempted = true
-		}
 		fetchIMDB := shouldFetchIMDBMetadata()
 		if fetchIMDB {
 			imdbMetadataFetchedID = ids.IMDBID
@@ -891,10 +1378,11 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		if fetchTVDB {
 			tvdbMetadataFetchAttempted = true
 		}
-		lookupTVDB := tvdbClient != nil && shouldUseTVDBForCategory(meta, ids) && !overrideTVDB && !clearedTVDB && ids.TVDBID == 0 &&
+		allowSiblingLookup := !selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks)
+		lookupTVDB := allowSiblingLookup && tvdbClient != nil && shouldUseTVDBForCategory(meta, ids) && !overrideTVDB && !clearedTVDB && ids.TVDBID == 0 &&
 			(ids.IMDBID != 0 || ids.TMDBID != 0 || allowProviderNameFallback)
 		lookupTVmaze := isTVForTVmaze() &&
-			(shouldFetchTVmazeMetadata() || (!overrideTVmaze && !clearedTVmaze && ids.TVmazeID == 0 && (ids.IMDBID != 0 || ids.TVDBID != 0)))
+			(shouldFetchTVmazeMetadata() || (allowSiblingLookup && !overrideTVmaze && !clearedTVmaze && ids.TVmazeID == 0 && (ids.IMDBID != 0 || ids.TVDBID != 0)))
 		if lookupTVmaze {
 			tvmazeMetadataFetchAttempted = true
 		}
@@ -903,42 +1391,29 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		}
 
 		logger.Debugf(
-			"metadata: external ids fetch tmdb=%t imdb=%t tvdb=%t tvdb_disambiguation=%t tvmaze=%t anilist=%t tvmaze_name_fallback=%t",
+			"metadata: external ids fetch tmdb=%t imdb=%t tvdb=%t tvdb_disambiguation=%t tvmaze=%t tvmaze_name_fallback=%t",
 			fetchTMDB,
 			fetchIMDB,
 			lookupTVDB,
 			refreshTVDBDisambiguation,
 			lookupTVmaze,
-			fetchAniList,
 			allowProviderNameFallback,
 		)
 
 		var tmdbResult *tmdb.MetadataResult
-		var anilistResult *tmdb.AniListMetadataResult
 		var imdbInfo *imdb.Info
 		var fetchedTVDBID int
 		var fetchedTVDBName string
 		var fetchedTVDBInputs api.IdentityDependency
 		var tvmazeResult *tvmaze.SearchResult
-		tvmazeInputs := api.IdentityDependency{IMDBID: ids.IMDBID, TVDBID: ids.TVDBID}
 		var mu sync.Mutex
 
 		group, gctx := errgroup.WithContext(ctx)
 		if fetchTMDB {
 			group.Go(func() error {
-				result, err := tmdbClient.FetchMetadata(gctx, tmdb.MetadataInput{
-					TMDBID:          ids.TMDBID,
-					Category:        string(ids.Category),
-					SearchYear:      year,
-					IMDbID:          ids.IMDBID,
-					TVDBID:          ids.TVDBID,
-					ManualLanguage:  "",
-					SkipAnimeLookup: overrideMAL || clearedMAL,
-					AddLogo:         true,
-					LogoLanguages:   descriptionLogoLanguages(s.cfg.Description.LogoLanguage),
-					Filename:        filename,
-					Debug:           false,
-				})
+				input := tmdbInput()
+				input.SkipAnimeLookup = deferAnimeLookup || overrideMAL || clearedMAL
+				result, err := tmdbClient.FetchMetadata(gctx, input)
 				if err != nil {
 					mu.Lock()
 					if tmdbErr == nil {
@@ -951,27 +1426,6 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				tmp := result
 				tmdbResult = &tmp
 				mu.Unlock()
-				return nil
-			})
-		}
-
-		if fetchAniList {
-			group.Go(func() error {
-				result, err := anilistClient.FetchAniListMetadata(gctx, ids.MALID)
-				if err != nil {
-					mu.Lock()
-					if anilistErr == nil {
-						anilistErr = err
-					}
-					mu.Unlock()
-					return nil
-				}
-				if result.MALID != 0 || result.AniListID != 0 {
-					mu.Lock()
-					tmp := result
-					anilistResult = &tmp
-					mu.Unlock()
-				}
 				return nil
 			})
 		}
@@ -1079,6 +1533,10 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		}
 
 		tmdbAccepted := tmdbResult != nil && tmdbMetadataMatchesExplicitIDs(effectiveOverrides, *tmdbResult, &meta)
+		if tmdbAccepted && confirmedTentativeIMDb && !overrideTMDB && !providerIDMatchesExplicit(&ids.IMDBID, tmdbResult.ExternalIMDbID) {
+			appendIdentityCorrectionWarning(&meta, "TMDB metadata conflicts with the corroborated IMDb ID and was ignored.")
+			tmdbAccepted = false
+		}
 		tvmazeAccepted := tvmazeResult != nil && tvmazeMetadataMatchesExplicitIDs(effectiveOverrides, *tvmazeResult, &meta)
 		candidateTMDBLinks := acceptedTMDBLinks
 		candidateTVmazeLinks := acceptedTVmazeLinks
@@ -1086,21 +1544,27 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		candidateHasTVmazeLinks := hasAcceptedTVmazeLinks
 		if tmdbAccepted {
 			acceptedTMDBID = ids.TMDBID
+			acceptedTMDBSeriesLinksVerified = tmdbResult.SeriesExternalIDsVerified
 			acceptedTMDBMALID = tmdbResult.MALID
 			candidateTMDBLinks = providerExternalLinks{IMDBID: tmdbResult.ExternalIMDbID, TVDBID: tmdbResult.ExternalTVDBID}
 			candidateHasTMDBLinks = true
 		}
 		if tvmazeAccepted {
-			acceptedTVmazeID = tvmazeResult.SelectedID
-			candidateTVmazeLinks = tvmazeResultExternalLinks(*tvmazeResult)
-			candidateHasTVmazeLinks = true
+			links := tvmazeResultExternalLinks(*tvmazeResult)
+			if confirmedTentativeIMDb && !overrideTVmaze && !providerIDMatchesExplicit(&ids.IMDBID, links.IMDBID) {
+				appendIdentityCorrectionWarning(&meta, "TVmaze metadata conflicts with the corroborated IMDb ID and was ignored.")
+				tvmazeAccepted = false
+			} else {
+				acceptedTVmazeID = tvmazeResult.SelectedID
+				candidateTVmazeLinks = links
+				candidateHasTVmazeLinks = true
+			}
 		}
 		linksConflict := hasExplicitProviderAnchor && candidateHasTMDBLinks && candidateHasTVmazeLinks &&
 			providerExternalLinksConflict(candidateTMDBLinks, candidateTVmazeLinks)
 		// Independent manual selections retain metadata. Link disagreement blocks
 		// sibling inference here; MAL follows the selected TMDB resource independently.
-		allowSiblingInference := !linksConflictWithTVDB(candidateTMDBLinks, candidateTVmazeLinks) &&
-			(!linksConflict || !overrideTMDB || !overrideTVmaze)
+		allowSiblingInference := !selectedSiblingLinksConflict(candidateTMDBLinks, candidateTVmazeLinks)
 		if linksConflict && allowSiblingInference {
 			appendIdentityCorrectionWarning(&meta, "TMDB and TVmaze metadata reference different IMDb or TVDB IDs. Correct one of the supplied provider IDs.")
 			switch {
@@ -1125,9 +1589,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				candidateHasTVmazeLinks = false
 			}
 		}
-		tmdbLinksAgree := allowSiblingInference &&
-			providerIDMatchesExplicit(effectiveOverrides.IMDBID, candidateTMDBLinks.IMDBID) &&
-			providerIDMatchesExplicit(effectiveOverrides.TVDBID, candidateTMDBLinks.TVDBID)
+		tmdbLinksAgree := allowSiblingInference && linksMatchSelectedIDs(candidateTMDBLinks)
 		tvmazeLinksAgree := allowSiblingInference &&
 			providerIDVerifiesExplicit(effectiveOverrides.IMDBID, candidateTVmazeLinks.IMDBID) &&
 			providerIDVerifiesExplicit(effectiveOverrides.TVDBID, candidateTVmazeLinks.TVDBID)
@@ -1135,13 +1597,38 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		acceptedTVmazeLinks = candidateTVmazeLinks
 		hasAcceptedTMDBLinks = candidateHasTMDBLinks
 		hasAcceptedTVmazeLinks = candidateHasTVmazeLinks
-		reconcileTVDBMALLinks()
+		reconcileSelectedSiblingConflict()
+		tmdbAccepted = tmdbAccepted && acceptedTMDBID == ids.TMDBID
+		reconcileFetchedTMDBMALLinks()
 
 		if tmdbResult != nil {
 			if tmdbAccepted {
 				tmdbMetadataRejected = false
 				metadata.TMDB = mapTMDBMetadata(ids, *tmdbResult)
-				if tmdbLinksAgree && !overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && tmdbResult.IMDbID != 0 && tmdbResult.IMDbID != rejectedTVDBIMDbID &&
+				// A verified non-anime resource supersedes any MAL inferred from TMDB.
+				if ids.TMDBID != 0 && !tmdbResult.Anime &&
+					(ids.Dependencies.MAL.TMDBID != 0 || ids.MALID == 0 && previousIdentity.Dependencies.MAL.TMDBID != 0) {
+					withdrawAutomaticAnimeMAL(&meta, &ids)
+				}
+				if metadata.TMDB != nil {
+					previous := retainedMetadata.TMDB
+					metadata.TMDB.LogoLanguagePreference = logoPreference
+					// This fetch always requests artwork; an empty successful result is reusable.
+					metadata.TMDB.LogoLookupPending = canSelectLogo && !tmdbResult.LogoLookupAttempted
+					if metadata.TMDB.LogoLookupPending {
+						artworkCategory := ids.Category
+						if artworkCategory == "" {
+							artworkCategory = api.CanonicalCategoryMovie // TMDB defaults an unspecified category to movies.
+						}
+						if usableTMDBMetadata(previous, ids.TMDBID, artworkCategory) &&
+							sourceScopedMetadataMatches(retainedMetadata.SourcePath, ids.SourcePath) {
+							metadata.TMDB.Logo, metadata.TMDB.TMDBLogo = previous.Logo, previous.TMDBLogo
+							metadata.TMDB.LogoLanguagePreference = previous.LogoLanguagePreference
+						}
+					}
+				}
+				if !tentativeIMDb && tmdbLinksAgree && !overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && tmdbResult.IMDbID != 0 &&
+					!rejectedMovieIMDbIDs[tmdbResult.IMDbID] && tmdbResult.IMDbID != rejectedTVDBIMDbID &&
 					tmdbResult.IMDbID != unverifiedTVDBIMDbID {
 					applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, tmdbResult.IMDbID,
 						api.IdentityDependency{TMDBID: ids.TMDBID})
@@ -1160,19 +1647,6 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			} else {
 				rejectTMDBMetadata()
 			}
-		}
-
-		switch {
-		case anilistResult == nil:
-			if fetchAniList && metadata.AniList != nil {
-				metadata.AniList = nil
-			}
-		case providerIDMatchesExplicit(effectiveOverrides.MALID, anilistResult.MALID):
-			metadata.AniList = mapAniListMetadata(*anilistResult)
-		default:
-			appendProviderIDConflictWarning(&meta, "AniList", "MAL", *effectiveOverrides.MALID, anilistResult.MALID)
-			metadata.AniList = nil
-			clearInferredProviderID(&ids.MALID, &ids.Provenance.MAL)
 		}
 
 		if imdbInfo != nil && providerIDMatchesExplicit(effectiveOverrides.IMDBID, metautil.ParseIMDbNumeric(imdbInfo.IMDbID)) {
@@ -1197,15 +1671,18 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
 		}
 
+		if rejectMovieIMDbEpisode() && acceptedTMDBID != ids.TMDBID {
+			// A TMDB result inferred through the rejected ID is not an independent link.
+			acceptedTMDBLinks = providerExternalLinks{}
+			hasAcceptedTMDBLinks = false
+		}
+
 		if fetchedTVDBID != 0 && allowSiblingInference {
 			if !overrideTVDB && !clearedTVDB {
 				applyLinkedProviderID(&ids.TVDBID, &ids.Provenance.TVDB, &ids.Dependencies.TVDB, fetchedTVDBID, fetchedTVDBInputs)
 			}
 			if metadata.TVDB == nil || metadata.TVDB.TVDBID == 0 {
-				metadata.TVDB = &api.TVDBMetadata{TVDBID: fetchedTVDBID, Name: fetchedTVDBName}
-			}
-			if strings.TrimSpace(tvdbName) == "" {
-				tvdbName = fetchedTVDBName
+				metadata.TVDB = &api.TVDBMetadata{TVDBID: fetchedTVDBID}
 			}
 		}
 
@@ -1223,6 +1700,11 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			}
 			switch {
 			case err != nil:
+				if metadata.TVDB != nil && metadata.TVDB.TVDBID == fetchedTVDBID && metadata.TVDB.DisplayName() == "" {
+					if name := strings.TrimSpace(fetchedTVDBName); name != "" {
+						metadata.TVDB.Aliases = []string{name}
+					}
+				}
 				if tvdbErr == nil {
 					tvdbErr = err
 				}
@@ -1250,9 +1732,6 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 						metadata.TVDB.YearFromAlias,
 					)
 				}
-				if strings.TrimSpace(tvdbName) == "" {
-					tvdbName = strings.TrimSpace(mapped.Name)
-				}
 			default:
 				appendProviderIDConflictWarning(&meta, "TVDB", "TVDB", *effectiveOverrides.TVDBID, tvdbSeries.TVDBID)
 				metadata.TVDB = nil
@@ -1266,13 +1745,19 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			refreshed := tvdbClient.GetNameDisambiguation(ctx, tvdbNameDisambiguationInput(metadata.TVDB))
 			metadata.TVDB.NameDisambiguation = mapTVDBNameDisambiguation(refreshed)
 		}
+		if selectedMALAuthority {
+			reconcileTVDBMALLinks(ids.TMDBID, 0)
+		}
+		reconcileSelectedSiblingConflict()
 
-		if tvmazeResult != nil && tvmazeAccepted {
+		if tvmazeResult != nil && tvmazeAccepted && (ids.TVmazeID > 0 ||
+			allowSiblingInference && !selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks)) {
 			tvmazeMetadataRejected = false
 			if !overrideTVmaze && !clearedTVmaze {
-				applyLinkedProviderID(&ids.TVmazeID, &ids.Provenance.TVmaze, &ids.Dependencies.TVmaze, tvmazeResult.SelectedID, tvmazeInputs)
+				applyLinkedProviderID(&ids.TVmazeID, &ids.Provenance.TVmaze, &ids.Dependencies.TVmaze, tvmazeResult.SelectedID, tvmazeResult.LookupDependency)
 			}
-			if tvmazeLinksAgree && !overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && tvmazeResult.IMDBID != 0 && tvmazeResult.IMDBID != rejectedTVDBIMDbID &&
+			if !tentativeIMDb && tvmazeLinksAgree && !overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && tvmazeResult.IMDBID != 0 &&
+				!rejectedMovieIMDbIDs[tvmazeResult.IMDBID] && tvmazeResult.IMDBID != rejectedTVDBIMDbID &&
 				tvmazeResult.IMDBID != unverifiedTVDBIMDbID {
 				applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, tvmazeResult.IMDBID,
 					api.IdentityDependency{TVmazeID: ids.TVmazeID})
@@ -1289,6 +1774,8 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		}
 		if rejected := rejectTVDBEpisodeLink(&meta, &ids, &metadata); rejected > 0 {
 			rejectedTVDBIMDbID = rejected
+			invalidateCandidateDependencies(false)
+			invalidateMismatchedProviderMetadata(&metadata, ids)
 		}
 		if effectiveOverrides.IMDBID == nil && ids.IMDBID > 0 && ids.Dependencies.IMDB.TVDBID > 0 &&
 			(metadata.IMDB == nil || metadata.IMDB.IMDBID != ids.IMDBID || strings.TrimSpace(metadata.IMDB.Type) == "") {
@@ -1296,7 +1783,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
 			ids.Dependencies.IMDB = api.IdentityDependency{}
 			metadata.IMDB = nil
-			invalidateIdentityDependencies(&ids, false)
+			invalidateCandidateDependencies(false)
 			invalidateMismatchedProviderMetadata(&metadata, ids)
 			if imdbErr != nil {
 				appendIdentityCorrectionWarning(&meta, "IMDb could not verify TVDB's remote link; the unverified link was ignored.")
@@ -1304,13 +1791,13 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 				appendIdentityCorrectionWarning(&meta, "TVDB's IMDb remote link has no verified title type and was ignored.")
 			}
 		}
-		reconcileTVDBLinkConflict()
-		reconcileTVDBMALLinks()
+		reconcileFetchedTMDBMALLinks()
 		// Replay raw series evidence when a rejected input previously occupied IMDb.
-		if tmdbLinksAgree && hasAcceptedTMDBLinks && ids.TMDBID > 0 && acceptedTMDBID == ids.TMDBID &&
-			!linksConflictWithTVDB(acceptedTMDBLinks, acceptedTVmazeLinks) &&
+		if !tentativeIMDb && tmdbLinksAgree && hasAcceptedTMDBLinks && ids.TMDBID > 0 && acceptedTMDBID == ids.TMDBID &&
+			!selectedSiblingLinksConflict(acceptedTMDBLinks, acceptedTVmazeLinks) &&
 			!overrideIMDB && !clearedIMDB && ids.IMDBID == 0 && acceptedTMDBLinks.IMDBID > 0 &&
-			acceptedTMDBLinks.IMDBID != rejectedTVDBIMDbID && acceptedTMDBLinks.IMDBID != unverifiedTVDBIMDbID {
+			!rejectedMovieIMDbIDs[acceptedTMDBLinks.IMDBID] && acceptedTMDBLinks.IMDBID != rejectedTVDBIMDbID &&
+			acceptedTMDBLinks.IMDBID != unverifiedTVDBIMDbID {
 			applyLinkedProviderID(&ids.IMDBID, &ids.Provenance.IMDB, &ids.Dependencies.IMDB, acceptedTMDBLinks.IMDBID,
 				api.IdentityDependency{TMDBID: ids.TMDBID})
 		}
@@ -1322,7 +1809,9 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			return preparationstate.State{}, err
 		}
 	}
-	applyTVDBLinks()
+	if err := applyReconciledTVDBLinks(); err != nil {
+		return preparationstate.State{}, err
+	}
 	resolveTMDBFromProviderIDs()
 	if err := ctx.Err(); err != nil {
 		return preparationstate.State{}, fmt.Errorf("metadata: external provider refresh canceled: %w", err)
@@ -1341,12 +1830,13 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			ids.Provenance.IMDB = api.IdentityProvenanceProvider
 			ids.Dependencies.IMDB = api.IdentityDependency{ID: parentID}
 			metadata.IMDB = nil
-			if invalidateIdentityDependencies(&ids, false) > 0 {
+			if invalidateCandidateDependencies(false) > 0 {
 				invalidateMismatchedProviderMetadata(&metadata, ids)
 			}
 			logger.Debugf("metadata: imdb episode id adjusted to parent series id=%d", parentID)
 		}
 	}
+	retryMovieIMDbCandidate()
 	resolveTMDBFromProviderIDs()
 	retryIMDbCategorySearch()
 	if shouldRunFetchPass() || tvdbClient != nil && shouldUseTVDBForCategory(meta, ids) && !hasExplicitProviderAnchor &&
@@ -1355,30 +1845,135 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			return preparationstate.State{}, err
 		}
 	}
-	// A final name fallback or reverse lookup can discover TVDB after the earlier
-	// sibling pass. Reconcile newly linked resources before publishing this generation.
-	for range 3 {
-		applyTVDBLinks()
-		resolveTMDBFromProviderIDs()
-		after := [5]int{ids.TMDBID, ids.IMDBID, ids.TVDBID, ids.TVmazeID, ids.MALID}
-		if lastFetchIDs == after || !shouldRunFetchPass() {
-			break
+	// A name fallback or reverse lookup can discover new sibling links. Bound the
+	// follow-up work and stop when no new IDs need fetching.
+	reconcileSiblingLinks := func() error {
+		for range 3 {
+			if err := applyReconciledTVDBLinks(); err != nil {
+				return err
+			}
+			retryMovieIMDbCandidate()
+			resolveTMDBFromProviderIDs()
+			after := [4]int{ids.TMDBID, ids.IMDBID, ids.TVDBID, ids.TVmazeID}
+			if lastFetchIDs == after || !shouldRunFetchPass() {
+				break
+			}
+			if err := runFetchPass(false); err != nil {
+				return err
+			}
 		}
-		if err := runFetchPass(false); err != nil {
-			return preparationstate.State{}, err
-		}
+		return nil
+	}
+	if err := reconcileSiblingLinks(); err != nil {
+		return preparationstate.State{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return preparationstate.State{}, fmt.Errorf("metadata: provider reconciliation canceled: %w", err)
 	}
+	const tentativeIMDbWarning = "The IMDb match remains tentative. Confirm the intended IMDb title before continuing if an ID is required."
+	tentativeIMDbRequiresTVDB := false
+	if tentativeIMDb && ids.IMDBID == 0 && len(candidates.IMDB) > 0 {
+		sceneInput := meta
+		sceneInput.Identity = ids
+		sceneInput.ArrIMDBID = 0 // A lookup keyed on IMDb cannot independently confirm IMDb.
+		scene, err := s.detectScene(ctx, sceneInput)
+		if err != nil {
+			return preparationstate.State{}, err
+		}
+		if scene == nil {
+			scene = new(SceneResult)
+		}
+		meta.CollectedScene = scene
+		var linkedIMDb []imdbCorroboration
+		// A dependent provider link can disagree, but normally cannot corroborate an IMDb ID.
+		if hasAcceptedTMDBLinks && acceptedTMDBID == ids.TMDBID {
+			linkedIMDb = append(linkedIMDb, imdbCorroboration{acceptedTMDBLinks.IMDBID, independentlyResolved(ids.TMDBID, ids.Dependencies.TMDB)})
+		}
+		if hasAcceptedTVmazeLinks && acceptedTVmazeID == ids.TVmazeID {
+			linkedIMDb = append(linkedIMDb, imdbCorroboration{acceptedTVmazeLinks.IMDBID, independentlyResolved(ids.TVmazeID, ids.Dependencies.TVmaze)})
+		}
+		if scene.IsScene {
+			linkedIMDb = append(linkedIMDb, imdbCorroboration{scene.IMDBID, true})
+		}
+		suggestion := candidates.IMDB[0].ID
+		confirmedWithoutTVDB := corroboratedIMDb(suggestion, linkedIMDb)
+		tvdbIMDbConflict := false
+		tmdbAnchoredTVDBVote := false
+		if ids.TVDBID > 0 && shouldUseTVDBForCategory(meta, ids) && metadata.TVDB != nil && metadata.TVDB.TVDBID == ids.TVDBID {
+			links := metadata.TVDB.RemoteLinks
+			// A sibling mismatch disqualifies TVDB from voting, but cannot erase its IMDb contradiction.
+			tvdbIMDbConflict = slices.ContainsFunc(links.Links, func(link api.TVDBRemoteLink) bool {
+				return link.Provider == api.IdentityProviderIMDB && link.State == "conflicting"
+			})
+			if links.Status == api.MetadataEvidenceStatusComplete || links.Status == api.MetadataEvidenceStatusContradictory {
+				usableVote := links.Status == api.MetadataEvidenceStatusComplete &&
+					!tvdbSiblingLinksMismatch(links, tvdbSiblingTargets(&ids, effectiveOverrides))
+				independent := usableVote && independentlyResolved(ids.TVDBID, ids.Dependencies.TVDB)
+				for _, link := range links.Links {
+					if link.Provider == api.IdentityProviderIMDB && link.State == "valid" {
+						// TMDB may locate the TVDB series, but cannot supply its IMDb vote.
+						// Both verified series records must explicitly link to the replacement.
+						tmdbAnchoredTVDBVote = usableVote && link.ID > 0 && link.ID != suggestion &&
+							ids.Category == api.CanonicalCategoryTV && titleMatchedTVTMDBID == ids.TMDBID &&
+							hasAcceptedTMDBLinks && acceptedTMDBSeriesLinksVerified && acceptedTMDBID == ids.TMDBID && acceptedTMDBLinks.IMDBID == link.ID &&
+							independentlyResolved(ids.TMDBID, ids.Dependencies.TMDB) &&
+							ids.Dependencies.TVDB == (api.IdentityDependency{ID: ids.TVDBID, TMDBID: ids.TMDBID})
+						linkedIMDb = append(linkedIMDb, imdbCorroboration{link.ID, independent || tmdbAnchoredTVDBVote})
+						break // Duplicate TVDB links do not supply extra votes.
+					}
+				}
+			}
+		}
+		if confirmed := corroboratedIMDb(suggestion, linkedIMDb); confirmed != 0 && !tvdbIMDbConflict {
+			info, err := imdbClient.GetInfo(ctx, formatIMDbID(confirmed), "", false)
+			if ctx.Err() != nil {
+				return preparationstate.State{}, fmt.Errorf("metadata: IMDb corroboration canceled: %w", ctx.Err())
+			}
+			category := ids.Category
+			if normalizeCategory(string(category)) == "" {
+				category = api.CanonicalCategoryMovie
+			}
+			sameTitle := err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == confirmed
+			if sameTitle && verifiedIMDbCategory(info.Type, category) {
+				ids.Category = category
+				ids.IMDBID = confirmed
+				ids.Provenance.IMDB = api.IdentityProvenanceProvider
+				ids.Dependencies.IMDB = api.IdentityDependency{ID: confirmed}
+				metadata.IMDB = mapIMDBMetadata(info)
+				imdbMetadataFetchedID = confirmed
+				imdbErr = nil
+				confirmedTentativeIMDb = true
+				tentativeIMDbRequiresTVDB = confirmedWithoutTVDB != confirmed
+				if tentativeIMDbRequiresTVDB {
+					ids.Dependencies.IMDB.TVDBID = ids.TVDBID
+					if tmdbAnchoredTVDBVote {
+						ids.Dependencies.IMDB.TMDBID = ids.TMDBID
+					}
+				}
+				if ids.TMDBID == 0 {
+					tmdbCategoryPref = normalizeCategory(string(category))
+				}
+				// New sibling IDs enrich the generation, but never vote on the IMDb ID that led to them.
+				if err := reconcileSiblingLinks(); err != nil {
+					return preparationstate.State{}, err
+				}
+			} else if sameTitle && category == api.CanonicalCategoryMovie && strings.EqualFold(strings.TrimSpace(info.Type), "tvEpisode") {
+				excludeMovieIMDbCandidate(confirmed)
+			}
+		}
+		if ids.IMDBID == 0 {
+			markIMDbWithdrawal()
+			appendIdentityCorrectionWarning(&meta, tentativeIMDbWarning)
+		}
+	}
 	if refreshProviders {
-		clearUnverifiedRefreshProviderIDs(&ids, &metadata, tmdbErr, imdbErr, tvdbErr, tvmazeErr, anilistErr)
+		clearUnverifiedRefreshProviderIDs(&ids, &metadata, tmdbErr, imdbErr, tvdbErr, tvmazeErr)
 	}
 	if positiveProviderOverride(effectiveOverrides.TVDBID) && !shouldUseTVDBForCategory(meta, ids) {
 		appendIdentityCorrectionWarning(&meta, "The supplied TVDB ID conflicts with the resolved movie category. Correct the TVDB ID or category.")
 	}
 	clearTVProvidersForNonTVCategory(meta, &ids, &metadata)
-	if invalidateIdentityDependencies(&ids, false) > 0 {
+	if invalidateCandidateDependencies(false) > 0 {
 		invalidateMismatchedProviderMetadata(&metadata, ids)
 	}
 	if metadata.TVDB != nil && metadata.TVDB.RemoteLinks.Status == api.MetadataEvidenceStatusUnavailable {
@@ -1387,26 +1982,113 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			"TVDB series remote links are unavailable; select missing sibling IDs manually. Saved fetch failures require removing the input from History before retrying.",
 		)
 	}
-	downstreamIDs := ids
-	if tmdbMetadataRejected {
-		downstreamIDs.TMDBID = 0
+	downstreamIDs := episodeProviderIDs()
+	// Retained title facts may carry a logo selected using earlier preferences.
+	// Replay just the image evidence, without re-collecting the title or its siblings.
+	if canSelectLogo && (tmdbMetadataFetchedID != downstreamIDs.TMDBID || tmdbErr != nil) &&
+		usableTMDBMetadata(metadata.TMDB, downstreamIDs.TMDBID, downstreamIDs.Category) &&
+		(metadata.TMDB.LogoLookupPending || metadata.TMDB.LogoLanguagePreference != logoPreference ||
+			!keepProvider(effectiveOverrides.KeepTMDB) && metadata.TMDB.Logo == "" && !metadata.TMDB.LogoLookupAttempted) {
+		logo, name, err := logoClient.SelectLogo(ctx, downstreamIDs.TMDBID, string(downstreamIDs.Category), logoLanguages)
+		if ctx.Err() != nil {
+			return preparationstate.State{}, fmt.Errorf("metadata: logo selection canceled: %w", ctx.Err())
+		}
+		retained := *metadata.TMDB
+		retained.LogoLookupPending = err != nil
+		if err != nil {
+			logger.Warnf("metadata: TMDB logo lookup failed: %s", redaction.RedactValue(err.Error(), nil))
+		} else {
+			retained.Logo, retained.TMDBLogo, retained.LogoLookupAttempted = logo, name, true
+			retained.LogoLanguagePreference = logoPreference
+		}
+		metadata.TMDB = &retained
 	}
-	if tvdbMetadataRejected {
-		downstreamIDs.TVDBID = 0
+	acceptedSeriesLinks := func(ok bool, acceptedID, id int, links providerExternalLinks) providerExternalLinks {
+		if ok && acceptedID == id {
+			return links
+		}
+		return providerExternalLinks{}
 	}
-	if tvmazeMetadataRejected {
-		downstreamIDs.TVmazeID = 0
+	episodeInput := meta
+	rankingSeason, hasFilteredSeason := mapAnimeSeasonForTVDBVote(false)
+	if !hasFilteredSeason {
+		meta = s.applyTVEpisodeMetadataWithLinks(
+			ctx, meta, &downstreamIDs, &metadata, tmdbClient, tvdbClient, tvmazeClient,
+			acceptedSeriesLinks(hasAcceptedTMDBLinks, acceptedTMDBID, downstreamIDs.TMDBID, acceptedTMDBLinks),
+			acceptedSeriesLinks(hasAcceptedTVmazeLinks, acceptedTVmazeID, downstreamIDs.TVmazeID, acceptedTVmazeLinks),
+		)
+		ids.Category = downstreamIDs.Category
+		rankingSeason = meta.SeasonStr
 	}
-	meta = s.applyTVEpisodeMetadata(ctx, meta, &downstreamIDs, &metadata, tmdbClient, tvdbClient, tvmazeClient)
-	ids.Category = downstreamIDs.Category
+	if err := reconcileAnimeEvidence(rankingSeason); err != nil {
+		return preparationstate.State{}, err
+	}
+	if compareSelectedSeriesMAL {
+		reconcileSelectedSiblingConflict()
+	}
+	if tentativeIMDbRequiresTVDB && inferredMALConflict {
+		markIMDbWithdrawal()
+		appendIdentityCorrectionWarning(&meta, tentativeIMDbWarning)
+	}
+	finalEpisodeIDs := episodeProviderIDs()
+	if hasFilteredSeason || downstreamIDs.IMDBID != finalEpisodeIDs.IMDBID || downstreamIDs.TVmazeID != finalEpisodeIDs.TVmazeID {
+		// Replay the original episode inputs with the reconciled identity decisions.
+		downstreamIDs = finalEpisodeIDs
+		episodeInput.LookupWarnings = meta.LookupWarnings
+		episodeInput.AuthoritativeIMDB = meta.AuthoritativeIMDB
+		episodeInput.AuthoritativeTVmaze = meta.AuthoritativeTVmaze
+		episodeInput.AuthoritativeMAL = meta.AuthoritativeMAL
+		episodeInput.WithdrawnStoredIDs = meta.WithdrawnStoredIDs
+		meta = s.applyTVEpisodeMetadataWithLinks(
+			ctx, episodeInput, &downstreamIDs, &metadata, tmdbClient, tvdbClient, tvmazeClient,
+			acceptedSeriesLinks(hasAcceptedTMDBLinks, acceptedTMDBID, downstreamIDs.TMDBID, acceptedTMDBLinks),
+			acceptedSeriesLinks(hasAcceptedTVmazeLinks, acceptedTVmazeID, downstreamIDs.TVmazeID, acceptedTVmazeLinks),
+		)
+		ids.Category = downstreamIDs.Category
+	}
+	if animeWarning != "" {
+		appendIdentityCorrectionWarning(&meta, animeWarning)
+	}
+	if inferredMALConflict {
+		appendIdentityCorrectionWarning(&meta, "TMDB and TVDB reference different MAL IDs. Select the intended MAL ID before resolving its metadata.")
+	}
+	if anime := metadata.TMDB; anime != nil && anime.TMDBID == downstreamIDs.TMDBID && !overrideMAL && !clearedMAL &&
+		!inferredMALConflict && (deferAnimeLookup && rankedAnime.id == anime.TMDBID && anime.AnimeSeason != "" && !animeLookupFailed ||
+		!deferAnimeLookup && keepProvider(effectiveOverrides.KeepTMDB)) {
+		applyLinkedProviderID(&ids.MALID, &ids.Provenance.MAL, &ids.Dependencies.MAL, anime.MALID, api.IdentityDependency{TMDBID: ids.TMDBID})
+	}
+	if metadata.AniList != nil && (ids.MALID == 0 || metadata.AniList.MALID != ids.MALID) {
+		invalidateMismatchedProviderMetadata(&metadata, ids)
+	}
+	if anilistClient != nil && shouldFetchAniListMetadata(ids.MALID, metadata.AniList) {
+		var result tmdb.AniListMetadataResult
+		result, anilistErr = anilistClient.FetchAniListMetadata(ctx, ids.MALID)
+		if err := ctx.Err(); err != nil {
+			return preparationstate.State{}, fmt.Errorf("metadata: AniList metadata canceled: %w", err)
+		}
+		if anilistErr == nil && result.MALID == ids.MALID {
+			metadata.AniList = mapAniListMetadata(result)
+		} else if anilistErr == nil && result.MALID > 0 && overrideMAL {
+			appendProviderIDConflictWarning(&meta, "AniList", "MAL", *effectiveOverrides.MALID, result.MALID)
+		}
+	}
+	if refreshProviders && anilistErr != nil && metadata.AniList == nil {
+		withdrawAutomaticAnimeMAL(&meta, &ids)
+	}
+	downstreamIDs.MALID = ids.MALID
+	downstreamIDs.Provenance.MAL = ids.Provenance.MAL
+	downstreamIDs.Dependencies.MAL = ids.Dependencies.MAL
 
 	needsPTBR := requiresTMDBLocalizedPTBRRefresh(meta.MetadataRequirements, ids.Category, meta, downstreamIDs, metadata) ||
 		s.registry.NeedsLocalizedMetadata(meta.EvidenceTrackers, "pt-BR") || s.registry.NeedsLocalizedMetadata(meta.MatchedEvidenceTrackers, "pt-BR")
+	isTV := strings.EqualFold(string(ids.Category), "TV")
+	const seasonSummaries = api.MetadataRequirementFieldTMDBPTBRSeasons
+	needsSeasonSummaries := isTV && requiresMetadataField(meta.MetadataRequirements, ids.Category, seasonSummaries) &&
+		!metadataRequirementFieldPresentForCollection(seasonSummaries, meta, downstreamIDs, metadata)
 
-	if tmdbClient != nil && needsPTBR && downstreamIDs.TMDBID != 0 {
+	if tmdbClient != nil && (needsPTBR || needsSeasonSummaries) && downstreamIDs.TMDBID != 0 {
 		var mainData, seasonData, episodeData map[string]any
 		var localizedErr error
-		isTV := strings.EqualFold(string(ids.Category), "TV")
 		mainInput := tmdb.LocalizedDataInput{
 			TMDBID:           downstreamIDs.TMDBID,
 			Category:         string(ids.Category),
@@ -1420,7 +2102,7 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			logger.Debugf("metadata: pt-BR main localized data fetch failed: %v", localizedErr)
 		}
 
-		if isTV && meta.SeasonInt > 0 {
+		if needsPTBR && isTV && meta.SeasonInt > 0 {
 			seasonInput := tmdb.LocalizedDataInput{
 				TMDBID:           downstreamIDs.TMDBID,
 				Season:           meta.SeasonInt,
@@ -1452,11 +2134,21 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 			}
 		}
 
-		if mainData != nil || seasonData != nil || episodeData != nil {
-			localized := parseTMDBLocalizedData(mainData, seasonData, episodeData)
+		var seasons []api.TMDBSeasonSummary
+		if isTV {
+			seasons = parseTMDBSeasonSummaries(mainData)
+		}
+		mergeLocalization := needsPTBR && (mainData != nil || seasonData != nil || episodeData != nil)
+		if len(seasons) > 0 || mergeLocalization {
 			if metadata.TMDB == nil {
 				metadata.TMDB = &api.TMDBMetadata{TMDBID: downstreamIDs.TMDBID, Category: string(ids.Category)}
 			}
+			if len(seasons) > 0 {
+				metadata.TMDB.PTBRSeasons = seasons
+			}
+		}
+		if mergeLocalization {
+			localized := parseTMDBLocalizedData(mainData, seasonData, episodeData)
 			if metadata.TMDB.Localized == nil {
 				metadata.TMDB.Localized = make(map[string]api.TMDBLocalizedData)
 			}
@@ -1489,11 +2181,35 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 		appendProviderRefreshWarning(&meta, "TVmaze", tvmazeErr)
 		appendProviderRefreshWarning(&meta, "AniList", anilistErr)
 	}
-	// Keep unresolved searches free to discover TV before applying the final default.
+	// Keep unresolved searches free to discover TV, but validate the final movie identity before returning it.
 	if normalizeCategory(string(ids.Category)) == "" {
 		ids.Category = api.CanonicalCategoryMovie
 	}
+	if rejectMovieIMDbEpisode() && imdbClient != nil && lastIMDbSearch.IMDbID > 0 && !hasExplicitProviderAnchor {
+		// An uncategorized search did not filter by movie type. Verify the replacement before publishing it.
+		id := lastIMDbSearch.IMDbID
+		info, err := imdbClient.GetInfo(ctx, formatIMDbID(id), "", false)
+		if ctx.Err() != nil {
+			return preparationstate.State{}, fmt.Errorf("metadata: IMDb replacement canceled: %w", ctx.Err())
+		}
+		if err == nil && metautil.ParseIMDbNumeric(info.IMDbID) == id {
+			switch {
+			case verifiedIMDbCategory(info.Type, ids.Category):
+				applyResolvedID(&ids.IMDBID, &ids.Provenance.IMDB, id, "imdb_search")
+				ids.Dependencies.IMDB = api.IdentityDependency{ID: id}
+				metadata.IMDB = mapIMDBMetadata(info)
+			case strings.EqualFold(strings.TrimSpace(info.Type), "tvEpisode"):
+				excludeMovieIMDbCandidate(id)
+			}
+		}
+	}
 	ids = ids.WithProviderRetention(meta.ExternalIDOverrides)
+	if tmdb := metadata.TMDB; tmdb != nil && tmdb.RetrievedAKA != "" &&
+		(ids.MALID <= 0 || tmdb.MALID != ids.MALID || ids.Overrides.MAL == api.OverrideStateClear) {
+		current := *tmdb
+		current.RetrievedAKA = ""
+		metadata.TMDB = &current
+	}
 	logger.Tracef(
 		"metadata: external ids resolved tmdb=%d(%s) imdb=%d(%s) tvdb=%d(%s) tvmaze=%d(%s) mal=%d(%s)",
 		ids.TMDBID,
@@ -1527,6 +2243,83 @@ func (s *Service) collectProviderIdentityCandidate(ctx context.Context, meta pre
 	return meta, nil
 }
 
+func independentlyResolved(id int, dependency api.IdentityDependency) bool {
+	return id > 0 && dependency == (api.IdentityDependency{ID: id})
+}
+
+// animeRankingScope distinguishes a completed seasonless lookup from a pending lookup.
+func animeRankingScope(category api.CanonicalCategory, season string) string {
+	if category == api.CanonicalCategoryTV {
+		return cmp.Or(season, "none")
+	}
+	return "movie"
+}
+
+func copyAnimeRanking(target, source *api.TMDBMetadata) {
+	target.MALID, target.AnimeSeason = source.MALID, source.AnimeSeason
+	target.RetrievedAKA, target.Demographic = source.RetrievedAKA, source.Demographic
+	target.AnimeLookupPending = source.AnimeLookupPending
+}
+
+func withdrawAutomaticAnimeMAL(meta *preparationstate.State, ids *api.ExternalIdentity) {
+	switch ids.Provenance.MAL {
+	case "", api.IdentityProvenanceUnknown, api.IdentityProvenanceProvider, api.IdentityProvenancePersisted, api.IdentityProvenanceLegacy:
+		clearInferredProviderID(&ids.MALID, &ids.Provenance.MAL)
+		ids.Dependencies.MAL = api.IdentityDependency{}
+		meta.AuthoritativeMAL = true
+	case api.IdentityProvenanceExplicit, api.IdentityProvenanceRetained, api.IdentityProvenanceMediaInfo,
+		api.IdentityProvenanceScene, api.IdentityProvenanceArr, api.IdentityProvenanceTracker:
+	}
+}
+
+func withdrawConflictingTVDBSiblings(ids *api.ExternalIdentity, tvdbID int) {
+	if ids.Dependencies.IMDB.TVDBID == tvdbID {
+		clearInferredProviderID(&ids.IMDBID, &ids.Provenance.IMDB)
+	}
+	if ids.Dependencies.TVmaze.TVDBID == tvdbID {
+		clearInferredProviderID(&ids.TVmazeID, &ids.Provenance.TVmaze)
+	}
+	invalidateIdentityDependencies(ids, false)
+}
+
+type imdbCorroboration struct {
+	id     int
+	counts bool
+}
+
+// corroboratedIMDb accepts one independent confirmation of the suggestion,
+// or two agreeing qualifying links to a replacement. Conflicts stay unresolved.
+func corroboratedIMDb(suggestion int, links []imdbCorroboration) int {
+	var agreed, count int
+	for _, link := range links {
+		if link.id <= 0 {
+			continue
+		}
+		if agreed != 0 && agreed != link.id {
+			return 0
+		}
+		agreed = link.id
+		if link.counts {
+			count++
+		}
+	}
+	if count >= 2 || count == 1 && agreed == suggestion {
+		return agreed
+	}
+	return 0
+}
+
+func verifiedIMDbCategory(imdbType string, category api.CanonicalCategory) bool {
+	switch strings.ToLower(strings.TrimSpace(imdbType)) {
+	case "tvseries", "tvminiseries":
+		return category == api.CanonicalCategoryTV
+	case "movie", "tvmovie", "tvspecial", "short", "video", "tvshort":
+		return category == api.CanonicalCategoryMovie
+	default:
+		return false
+	}
+}
+
 func appendProviderRefreshWarning(meta *preparationstate.State, provider string, err error) {
 	if meta == nil || err == nil {
 		return
@@ -1541,7 +2334,6 @@ func clearUnverifiedRefreshProviderIDs(
 	imdbErr error,
 	tvdbErr error,
 	tvmazeErr error,
-	anilistErr error,
 ) {
 	if ids == nil || metadata == nil {
 		return
@@ -1557,9 +2349,6 @@ func clearUnverifiedRefreshProviderIDs(
 	}
 	if tvmazeErr != nil && metadata.TVmaze == nil {
 		clearInferredProviderID(&ids.TVmazeID, &ids.Provenance.TVmaze)
-	}
-	if anilistErr != nil && metadata.AniList == nil {
-		clearInferredProviderID(&ids.MALID, &ids.Provenance.MAL)
 	}
 }
 
@@ -1773,6 +2562,13 @@ func invalidateIdentityDependencies(ids *api.ExternalIdentity, invalidateUnrecor
 	return invalidated
 }
 
+// applyDirectProviderID records the lineage of an independently supplied ID.
+func applyDirectProviderID(target *int, provenance *api.IdentityProvenance, dependency *api.IdentityDependency, value int, origin string) {
+	if applyResolvedID(target, provenance, value, origin) {
+		*dependency = api.IdentityDependency{ID: value}
+	}
+}
+
 // applyLinkedProviderID records lookup inputs only when value fills an empty ID.
 // Existing IDs retain their provenance and dependencies.
 func applyLinkedProviderID(target *int, provenance *api.IdentityProvenance, dependency *api.IdentityDependency, value int, inputs api.IdentityDependency) {
@@ -1884,20 +2680,12 @@ func invalidateProviderMetadataForExplicitReconciliation(metadata *api.SourceSco
 		return
 	}
 	if !keepProvider(overrides.KeepTMDB) && positiveProviderOverride(overrides.TMDBID) &&
-		(positiveProviderOverride(overrides.IMDBID) || positiveProviderOverride(overrides.TVDBID)) {
+		(positiveProviderOverride(overrides.IMDBID) || positiveProviderOverride(overrides.TVDBID) || positiveProviderOverride(overrides.TVmazeID)) {
 		metadata.TMDB = nil
 	}
 	if !keepProvider(overrides.KeepTVmaze) && positiveProviderOverride(overrides.TVmazeID) &&
-		(positiveProviderOverride(overrides.IMDBID) || positiveProviderOverride(overrides.TVDBID)) {
+		(positiveProviderOverride(overrides.IMDBID) || positiveProviderOverride(overrides.TVDBID) || positiveProviderOverride(overrides.TMDBID)) {
 		metadata.TVmaze = nil
-	}
-	if positiveProviderOverride(overrides.TMDBID) && positiveProviderOverride(overrides.TVmazeID) {
-		if !keepProvider(overrides.KeepTMDB) {
-			metadata.TMDB = nil
-		}
-		if !keepProvider(overrides.KeepTVmaze) {
-			metadata.TVmaze = nil
-		}
 	}
 }
 
@@ -1974,8 +2762,7 @@ func usableIMDBMetadata(metadata *api.IMDBMetadata, imdbID int) bool {
 }
 
 func usableTVDBMetadata(metadata *api.TVDBMetadata, tvdbID int) bool {
-	return metadata != nil && tvdbID > 0 && metadata.TVDBID == tvdbID &&
-		(strings.TrimSpace(metadata.NameEnglish) != "" || strings.TrimSpace(metadata.Name) != "")
+	return metadata != nil && tvdbID > 0 && metadata.TVDBID == tvdbID && metadata.DisplayName() != ""
 }
 
 // reusableTVDBNameDisambiguation reports whether collision evidence can support
@@ -2511,20 +3298,6 @@ func formatOptionalInt(value int) string {
 	return strconv.Itoa(value)
 }
 
-func descriptionLogoLanguages(value string) []string {
-	parts := strings.FieldsFunc(value, func(r rune) bool {
-		return r == ',' || r == ';'
-	})
-	languages := make([]string, 0, len(parts))
-	for _, part := range parts {
-		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			languages = append(languages, trimmed)
-		}
-	}
-	return languages
-}
-
 func mapTMDBMetadata(ids api.ExternalIdentity, result tmdb.MetadataResult) *api.TMDBMetadata {
 	if ids.TMDBID == 0 {
 		return nil
@@ -2685,7 +3458,12 @@ func mapIMDBMetadata(info imdb.Info) *api.IMDBMetadata {
 	if imdbID == 0 {
 		return nil
 	}
+	runtimes := make([]api.IMDBEditionDetail, len(info.EditionRuntimes))
+	for i, row := range info.EditionRuntimes {
+		runtimes[i] = api.IMDBEditionDetail{Seconds: row.Seconds, Attributes: slices.Clone(row.Attributes)}
+	}
 	return &api.IMDBMetadata{
+		EditionRuntimes:  runtimes,
 		IMDBID:           imdbID,
 		IMDbIDText:       info.IMDbID,
 		IMDbURL:          info.IMDbURL,
@@ -2865,7 +3643,6 @@ func mapTVDBMetadata(tvdbID int, fallbackName string, details tvdb.SeriesMetadat
 		yearSource = strings.TrimSpace(details.SeriesYearSource)
 		yearConfidence = strings.TrimSpace(details.SeriesYearConfidence)
 	}
-	name := metautil.FirstNonEmptyTrimmed(details.Name, fallbackName)
 	aliases := make([]string, 0, len(details.Aliases))
 	for _, alias := range details.Aliases {
 		trimmed := strings.TrimSpace(alias.Name)
@@ -2876,6 +3653,9 @@ func mapTVDBMetadata(tvdbID int, fallbackName string, details tvdb.SeriesMetadat
 	}
 	if len(aliases) == 0 {
 		aliases = nil
+		if name := strings.TrimSpace(fallbackName); strings.TrimSpace(details.Name) == "" && name != "" {
+			aliases = []string{name}
+		}
 	}
 
 	return &api.TVDBMetadata{
@@ -2884,7 +3664,7 @@ func mapTVDBMetadata(tvdbID int, fallbackName string, details tvdb.SeriesMetadat
 			Links:  slices.Clone(details.RemoteLinks.Links),
 		},
 		TVDBID:                         id,
-		Name:                           name,
+		Name:                           strings.TrimSpace(details.Name),
 		Overview:                       strings.TrimSpace(details.Overview),
 		NameEnglish:                    strings.TrimSpace(details.NameEnglish),
 		OverviewEnglish:                strings.TrimSpace(details.OverviewEnglish),
@@ -3151,11 +3931,25 @@ func (s *Service) applyTVEpisodeMetadata(
 	tvdbClient TVDBClient,
 	tvmazeClient TVmazeClient,
 ) preparationstate.State {
+	return s.applyTVEpisodeMetadataWithLinks(ctx, meta, ids, external, tmdbClient, tvdbClient, tvmazeClient, providerExternalLinks{}, providerExternalLinks{})
+}
+
+func (s *Service) applyTVEpisodeMetadataWithLinks(
+	ctx context.Context,
+	meta preparationstate.State,
+	ids *api.ExternalIdentity, external *api.SourceScopedMetadata,
+	tmdbClient TMDBClient,
+	tvdbClient TVDBClient,
+	tvmazeClient TVmazeClient,
+	knownTMDBLinks providerExternalLinks,
+	knownTVmazeLinks providerExternalLinks,
+) preparationstate.State {
 	logger := logging.FromContext(ctx, s.logger)
 
 	if ids == nil {
 		return meta
 	}
+	meta.SeasonFinale = api.SeasonFinaleEvidence{}
 	overrideMAL := meta.ExternalIDOverrides.MALID != nil
 	if external != nil && external.TMDB != nil {
 		meta.Anime = external.TMDB.Anime
@@ -3184,24 +3978,20 @@ func (s *Service) applyTVEpisodeMetadata(
 	if manualSeasonSet {
 		season = manualSeason
 	}
-	if manualEpisode > 0 {
+	discEpisodeCleared := meta.DiscType != "" && meta.ReleaseNameOverrides.Episode != nil && manualEpisode == 0
+	if manualEpisode > 0 || discEpisodeCleared {
 		episode = manualEpisode
 	}
 	initialSeason := season
 	initialEpisode := episode
 	initialSeasonStr := strings.TrimSpace(meta.SeasonStr)
 	initialEpisodeStr := strings.TrimSpace(meta.EpisodeStr)
-	dailyDate := strings.TrimSpace(meta.DailyEpisodeDate)
-	if meta.ReleaseNameOverrides.ManualDate != nil {
-		if manualDate := strings.TrimSpace(*meta.ReleaseNameOverrides.ManualDate); manualDate != "" {
-			dailyDate = manualDate
-		}
-	}
+	dailyDate := episodeLookupDate(meta)
 	wantsSeasonEpisode := wantsSeasonEpisodeNaming(meta.ReleaseNameOverrides)
 	hasManualSeasonEpisode := hasManualSeasonEpisodeOverrides(meta.ReleaseNameOverrides)
 	tmdbDateMatch := false
 
-	if !explicitZero && tmdbClient != nil && dailyDate != "" && ids.TMDBID != 0 &&
+	if !explicitZero && !discEpisodeCleared && tmdbClient != nil && dailyDate != "" && ids.TMDBID != 0 &&
 		((season == 0 || episode == 0) || (wantsSeasonEpisode && !hasManualSeasonEpisode)) {
 		if parsedDate, err := time.Parse("2006-01-02", dailyDate); err == nil {
 			if mappedSeason, mappedEpisode, mapErr := tmdbClient.DailyToSeasonEpisode(ctx, ids.TMDBID, parsedDate); mapErr == nil {
@@ -3223,7 +4013,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
-	if !explicitZero && meta.Anime && !meta.TVPack && ids.TVDBID != 0 {
+	if !explicitZero && !discEpisodeCleared && meta.Anime && !meta.TVPack && ids.TVDBID != 0 {
 		extracted := seasonep.Extract(meta.SourcePath, meta)
 		absoluteEpisode := extracted.AbsoluteEpisode
 		if absoluteEpisode > 0 {
@@ -3260,6 +4050,27 @@ func (s *Service) applyTVEpisodeMetadata(
 		episode = manualEpisode
 	}
 
+	// Choose disc scope from corrected and mapped coordinates before enriching
+	// episode or season text. Explicit clears cannot be restored by fallbacks.
+	if meta.DiscType != "" {
+		meta.TVPack = tvDiscSeasonPack(season, episode)
+		if meta.TVPack {
+			meta.EpisodeTitle, meta.EpisodeOverview, meta.EpisodeYear, meta.TVDBAiredDate = "", "", 0, ""
+			// Keeping TVDB retains the series and member list, not an old
+			// selected episode that naming or tracker descriptions can reuse.
+			if external != nil && external.TVDB != nil {
+				tv := *external.TVDB
+				tv.EpisodeSeason, tv.EpisodeNumber, tv.EpisodeSeasonKnown = 0, 0, false
+				tv.EpisodeName, tv.EpisodeNameEnglish = "", ""
+				tv.EpisodeOverview, tv.EpisodeOverviewEnglish = "", ""
+				tv.EpisodeAired, tv.EpisodeImage = "", ""
+				tv.HasEnglish = tvdbHasEnglishContent(&tv)
+				external.TVDB = &tv
+			}
+		}
+	}
+	episodeScoped := !meta.TVPack && !discEpisodeCleared
+
 	meta.SeasonInt = season
 	meta.EpisodeInt = episode
 	meta.SeasonStr = seasonep.FormatSeason(season)
@@ -3291,14 +4102,18 @@ func (s *Service) applyTVEpisodeMetadata(
 			querySeason = 0
 		}
 		queryEpisode := metautil.FirstInt(episode, fallbackEpisode)
+		queryDate := dailyDate
+		if discEpisodeCleared {
+			queryEpisode, queryDate = 0, ""
+		}
 		query := tvdb.EpisodeQuery{
 			Season:      querySeason,
 			SeasonKnown: explicitZero,
 			Episode:     queryEpisode,
-			AiredDate:   dailyDate,
+			AiredDate:   queryDate,
 			Debug:       false,
 		}
-		if meta.Anime && !explicitZero {
+		if meta.Anime && !explicitZero && !discEpisodeCleared {
 			query.Absolute = seasonep.Extract(meta.SourcePath, meta).AbsoluteEpisode
 		}
 		if episodes, specificAlias, err := tvdbClient.GetEpisodesWithLanguage(ctx, ids.TVDBID, query, ""); err == nil {
@@ -3318,9 +4133,6 @@ func (s *Service) applyTVEpisodeMetadata(
 						external.TVDB = &api.TVDBMetadata{TVDBID: ids.TVDBID}
 					}
 					external.TVDB.NameEnglish = aliasName
-					if strings.TrimSpace(external.TVDB.Name) == "" {
-						external.TVDB.Name = aliasName
-					}
 					if aliasYear > 0 {
 						external.TVDB.Year = aliasYear
 						external.TVDB.YearFromAlias = true
@@ -3336,7 +4148,7 @@ func (s *Service) applyTVEpisodeMetadata(
 					}
 				}
 			}
-			if !meta.TVPack {
+			if episodeScoped {
 				if match, ok := tvdb.GetSpecificEpisodeData(
 					episodes,
 					query,
@@ -3412,7 +4224,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
-	if !meta.TVPack && !tvdbEpisodeMatched && external != nil && external.IMDB != nil {
+	if episodeScoped && !tvdbEpisodeMatched && external != nil && external.IMDB != nil {
 		var match api.IMDBEpisode
 		var ok bool
 		if explicitZero {
@@ -3434,7 +4246,8 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
-	if !explicitZero && !meta.TVPack && ids.TVmazeID != 0 {
+	var matchedTVmazeEpisode *tvmaze.EpisodeData
+	if !explicitZero && episodeScoped && ids.TVmazeID != 0 {
 		var epData *tvmaze.EpisodeData
 		var err error
 		if dailyDate != "" {
@@ -3449,6 +4262,7 @@ func (s *Service) applyTVEpisodeMetadata(
 			logger.Debugf("metadata: tvmaze episode lookup failed: %v", err)
 		}
 		if epData != nil {
+			matchedTVmazeEpisode = epData
 			tvmazeEpisodeTitle = strings.TrimSpace(epData.EpisodeName)
 			tvmazeEpisodeOverview = strings.TrimSpace(epData.Overview)
 			if epData.SeasonNumber > 0 {
@@ -3465,13 +4279,15 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 	}
 
+	var seasonDetails *tmdb.SeasonDetails
+	seasonDetailsSeason := 0
 	if tmdbClient != nil && ids.TMDBID != 0 {
 		lookupSeason := metautil.FirstInt(season, fallbackSeason)
 		if explicitZero {
 			lookupSeason = 0
 		}
 		lookupEpisode := metautil.FirstInt(episode, fallbackEpisode)
-		if !meta.TVPack && (lookupSeason > 0 || explicitZero) && lookupEpisode > 0 {
+		if episodeScoped && (lookupSeason > 0 || explicitZero) && lookupEpisode > 0 {
 			if details, err := tmdbClient.GetEpisodeDetails(ctx, ids.TMDBID, lookupSeason, lookupEpisode); err == nil &&
 				(!explicitZero || details.SeasonKnown && details.SeasonNumber == 0 && details.EpisodeNumber == episode) {
 				tmdbEpisodeTitle = strings.TrimSpace(details.Name)
@@ -3493,6 +4309,8 @@ func (s *Service) applyTVEpisodeMetadata(
 		}
 		if meta.TVPack && lookupSeason > 0 {
 			if details, err := tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, lookupSeason); err == nil {
+				seasonDetails = &details
+				seasonDetailsSeason = lookupSeason
 				if details.SeasonNumber > 0 {
 					season = details.SeasonNumber
 				}
@@ -3527,6 +4345,62 @@ func (s *Service) applyTVEpisodeMetadata(
 	)
 	meta.EpisodeOverview = metautil.FirstNonEmptyTrimmed(episodeOverview, tvdbEpisodeOverview, tvmazeEpisodeOverview, tmdbEpisodeOverview)
 
+	partialSeason := meta.TVPack && !meta.EpisodeCoverage.CompleteSeason && strings.TrimSpace(meta.EpisodeCoverage.Part) != ""
+	if !explicitZero && season > 0 && (episodeScoped && episode > 0 || partialSeason) {
+		if tmdbClient != nil && ids.TMDBID != 0 {
+			details := seasonDetails
+			var err error
+			if details == nil || seasonDetailsSeason != season {
+				var fetched tmdb.SeasonDetails
+				fetched, err = tmdbClient.GetSeasonDetails(ctx, ids.TMDBID, season)
+				if err == nil {
+					details = &fetched
+				}
+			}
+			if err == nil && details != nil {
+				var tvdbEpisodes []api.TVDBEpisodeMetadata
+				if external != nil && external.TVDB != nil {
+					tvdbEpisodes = external.TVDB.Episodes
+				}
+				var lookupTVmazeFinale func(int) (*tvmaze.EpisodeData, error)
+				if tvmazeClient != nil && ids.TVmazeID != 0 {
+					lookupTVmazeFinale = func(finaleEpisode int) (*tvmaze.EpisodeData, error) {
+						return tvmazeClient.GetEpisodeByNumber(ctx, ids.TVmazeID, season, finaleEpisode, tvmaze.EpisodeLookupContext{})
+					}
+				}
+				selectedEpisode := episode
+				if len(meta.EpisodeCoverage.Episodes) > 0 {
+					selectedEpisode = max(selectedEpisode, slices.Max(meta.EpisodeCoverage.Episodes))
+				}
+				identityConflict := seasonFinaleIdentityConflict(ctx, *ids, external, tmdbClient, tvmazeClient, knownTMDBLinks, knownTVmazeLinks)
+				meta.SeasonFinale = resolveSeasonFinaleEvidence(
+					season,
+					selectedEpisode,
+					details,
+					tvdbEpisodes,
+					matchedTVmazeEpisode,
+					lookupTVmazeFinale,
+					identityConflict,
+				)
+			} else {
+				logger.Debugf("metadata: tmdb season finale lookup failed season=%d err=%s", season, redaction.RedactValue(err.Error(), nil))
+				meta.SeasonFinale = api.SeasonFinaleEvidence{
+					Status: api.MetadataEvidenceStatusUnavailable,
+					Season: season,
+					Source: "tmdb",
+					Reason: "TMDB season details lookup failed",
+				}
+			}
+		} else {
+			meta.SeasonFinale = api.SeasonFinaleEvidence{
+				Status: api.MetadataEvidenceStatusUnavailable,
+				Season: season,
+				Source: "tmdb",
+				Reason: "TMDB series metadata is unavailable",
+			}
+		}
+	}
+
 	if initialSeason != season || initialEpisode != episode || initialSeasonStr != meta.SeasonStr || initialEpisodeStr != meta.EpisodeStr {
 		logger.Debugf(
 			"metadata: tv episode metadata updated season=%q->%q episode=%q->%q daily_date=%q title=%q",
@@ -3539,7 +4413,7 @@ func (s *Service) applyTVEpisodeMetadata(
 		)
 	}
 
-	if !explicitZero && tmdbClient != nil && wantsSeasonEpisode && !hasManualSeasonEpisode && !tmdbDateMatch &&
+	if !explicitZero && !discEpisodeCleared && tmdbClient != nil && wantsSeasonEpisode && !hasManualSeasonEpisode && !tmdbDateMatch &&
 		strings.TrimSpace(meta.DailyEpisodeDate) != "" &&
 		ids.TMDBID != 0 {
 		logger.Warnf(
@@ -3550,6 +4424,15 @@ func (s *Service) applyTVEpisodeMetadata(
 	}
 
 	return meta
+}
+
+func episodeLookupDate(meta preparationstate.State) string {
+	if meta.ReleaseNameOverrides.ManualDate != nil {
+		if date := strings.TrimSpace(*meta.ReleaseNameOverrides.ManualDate); date != "" {
+			return date
+		}
+	}
+	return strings.TrimSpace(meta.DailyEpisodeDate)
 }
 
 // findIMDBSpecialEpisode excludes date and absolute fallbacks for explicit S00.
@@ -3653,8 +4536,10 @@ func resolveSeriesTitle(meta preparationstate.State, external *api.SourceScopedM
 		if external.TMDB != nil && strings.TrimSpace(external.TMDB.Title) != "" {
 			return strings.TrimSpace(external.TMDB.Title)
 		}
-		if external.TVDB != nil && strings.TrimSpace(external.TVDB.Name) != "" {
-			return strings.TrimSpace(external.TVDB.Name)
+		if external.TVDB != nil {
+			if name := external.TVDB.DisplayName(); name != "" {
+				return name
+			}
 		}
 		if external.TVmaze != nil && strings.TrimSpace(external.TVmaze.Name) != "" {
 			return strings.TrimSpace(external.TVmaze.Name)
@@ -3698,12 +4583,12 @@ func discardSeriesEpisodeTitle(episodeTitle string, meta preparationstate.State,
 }
 
 func episodeTitleMatchesSeriesTitle(episodeTitle string, meta preparationstate.State, external *api.SourceScopedMetadata) bool {
-	episodeKey := titleIdentityKey(episodeTitle)
+	episodeKey := metautil.TitleIdentityKey(episodeTitle)
 	if len(episodeKey) < 6 {
 		return false
 	}
 	for _, title := range seriesTitleCandidates(meta, external) {
-		if episodeKey == titleIdentityKey(title) {
+		if episodeKey == metautil.TitleIdentityKey(title) {
 			return true
 		}
 	}
@@ -3725,23 +4610,12 @@ func seriesTitleCandidates(meta preparationstate.State, external *api.SourceScop
 		candidates = append(candidates, external.IMDB.Title)
 	}
 	if external.TVDB != nil {
-		candidates = append(candidates, external.TVDB.Name, external.TVDB.NameEnglish)
+		candidates = append(candidates, external.TVDB.DisplayName(), external.TVDB.NameEnglish)
 	}
 	if external.TVmaze != nil {
 		candidates = append(candidates, external.TVmaze.Name)
 	}
 	return candidates
-}
-
-// titleIdentityKey compares titles across punctuation and spacing differences.
-func titleIdentityKey(value string) string {
-	var builder strings.Builder
-	for _, r := range strings.TrimSpace(value) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			builder.WriteRune(unicode.ToLower(r))
-		}
-	}
-	return builder.String()
 }
 
 // sanitizeEpisodeTitle returns an empty value for generic provider episode
@@ -3801,4 +4675,219 @@ func isLikelyTV(meta preparationstate.State) bool {
 		return true
 	}
 	return sourceHasTVCategory(meta.SourcePath)
+}
+
+func resolveProviderSeriesLinks(
+	ctx context.Context,
+	id int,
+	client any,
+	known providerExternalLinks,
+	fallback providerExternalLinks,
+) providerExternalLinks {
+	if known != (providerExternalLinks{}) {
+		return known
+	}
+	if id > 0 {
+		if reader, ok := client.(seriesExternalIDsClient); ok {
+			if imdbID, tvdbID, err := reader.GetSeriesExternalIDs(ctx, id); err == nil {
+				return providerExternalLinks{IMDBID: imdbID, TVDBID: tvdbID}
+			}
+		}
+	}
+	return fallback
+}
+
+func seasonFinaleIdentityConflict(
+	ctx context.Context,
+	ids api.ExternalIdentity,
+	external *api.SourceScopedMetadata,
+	tmdbClient TMDBClient,
+	tvmazeClient TVmazeClient,
+	knownTMDB providerExternalLinks,
+	knownTVmaze providerExternalLinks,
+) bool {
+	var tmdbFallback, tvmazeFallback providerExternalLinks
+	if external != nil && external.TMDB != nil && external.TMDB.TMDBID == ids.TMDBID {
+		tmdbFallback = providerExternalLinks{IMDBID: external.TMDB.IMDBID, TVDBID: external.TMDB.TVDBID}
+	}
+	if external != nil && external.TVmaze != nil && external.TVmaze.TVmazeID == ids.TVmazeID {
+		tvmazeFallback = providerExternalLinks{IMDBID: external.TVmaze.IMDBID, TVDBID: external.TVmaze.TVDBID}
+	}
+	tmdbLinks := resolveProviderSeriesLinks(ctx, ids.TMDBID, tmdbClient, knownTMDB, tmdbFallback)
+	tvmazeLinks := resolveProviderSeriesLinks(ctx, ids.TVmazeID, tvmazeClient, knownTVmaze, tvmazeFallback)
+	if ids.TVmazeID != 0 && providerExternalLinksConflict(tmdbLinks, tvmazeLinks) {
+		return true
+	}
+	if ids.TVDBID == 0 || external == nil || external.TVDB == nil || external.TVDB.TVDBID != ids.TVDBID {
+		return false
+	}
+	tvdbLinks := providerExternalLinks{TVDBID: ids.TVDBID}
+	for _, link := range external.TVDB.RemoteLinks.Links {
+		if link.State != "valid" {
+			continue
+		}
+		switch link.Provider {
+		case api.IdentityProviderIMDB:
+			tvdbLinks.IMDBID = link.ID
+		case api.IdentityProviderTMDB:
+			if ids.TMDBID != 0 && link.ID != ids.TMDBID {
+				return true
+			}
+		case api.IdentityProviderTVmaze:
+			if ids.TVmazeID != 0 && link.ID != ids.TVmazeID {
+				return true
+			}
+		case api.IdentityProviderTVDB, api.IdentityProviderMAL:
+		}
+	}
+	return providerExternalLinksConflict(tmdbLinks, tvdbLinks) ||
+		ids.TVmazeID != 0 && providerExternalLinksConflict(tvmazeLinks, tvdbLinks)
+}
+
+// resolveSeasonFinaleEvidence derives confirmed per-season finale air evidence
+// without inferring a finale from the latest known episode or inventing exact
+// air times from date-only fields or series-level schedules.
+func resolveSeasonFinaleEvidence(
+	season int,
+	selectedEpisode int,
+	tmdbSeason *tmdb.SeasonDetails,
+	tvdbEpisodes []api.TVDBEpisodeMetadata,
+	observedTVmaze *tvmaze.EpisodeData,
+	lookupTVmazeFinale func(finaleEpisode int) (*tvmaze.EpisodeData, error),
+	providerIdentityConflict bool,
+) api.SeasonFinaleEvidence {
+	if season <= 0 || tmdbSeason == nil {
+		return api.SeasonFinaleEvidence{}
+	}
+	var finaleEp int
+	var finaleDate string
+	result := func(status api.MetadataEvidenceStatus, source, reason string) api.SeasonFinaleEvidence {
+		return api.SeasonFinaleEvidence{
+			Status:  status,
+			Season:  season,
+			Episode: finaleEp,
+			AirDate: finaleDate,
+			Source:  source,
+			Reason:  reason,
+		}
+	}
+	if len(tmdbSeason.Episodes) == 0 {
+		return result(api.MetadataEvidenceStatusUnavailable, "tmdb", "TMDB season details contain no episodes")
+	}
+	if providerIdentityConflict {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "selected series provider identities conflict")
+	}
+	if tmdbSeason.SeasonNumber != season {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "TMDB season details do not match the selected season")
+	}
+	var finales []tmdb.SeasonEpisode
+	for _, ep := range tmdbSeason.Episodes {
+		if ep.SeasonNumber != 0 && ep.SeasonNumber != season {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb", "TMDB season details include episodes from another season")
+		}
+		if strings.EqualFold(strings.TrimSpace(ep.EpisodeType), "finale") {
+			finales = append(finales, ep)
+		}
+	}
+	if len(finales) == 0 {
+		return result(api.MetadataEvidenceStatusPartial, "tmdb", "no confirmed season finale marker in TMDB season metadata")
+	}
+	if len(finales) > 1 {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "multiple episodes are marked as season finale")
+	}
+	finale := finales[0]
+	if finale.EpisodeNumber <= 0 {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "confirmed season finale has an invalid episode number")
+	}
+	finaleEp = finale.EpisodeNumber
+	parsedFinaleDate, err := time.Parse("2006-01-02", strings.TrimSpace(finale.AirDate))
+	if err != nil {
+		return result(api.MetadataEvidenceStatusPartial, "tmdb", "confirmed season finale has no valid air date")
+	}
+	finaleDate = strings.TrimSpace(finale.AirDate)
+	if selectedEpisode > finaleEp {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb", "selected episode is numbered after the TMDB-marked season finale")
+	}
+	for _, ep := range tmdbSeason.Episodes {
+		if ep.EpisodeNumber > finaleEp {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb", "season lists episodes after the marked finale")
+		}
+		if epDate, epErr := time.Parse("2006-01-02", strings.TrimSpace(ep.AirDate)); epErr == nil && epDate.After(parsedFinaleDate) {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb", "another episode in the season airs after the marked finale")
+		}
+	}
+	for _, ep := range tvdbEpisodes {
+		if ep.SeasonNumber != season {
+			continue
+		}
+		if ep.EpisodeNumber > finaleEp {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvdb", "TVDB lists episodes after the TMDB-marked season finale")
+		}
+		if tvdbDate := strings.TrimSpace(ep.EpisodeAired); tvdbDate != "" {
+			if parsedTVDBDate, tvdbErr := time.Parse("2006-01-02", tvdbDate); tvdbErr == nil {
+				if ep.EpisodeNumber == finaleEp && tvdbDate != finaleDate {
+					return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvdb", "TMDB and TVDB disagree on the season finale air date")
+				}
+				if parsedTVDBDate.After(parsedFinaleDate) {
+					return result(
+						api.MetadataEvidenceStatusContradictory,
+						"tmdb+tvdb",
+						"TVDB lists an episode in the season airing after the TMDB-marked season finale",
+					)
+				}
+			}
+		}
+	}
+	var tvmazeEp *tvmaze.EpisodeData
+	if observedTVmaze != nil && observedTVmaze.SeasonNumber == season {
+		if observedTVmaze.EpisodeNumber > finaleEp {
+			return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "TVmaze lists an episode after the TMDB-marked season finale")
+		}
+		if obsDate, obsErr := time.Parse("2006-01-02", strings.TrimSpace(observedTVmaze.AirDate)); obsErr == nil && obsDate.After(parsedFinaleDate) {
+			return result(
+				api.MetadataEvidenceStatusContradictory,
+				"tmdb+tvmaze",
+				"TVmaze lists an episode in the season airing after the TMDB-marked season finale",
+			)
+		}
+		if observedTVmaze.EpisodeNumber == finaleEp {
+			tvmazeEp = observedTVmaze
+		}
+	}
+	if tvmazeEp == nil {
+		if lookupTVmazeFinale == nil {
+			return result(api.MetadataEvidenceStatusPartial, "tmdb", "date-only TMDB finale evidence lacks an exact provider air timestamp")
+		}
+		tvmazeEp, err = lookupTVmazeFinale(finaleEp)
+		if err != nil || tvmazeEp == nil {
+			return result(api.MetadataEvidenceStatusPartial, "tmdb", "exact provider air timestamp for the season finale is unavailable")
+		}
+	}
+	if tvmazeEp.SeasonNumber != season || tvmazeEp.EpisodeNumber != finaleEp {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "TVmaze episode coordinates do not match the confirmed season finale")
+	}
+	if tvmazeDate := strings.TrimSpace(tvmazeEp.AirDate); tvmazeDate != "" && tvmazeDate != finaleDate {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "TMDB and TVmaze disagree on the season finale air date")
+	}
+	airedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(tvmazeEp.AirStamp))
+	if err != nil {
+		return result(api.MetadataEvidenceStatusPartial, "tmdb+tvmaze", "confirmed season finale has no exact provider air timestamp")
+	}
+	// Any local time on finaleDate in UTC-12..UTC+14 falls within [-14h, +36h] of finaleDate 00:00:00Z.
+	airedUTC := airedAt.UTC()
+	if airedUTC.Before(parsedFinaleDate.Add(-14*time.Hour)) || airedUTC.After(parsedFinaleDate.Add(36*time.Hour)) {
+		return result(api.MetadataEvidenceStatusContradictory, "tmdb+tvmaze", "provider air timestamp conflicts with the confirmed season finale air date")
+	}
+	if observedTVmaze != nil && observedTVmaze.SeasonNumber == season {
+		if obsAiredAt, obsErr := time.Parse(time.RFC3339, strings.TrimSpace(observedTVmaze.AirStamp)); obsErr == nil && obsAiredAt.After(airedUTC) {
+			return result(
+				api.MetadataEvidenceStatusContradictory,
+				"tmdb+tvmaze",
+				"TVmaze lists an episode in the season airing after the TMDB-marked season finale",
+			)
+		}
+	}
+	complete := result(api.MetadataEvidenceStatusComplete, "tmdb+tvmaze", "")
+	complete.AiredAt = airedUTC.Format(time.RFC3339)
+	return complete
 }

@@ -16,6 +16,15 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
+var ascReportedName = regexp.MustCompile(`(?m)^Complete name[ \t]*:[ \t]*(.+)$`)
+
+func ascUploadMediaInfo(report string) string {
+	return strings.TrimSpace(ascReportedName.ReplaceAllStringFunc(report, func(line string) string {
+		name := strings.TrimSpace(ascReportedName.FindStringSubmatch(line)[1])
+		return "Complete name : " + name[strings.LastIndexAny(name, `/\`)+1:]
+	}))
+}
+
 func resolveResolution(meta api.UploadSubject) map[string]string {
 	if strings.EqualFold(strings.TrimSpace(meta.DiscType), "BDMV") {
 		heightStr := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(meta.Release.Resolution), "p"), "i")

@@ -307,7 +307,7 @@ func TestDVLStructuredReleaseNamePolicy(t *testing.T) {
 			want:      "Example Movie JAPANESE PAL DVD REMUX DD 2.0-GRP",
 		},
 		{
-			name: "DVD disc places foreign language before region and system",
+			name: "DVD disc orders region and system without language marker",
 			request: api.ReleaseNameRequest{
 				Category:   "MOVIE",
 				Type:       "DISC",
@@ -321,10 +321,10 @@ func TestDVLStructuredReleaseNamePolicy(t *testing.T) {
 				Audio:      "LPCM 2.0",
 			},
 			languages: []string{"Japanese"},
-			want:      "Example Movie 1977 JAPANESE USA NTSC DVD9 LPCM 2.0",
+			want:      "Example Movie 1977 USA NTSC DVD9 LPCM 2.0",
 		},
 		{
-			name: "DVD disc places foreign language before visible PAL system and source",
+			name: "DVD disc orders visible PAL system and source without language marker",
 			request: api.ReleaseNameRequest{
 				Category:   "MOVIE",
 				Type:       "DISC",
@@ -337,10 +337,10 @@ func TestDVLStructuredReleaseNamePolicy(t *testing.T) {
 				Tag:        "-GRP",
 			},
 			languages: []string{"Japanese"},
-			want:      "Example Movie 1977 JAPANESE PAL DVD LPCM 2.0-GRP",
+			want:      "Example Movie 1977 PAL DVD LPCM 2.0-GRP",
 		},
 		{
-			name: "DVD disc places foreign language before visible NTSC system and source",
+			name: "DVD disc orders visible NTSC system and source without language marker",
 			request: api.ReleaseNameRequest{
 				Category:   "MOVIE",
 				Type:       "DISC",
@@ -353,7 +353,7 @@ func TestDVLStructuredReleaseNamePolicy(t *testing.T) {
 				Tag:        "-GRP",
 			},
 			languages: []string{"Japanese"},
-			want:      "Example Movie 1977 JAPANESE NTSC DVD LPCM 2.0-GRP",
+			want:      "Example Movie 1977 NTSC DVD LPCM 2.0-GRP",
 		},
 		{
 			name: "TV DVD encode retains episode attachment while becoming a rip",
@@ -457,7 +457,7 @@ func TestDVLStructuredReleaseNamePolicyPreservesOpaqueAndManualNames(t *testing.
 	markDVLGeneratedComponentManual(t, manualDisc.GeneratedName, api.NameRoleSource, true)
 	markDVLGeneratedComponentManual(t, manualDisc.GeneratedName, api.NameRoleDVDSystem, false)
 	manualDisc.ReleaseName = manualDisc.GeneratedName.Render().Name
-	if got, want := dvlReviewedName(t, manualDisc, nil), "Example Movie 1997 JAPANESE DVD DVD9 DD 5.1-GRP"; got != want {
+	if got, want := dvlReviewedName(t, manualDisc, nil), "Example Movie 1997 DVD DVD9 DD 5.1-GRP"; got != want {
 		t.Fatalf("manual DVD source name = %q, want %q", got, want)
 	}
 

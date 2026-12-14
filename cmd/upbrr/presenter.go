@@ -34,22 +34,24 @@ const (
 // cliPrompt carries detached evidence and the identities needed to correlate an
 // answer. The workflow driver retains authority and validates returned identities.
 type cliPrompt struct {
-	ID         uint64
-	WorkflowID api.WorkflowID
-	Revision   api.WorkflowRevision
-	ActionID   api.RequiredActionID
-	Kind       cliPromptKind
-	Question   string
-	Evidence   string
-	Help       string
-	DefaultYes bool
-	Required   bool
-	Options    []cliPromptOption
+	ID               uint64
+	WorkflowID       api.WorkflowID
+	Revision         api.WorkflowRevision
+	ActionID         api.RequiredActionID
+	Kind             cliPromptKind
+	Question         string
+	Evidence         string
+	Help             string
+	DefaultYes       bool
+	Required         bool
+	Options          []cliPromptOption
+	HidePlainOptions bool
+	NumberedOptions  bool
 }
 
 // cliPromptOption separates a display label from the exact value returned to
 // the existing workflow answer parser.
-type cliPromptOption struct{ Label, Value string }
+type cliPromptOption struct{ Label, Value, Detail string }
 
 type cliAnswer struct {
 	ID         uint64
@@ -203,11 +205,18 @@ func cliPlainPromptText(prompt cliPrompt) string {
 			text.WriteByte('\n')
 		}
 	}
-	for _, option := range prompt.Options {
-		if option.Label == option.Value {
-			fmt.Fprintf(&text, "  %s\n", safeTerminalText(option.Label))
-		} else {
-			fmt.Fprintf(&text, "  %s. %s\n", safeTerminalText(option.Value), safeTerminalText(option.Label))
+	if !prompt.HidePlainOptions {
+		for _, option := range prompt.Options {
+			if option.Label == option.Value {
+				fmt.Fprintf(&text, "  %s\n", safeTerminalText(option.Label))
+			} else {
+				fmt.Fprintf(&text, "  %s. %s\n", safeTerminalText(option.Value), safeTerminalText(option.Label))
+			}
+			if option.Detail != "" {
+				for line := range strings.SplitSeq(safeTerminalText(option.Detail), "\n") {
+					fmt.Fprintf(&text, "     %s\n", line)
+				}
+			}
 		}
 	}
 	text.WriteString(safeTerminalText(prompt.Question))
@@ -294,6 +303,7 @@ func safeCLIPrompt(prompt cliPrompt) cliPrompt {
 	prompt.Options = slices.Clone(prompt.Options)
 	for i := range prompt.Options {
 		prompt.Options[i].Label = safeTerminalText(prompt.Options[i].Label)
+		prompt.Options[i].Detail = safeTerminalText(prompt.Options[i].Detail)
 	}
 	return prompt
 }

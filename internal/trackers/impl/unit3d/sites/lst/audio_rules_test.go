@@ -28,6 +28,27 @@ func TestAudioTierMatrix(t *testing.T) {
 				channels: 6,
 			},
 			{
+				name:     "lossy xHE-AAC",
+				codec:    "xHE-AAC",
+				layout:   "5.1",
+				channels: 6,
+			},
+			{
+				name:     "DTS-HD HRA not lossy",
+				codec:    "DTS-HD HRA",
+				layout:   "5.1",
+				channels: 6,
+				wantHD:   true,
+			},
+			{
+				name:     "DTS-HD HRA commentary",
+				codec:    "DTS-HD HRA",
+				layout:   "2.0",
+				channels: 2,
+				role:     api.AudioRoleCommentary,
+				wantHD:   true,
+			},
+			{
 				name:     "stereo FLAC",
 				codec:    "FLAC",
 				layout:   "2.0",

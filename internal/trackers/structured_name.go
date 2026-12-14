@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -50,6 +51,9 @@ type StructuredNamePolicy struct {
 	Mandatory func(*NameEditor, api.UploadSubject, config.TrackerConfig) error
 	Authority []NameAuthority
 	Opaque    OpaqueNameMode
+	// MandatoryWhen optionally scopes mandatory naming. Before replacing an opaque
+	// name, it receives the provider-resolved document and primary title when available.
+	MandatoryWhen func(api.UploadSubject, string) bool
 	// Separator is empty for spaces, or "." for dotted tracker names.
 	Separator string
 	// ExactName selects an existing authoritative name, such as a questionnaire
@@ -96,6 +100,7 @@ func (e *NameRuleError) Error() string {
 // or undeclared authority; unknown roles fail in either mode.
 type NameEditor struct {
 	document  *api.ReleaseNameDocument
+	separator string
 	mandatory bool
 	authority []NameAuthority
 	rule      string
@@ -371,6 +376,9 @@ func validateStructuredNamePolicy(policy *StructuredNamePolicy) error {
 	if (policy.Mandatory == nil) != (len(policy.Authority) == 0) {
 		return errors.New("mandatory callback and authority must be declared together")
 	}
+	if policy.MandatoryWhen != nil && policy.Mandatory == nil {
+		return errors.New("mandatory predicate requires a mandatory callback")
+	}
 	seen := make(map[NameAuthority]bool)
 	for _, authority := range policy.Authority {
 		if !authority.Role.Valid() || (authority.Aspect != NamePresence && authority.Aspect != NameValue && authority.Aspect != NameOrder) || seen[authority] {
@@ -411,8 +419,20 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 		}
 		opaque = opaque || strings.TrimSpace(subject.ReleaseName) != document.Render().Name
 	}
+	mandatory := policy.Mandatory != nil && (policy.MandatoryWhen == nil || policy.MandatoryWhen(subject, ""))
+	if opaque && policy.MandatoryWhen != nil && policy.Opaque == OpaqueNameRebuild && document != nil {
+		probe := &NameEditor{document: document.Clone(), rule: binding.ID}
+		if err := applyTitleProvider(probe, subject, binding.TitleProvider); err == nil {
+			title, _ := probe.Component(api.NameRoleTitle)
+			probeSubject := subject
+			probeSubject.GeneratedName = probe.document
+			mandatory = policy.MandatoryWhen(probeSubject, title.Value)
+		} else if mandatory {
+			return ResolvedReleaseNames{}, err
+		}
+	}
 	if opaque {
-		if policy.Mandatory == nil {
+		if !mandatory {
 			name := canonicalProjectionName(subject)
 			if exactName != "" {
 				name = exactName
@@ -470,6 +490,7 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 	}
 	editor := &NameEditor{
 		document:  document.Clone(),
+		separator: policy.Separator,
 		rule:      binding.ID,
 		authority: policy.Authority,
 	}
@@ -481,21 +502,32 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 		if err := editor.Omit(api.NameRoleEpisodeTitle); err != nil {
 			return ResolvedReleaseNames{}, err
 		}
+	} else {
+		restoreGeneratedEpisodeTitle(document, editor.document, subject)
 	}
 	if policy.Defaults != nil {
 		if err := policy.Defaults(editor, subject, input.TrackerConfig); err != nil {
 			return ResolvedReleaseNames{}, err
 		}
 	}
+	// Full discs carry no automatic audio language markers; manual components stay.
+	if IsFullDiscUpload(subject.DiscType, subject.Type) {
+		for _, role := range []api.ReleaseNameRole{api.NameRoleDualAudio, api.NameRoleDubbed, api.NameRoleLanguageMarker} {
+			if err := editor.Omit(role); err != nil {
+				return ResolvedReleaseNames{}, err
+			}
+		}
+	}
 	if err := normalizeProviderName(editor, subject, binding.TitleProvider); err != nil {
 		return ResolvedReleaseNames{}, err
 	}
 	editor.mandatory = true
-	if policy.Mandatory != nil {
+	if mandatory {
 		if err := policy.Mandatory(editor, subject, input.TrackerConfig); err != nil {
 			return ResolvedReleaseNames{}, err
 		}
 	}
+	editor.OmitRepeatedEpisodeTitle()
 	if err := editor.document.Validate(); err != nil {
 		return ResolvedReleaseNames{}, fmt.Errorf("tracker name: %w", err)
 	}
@@ -508,6 +540,68 @@ func resolveStructuredNames(input ReleaseNameInput, binding ReleaseNamePolicyBin
 		resolved.Duplicate = policy.Search(searchSubject, input.TrackerConfig)
 	}
 	return resolved, nil
+}
+
+func restoreGeneratedEpisodeTitle(original, projected *api.ReleaseNameDocument, subject api.UploadSubject) {
+	if !layoutSupportsEpisodeTitle(original, subject) {
+		return
+	}
+	episode, ok := original.Component(api.NameRoleEpisodeTitle)
+	if ok && !episode.Present && !episode.Manual && episodeTitleRepeatsDocument(original, episode.Value, "") {
+		for i := range projected.Components {
+			if projected.Components[i].Role == api.NameRoleEpisodeTitle {
+				projected.Components[i].Present = true
+				return
+			}
+		}
+	}
+}
+
+func layoutSupportsEpisodeTitle(document *api.ReleaseNameDocument, subject api.UploadSubject) bool {
+	if subject.Identity.Category == api.CanonicalCategoryMovie {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(subject.Type), "DISC") || strings.EqualFold(strings.TrimSpace(subject.Type), "DVDRIP") {
+		return false
+	}
+	if format, ok := document.Component(api.NameRoleVideoFormat); ok {
+		value := firstProjectionValue(format.Value, format.AvailableValue)
+		if strings.EqualFold(value, "DISC") || strings.EqualFold(value, "DVDRip") {
+			return false
+		}
+	}
+	return true
+}
+
+// OmitRepeatedEpisodeTitle compares automatic episode titles to the visible titles.
+func (e *NameEditor) OmitRepeatedEpisodeTitle() {
+	document := e.document
+	for i := range document.Components {
+		component := &document.Components[i]
+		if component.Role == api.NameRoleEpisodeTitle && component.Present && !component.Manual {
+			component.Present = !episodeTitleRepeatsDocument(document, component.Value, e.separator)
+			return
+		}
+	}
+}
+
+func episodeTitleRepeatsDocument(document *api.ReleaseNameDocument, episode, separator string) bool {
+	number, _ := document.Component(api.NameRoleEpisode)
+	dailyDate, _ := document.Component(api.NameRoleDailyDate)
+	if number.Value == "" || dailyDate.Present {
+		return false
+	}
+	title, _ := document.Component(api.NameRoleTitle)
+	alternate, _ := document.Component(api.NameRoleAlternateTitle)
+	if !alternate.Present {
+		alternate.Value = ""
+	} else if separator == "." {
+		if marker, value, ok := strings.Cut(alternate.Value, "."); ok && strings.EqualFold(marker, "AKA") {
+			// Let the shared comparison strip the marker once, as it does before formatting.
+			alternate.Value = marker + " " + value
+		}
+	}
+	return title.Present && metautil.EpisodeTitleRepeatsName(episode, title.Value, alternate.Value)
 }
 
 func applyStructuredMovieYear(document *api.ReleaseNameDocument, subject api.UploadSubject, provider api.IdentityProvider) {

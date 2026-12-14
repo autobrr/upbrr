@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/autobrr/upbrr/internal/config"
 )
 
 func TestSplitTrailingSourceAudioSpoilerPreservesNestedComparison(t *testing.T) {
@@ -30,6 +32,33 @@ func TestSplitTrailingSourceAudioSpoilerPreservesNestedComparison(t *testing.T) 
 	body, audio = SplitTrailingSourceAudioSpoiler(description + "\n\n" + generated + "\n\n" + hdr)
 	if body != description || audio != generated+"\n\n"+hdr {
 		t.Fatalf("combined analysis blocks split incorrectly: %q %q", body, audio)
+	}
+	generatedComparison := "[spoiler=source_comparisons]\n[comparison=Source, Encode]\nsource.png\nencode.png\n[/comparison]\n[/spoiler]"
+	body, audio = SplitTrailingSourceAudioSpoiler(description + "\n\n" + generated + "\n\n" + hdr + "\n\n" + generatedComparison)
+	if body != description+"\n\n"+generatedComparison || audio != generated+"\n\n"+hdr {
+		t.Fatalf("analysis preceding a generated comparison split incorrectly: %q %q", body, audio)
+	}
+}
+
+func TestAnalysisLayoutReadsLegacyOrderAndVisibility(t *testing.T) {
+	parts := []Section{
+		{ID: config.DescriptionAudioPlots, Text: "Audio"},
+		{ID: config.DescriptionHDRPlots, Text: "HDR"},
+		{ID: "kept", Text: "Notes"},
+		{ID: "screenshots", Text: "Gallery"},
+	}
+	defaults := config.DescriptionSettingsConfig{
+		SectionOrder: config.DescriptionSectionOrder{"screenshots", "audio_analysis"},
+	}
+	if got := FormatSections(parts, defaults); got != "Gallery\n\nNotes\n\nAudio\n\nHDR" {
+		t.Fatalf("legacy analysis order rendered %q", got)
+	}
+	defaults.ItemOptions = map[string]config.DescriptionItemOptions{
+		"audio_analysis":             {Hidden: true},
+		config.DescriptionAudioPlots: {},
+	}
+	if got := FormatSections(parts, defaults); got != "Gallery\n\nNotes\n\nAudio" {
+		t.Fatalf("audio visibility override with HDR inheriting the legacy setting rendered %q", got)
 	}
 }
 
@@ -174,6 +203,15 @@ func TestRenderCodeBlocksPreservesLiteralPlaceholderLikeText(t *testing.T) {
 		if !strings.Contains(rendered, expected) {
 			t.Fatalf("expected rendered output to contain %q, got %q", expected, rendered)
 		}
+	}
+}
+
+func TestMapOutsideLiteralBlocksRescansInterleavedTags(t *testing.T) {
+	// The first [code] candidate starts inside [pre], and the second inside an HTML attribute.
+	input := `a [pre][code]b[/pre] c[/code] <i title="[code]d">e[/code]</i> [noparse]f[/noparse] [code]g[/code] h [pre]i[/pre] j`
+	want := `A [pre][code]b[/pre] C[/CODE] <I TITLE="[CODE]D">E[/CODE]</I> [noparse]f[/noparse] [code]g[/code] H [pre]i[/pre] J`
+	if got := MapOutsideLiteralBlocks(input, strings.ToUpper); got != want {
+		t.Fatalf("unexpected literal boundaries:\n got %q\nwant %q", got, want)
 	}
 }
 

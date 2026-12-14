@@ -490,7 +490,7 @@ exit $LASTEXITCODE
   } finally { Stop-OwnedProcess $closedInput }
   $runnerText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run.ps1') -Raw
   Assert-Check ($runnerText.Contains("if (`$Suite -eq 'Input')") -and $runnerText.Contains('$SkipDupes = $true') -and $runnerText.Contains("'input_ready'")) 'input_suite_normalization_or_goal_missing'
-  Assert-Check ($runnerText.Contains('lanes = [object[]]$browserLanes') -and $runnerText.Contains('$browserHandoff.lanes = [object[]]@($lane)')) 'browser_handoff_array_contract_missing'
+  Assert-Check ($runnerText.Contains('lanes = [object[]]$checkLanes') -and $runnerText.Contains('$checkHandoff.lanes = [object[]]@($lane)')) 'browser_handoff_array_contract_missing'
   foreach ($laneCount in @(0, 1, 2)) {
     $fixtureLanes = [object[]]@()
     if ($laneCount -ge 1) { $fixtureLanes += @{ laneId = 'lane-1' } }
@@ -640,11 +640,6 @@ exit $LASTEXITCODE
     $malformedResult = Compare-InputParityFixture 'malformed-identifier' $baselineInput $malformed
     Assert-Check (-not $malformedResult.matches -and -not $malformedResult.validIdentifiers) 'cli_input_malformed_identifier_passed'
   }
-  $inputBrowserText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'browser/input.spec.cjs') -Raw
-  $inputBrowserFields = @([regex]::Matches($inputBrowserText, "'((?:identity|release_name|metadata)\.[a-z_]+)'") | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
-  Assert-Check ($inputBrowserFields.Count -eq 45) 'input_browser_field_inventory_changed'
-  Assert-Check ($inputBrowserText.Contains('current.corrections?.corrections') -and -not $inputBrowserText.Contains('explicitCorrectionFields')) 'input_browser_did_not_use_persisted_corrections'
-  Assert-Check ($inputBrowserText.Contains("body.goal !== 'input_ready'") -and $inputBrowserText.Contains("input_browser_crossed_effect_boundary")) 'input_browser_boundary_spy_missing'
   $priorRun = $script:Run
   $script:Results = @()
   $inputLane = @{ laneId = 'lane-input'; caseId = 'INPUT'; trackerIds = @('BLU', 'LST'); sat = $true; expectedIdentity = @{}; preparation = @{ Search = @{ Skip = $true } } }
@@ -779,7 +774,7 @@ exit $LASTEXITCODE
       Assert-Check ($rows.Count -eq 1 -and $rows[0].status -eq 'pass') 'browser_phase_retry_retains_obsolete_result'
     }
   }
-  foreach ($stage in @('embedded_browser', 'hosted_preview', 'image_host', 'dry_run')) {
+  foreach ($stage in @('embedded_runtime', 'hosted_preview', 'image_host', 'dry_run')) {
     Add-Result '' '' $stage 'fail' 'previous_attempt_failed'
     Add-Result '' '' $stage 'pass' 'retry_succeeded'
     Assert-Check (@($script:Results | Where-Object { -not $_.laneId -and $_.stage -eq $stage -and $_.status -ne 'pass' }).Count -eq 0) 'global_retry_retains_obsolete_result'
@@ -970,23 +965,23 @@ exit $LASTEXITCODE
   $originalProcess = ${function:Invoke-OwnedProcess}
   $requestsBeforeBrowser = $script:RequestCount
   function Invoke-OwnedProcess {
-    Write-PrivateJson (Join-Path $script:RunDir 'browser-requests.private.json') @{ requests = 3 }
-    Write-PrivateJson (Join-Path $script:RunDir 'browser-results.json') @{ results = @(@{ caseId = 'MOV-1080-WEB'; laneId = 'lane-0001'; stage = 'synthetic_browser_evidence'; status = 'pass'; reason = 'completed_before_failure' }) }
+    Write-PrivateJson (Join-Path $script:RunDir 'checks-requests.private.json') @{ requests = 3 }
+    Write-PrivateJson (Join-Path $script:RunDir 'checks-results.json') @{ results = @(@{ caseId = 'MOV-1080-WEB'; laneId = 'lane-0001'; stage = 'synthetic_browser_evidence'; status = 'pass'; reason = 'completed_before_failure' }) }
     throw 'synthetic_browser_failed'
   }
   try {
     $browserFailed = $false
-    try { Invoke-BrowserCheck | Out-Null } catch { $browserFailed = $_.Exception.Message -eq 'synthetic_browser_failed' }
+    try { Invoke-LiveCheck | Out-Null } catch { $browserFailed = $_.Exception.Message -eq 'synthetic_browser_failed' }
     Assert-Check ($browserFailed -and $script:RequestCount -eq $requestsBeforeBrowser + 3) 'failed_browser_budget_lost'
     Assert-Check (@($script:Results | Where-Object stage -EQ 'synthetic_browser_evidence').Count -eq 1) 'failed_browser_evidence_lost'
     Add-Result 'MOV-1080-WEB' 'lane-0001' 'screenshot_cancellation' 'needs_input' 'typed_action_required' @{ browserPhase = 'local' }
     Add-Result 'MOV-1080-WEB' 'lane-0001' 'screenshot_lifecycle_restore' 'needs_input' 'typed_action_required' @{ browserPhase = 'local' }
     Add-Result 'MOV-1080-WEB' 'lane-0001' 'hosted_preview' 'pass' 'hosted_checked' @{ browserPhase = 'hosted' }
     function Invoke-OwnedProcess {
-      Write-PrivateJson (Join-Path $script:RunDir 'browser-requests.private.json') @{ requests = 2 }
-      Write-PrivateJson (Join-Path $script:RunDir 'browser-results.json') @{ results = @(@{ caseId = 'MOV-1080-WEB'; laneId = 'lane-0001'; stage = 'screenshot_delete_recapture'; status = 'not_applicable'; reason = 'covered_in_another_lane' }) }
+      Write-PrivateJson (Join-Path $script:RunDir 'checks-requests.private.json') @{ requests = 2 }
+      Write-PrivateJson (Join-Path $script:RunDir 'checks-results.json') @{ results = @(@{ caseId = 'MOV-1080-WEB'; laneId = 'lane-0001'; stage = 'screenshot_delete_recapture'; status = 'not_applicable'; reason = 'covered_in_another_lane' }) }
     }
-    Invoke-BrowserCheck | Out-Null
+    Invoke-LiveCheck | Out-Null
     $localRows = @($script:Results | Where-Object { $_.evidence.browserPhase -eq 'local' })
     Assert-Check ($localRows.Count -eq 1 -and $localRows[0].stage -eq 'screenshot_delete_recapture') 'browser_retry_retains_omitted_previous_stages'
     Assert-Check (@($script:Results | Where-Object { $_.laneId -eq 'lane-0001' -and $_.evidence.browserPhase -eq 'hosted' -and $_.stage -eq 'hosted_preview' }).Count -eq 1) 'browser_retry_erases_another_phase'
@@ -1119,7 +1114,7 @@ exit $LASTEXITCODE
   }
   Write-Host 'PASS: cleanup failures remain unresolved; terminal resume preserves manifests, reports, and results without starting a runtime.'
   & (Join-Path $PSScriptRoot 'validate-images.ps1') -ValidationDir $validationDir
-  Write-Host 'PASS: corpus/stat/process/policy checks; ordered partial tracker scope and per-case unavailable evidence; explicit/empty scope blocking; bounded continuation; feedback restart/rebind; failed browser budget/evidence retained; sanitized duplicate evidence; authenticated HTTP 202 upload polled to completion.'
+  Write-Host 'PASS: corpus/stat/process/policy checks; ordered partial tracker scope and per-case unavailable evidence; explicit/empty scope blocking; bounded continuation; feedback restart/rebind; failed integration budget/evidence retained; sanitized duplicate evidence; authenticated HTTP 202 upload polled to completion.'
 } finally {
   $checked = Assert-PrivatePath $validationDir (Join-Path $root 'validation')
   Remove-Item -LiteralPath $checked -Recurse -Force

@@ -28,6 +28,40 @@ func migrateAddReusableDescriptions(ctx context.Context, exec migrationExecutor)
 	return nil
 }
 
+// Capture the last persisted defaults for checking old reuse hashes after a settings save.
+func migrateSnapshotLegacyDescriptionDefaults(ctx context.Context, exec migrationExecutor) error {
+	if _, err := exec.ExecContext(ctx, `CREATE TABLE legacy_description_defaults (data_json TEXT NOT NULL)`); err != nil {
+		return fmt.Errorf("db: create legacy description defaults: %w", err)
+	}
+	if exists, err := tableExists(ctx, exec, "config_settings"); err != nil || !exists {
+		return err
+	}
+	if _, err := exec.ExecContext(ctx, `
+		INSERT INTO legacy_description_defaults (data_json)
+		SELECT COALESCE((SELECT data FROM config_settings WHERE section = 'Description'), '{}')
+		WHERE EXISTS (SELECT 1 FROM description_reusable)
+	`); err != nil {
+		return fmt.Errorf("db: snapshot legacy description defaults: %w", err)
+	}
+	return nil
+}
+
+// LoadLegacyDescriptionDefaults returns the description settings captured at upgrade.
+func (r *SQLiteRepository) LoadLegacyDescriptionDefaults(ctx context.Context) ([]byte, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("db: repository not initialized")
+	}
+	var payload []byte
+	err := r.db.QueryRowContext(ctx, `SELECT data_json FROM legacy_description_defaults`).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("db: load legacy description defaults: %w", err)
+	}
+	return payload, nil
+}
+
 func saveReusableDescriptionTx(
 	ctx context.Context,
 	tx *sql.Tx,

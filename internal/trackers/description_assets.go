@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"maps"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,12 +54,81 @@ func PreparedDescriptionAssets(prepared *DescriptionAssets) (DescriptionAssets, 
 	return assets, nil
 }
 
+// DiscDescriptionLayoutProvider identifies a tracker that renders its own
+// complete per-disc layout instead of the shared additional-disc sections.
+type DiscDescriptionLayoutProvider interface {
+	UsesOwnDiscDescriptionLayout() bool
+}
+
+func (s *Service) withAdditionalDiscReports(tracker string, meta api.UploadSubject, assets *DescriptionAssets) *DescriptionAssets {
+	if len(meta.Disc.Items) < 2 || !strings.EqualFold(strings.TrimSpace(meta.DiscType), "BDMV") || assets != nil && assets.Final {
+		return assets
+	}
+	mode, _ := s.registry.LookupUploadContentMode(tracker)
+	if !mode.UsesDescription() {
+		return assets
+	}
+	definition, _ := s.registry.Lookup(tracker)
+	if layout, ok := definition.(DiscDescriptionLayoutProvider); ok && layout.UsesOwnDiscDescriptionLayout() {
+		return assets
+	}
+
+	var existing map[string]bool
+	var savedText string
+	if assets != nil && assets.Description != "" {
+		existing = make(map[string]bool)
+		// Named reports own their disc and must not also count as unnamed matches.
+		savedText = normalizeDiscReportText(additionalDiscReportPattern.ReplaceAllString(assets.Description, "\x00"))
+		for _, block := range additionalDiscReportPattern.FindAllStringSubmatch(assets.Description, -1) {
+			existing[block[1]] = true
+		}
+	}
+	usedMatches := make(map[string]int)
+	blocks := make([]string, 0, len(meta.Disc.Items)-1)
+	for i, disc := range meta.Disc.Items[1:] {
+		number := strconv.Itoa(i + 2)
+		if existing[number] {
+			continue
+		}
+		text := (api.DiscFacts{Items: []api.DiscItemFacts{disc}}).AggregateSummary()
+		if text == "" {
+			continue
+		}
+		if key := normalizeDiscReportText(text); key != "" && usedMatches[key] < strings.Count(savedText, key) {
+			usedMatches[key]++
+			continue
+		}
+		blocks = append(blocks, fmt.Sprintf("[spoiler=BDInfo - Disc %s][code]%s[/code][/spoiler]", number, strings.ReplaceAll(text, "[", "&#91;")))
+	}
+	if len(blocks) == 0 {
+		return assets
+	}
+	var out DescriptionAssets
+	if assets != nil {
+		out = *assets
+	}
+	// Keep trailing analysis sections at the end for tracker builders that move them.
+	if out.Description != "" {
+		blocks = append(blocks, out.Description)
+	}
+	out.Description = strings.Join(blocks, "\n\n")
+	return &out
+}
+
+var additionalDiscReportPattern = regexp.MustCompile(`(?is)\[(?:spoiler|hide)=BDInfo - Disc ([0-9]+)\].*?\[/(?:spoiler|hide)\]`)
+
+var discReportLineBreaks = strings.NewReplacer("<br>", " ", "<br/>", " ", "<br />", " ")
+
+// Some descriptions remove BBCode wrappers and escape reports as HTML.
+func normalizeDiscReportText(value string) string {
+	value = html.UnescapeString(html.UnescapeString(value))
+	return strings.Join(strings.Fields(discReportLineBreaks.Replace(value)), " ")
+}
+
 var embeddedNFOBlockPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\[(?:center|align=center)\]\s*\[spoiler=.*? nfo:\]\[code\].*?\[/code\]\[/spoiler\]\s*\[/(?:center|align)\]`),
 	regexp.MustCompile(`(?is)\[hide=(?:Scene|FraMeSToR) NFO:\]\[pre\].*?\[/pre\]\[/hide\]`),
 }
-
-var descriptionSpacingPattern = regexp.MustCompile(`\n{3,}`)
 
 var defaultSignaturePattern = regexp.MustCompile(
 	`(?is)\[(?:right|align=right)\]\s*\[url=https://github\.com/(?:Audionut|autobrr)/upbrr\].*?\[/url\]\s*\[/(?:right|align)\]`,
@@ -211,6 +282,10 @@ func resolveDescriptionAssets(
 	if registry == nil {
 		registry = preloadedRegistry(preloaded)
 	}
+	localOnly := meta.ExactMedia != nil && usesLocalScreenshots(registry, tracker)
+	if localOnly {
+		meta.ExactMedia = localDescriptionMedia(meta.ExactMedia)
+	}
 	if err := ctx.Err(); err != nil {
 		return DescriptionAssets{}, fmt.Errorf("trackers: resolve description assets canceled: %w", err)
 	}
@@ -246,9 +321,17 @@ func resolveDescriptionAssets(
 	}
 
 	description, overridden, final := resolveTrackerDescription(ctx, tracker, meta, repo, logger, preloaded, registry)
-	slots, screenshots, err := resolveDescriptionScreenshots(ctx, tracker, meta, repo, logger, preloaded, registry)
-	if err != nil {
-		return DescriptionAssets{}, fmt.Errorf("trackers: resolve required description screenshots: %w", err)
+	var slots []api.ScreenshotSlot
+	var screenshots []api.ScreenshotImage
+	if localOnly {
+		// Shared preload slots can contain hosted variants for another tracker.
+		screenshots = meta.ExactMedia.Screenshots
+	} else {
+		var err error
+		slots, screenshots, err = resolveDescriptionScreenshots(ctx, tracker, meta, repo, logger, preloaded, registry)
+		if err != nil {
+			return DescriptionAssets{}, fmt.Errorf("trackers: resolve required description screenshots: %w", err)
+		}
 	}
 	if logger != nil {
 		logger.Tracef("trackers: description assets resolved desc_len=%d screenshots=%d", len(strings.TrimSpace(description)), len(screenshots))
@@ -267,6 +350,9 @@ func resolveDescriptionAssets(
 		description = sanitizeTrackerDescription(tracker, description, registry)
 	}
 	if !final {
+		if meta.ExactMedia != nil {
+			description = descriptiontext.RemoveMarkedGeneratedSpoilers(description)
+		}
 		audioBlock, err := exactAudioDescriptionBlock(tracker, meta.ExactMedia)
 		if err != nil {
 			return DescriptionAssets{}, err
@@ -293,6 +379,11 @@ func resolveDescriptionAssets(
 			})
 		})
 		description = strings.TrimSpace(strings.Join([]string{description, hdrBlock}, "\n\n"))
+		comparisonBlock, comparisonErr := exactComparisonDescriptionBlock(tracker, meta.ExactMedia)
+		if comparisonErr != nil {
+			return DescriptionAssets{}, comparisonErr
+		}
+		description = replaceComparisonDescriptionBlock(description, comparisonBlock)
 	}
 	hasDescription := strings.TrimSpace(description) != ""
 	return DescriptionAssets{
@@ -453,7 +544,43 @@ func exactDescriptionMedia(
 		}
 		menuImages = append(menuImages, image)
 	}
+	byPath := make(map[string]api.ScreenshotImage, len(meta.ExactMedia.Screenshots))
+	for _, image := range meta.ExactMedia.Screenshots {
+		byPath[strings.TrimSpace(image.Path)] = image
+	}
+	for i := range screenshots {
+		if source, found := byPath[strings.TrimSpace(screenshots[i].Path)]; found {
+			screenshots[i].DiscID, screenshots[i].DiscName = source.DiscID, source.DiscName
+			screenshots[i].PackMemberID = source.PackMemberID
+		}
+	}
 	return menuImages, screenshots
+}
+
+func localDescriptionMedia(exact *api.ExactMediaAssets) *api.ExactMediaAssets {
+	if exact == nil {
+		return nil
+	}
+	exact = exact.Clone()
+	exact.Screenshots = slices.DeleteFunc(exact.Screenshots, func(image api.ScreenshotImage) bool {
+		return image.SourceUnavailable
+	})
+	exact.ScreenshotUploads = nil
+	exact.DVDMenuUploads = nil
+	exact.Comparisons = nil
+	exact.ComparisonImages = nil
+	exact.ComparisonUploads = nil
+	exact.AudioUploads = nil
+	exact.AudioUploadHosts = nil
+	exact.HDRUploads = nil
+	exact.HDRUploadHosts = nil
+	exact.ImageHostUploadSkipped = true
+	for index := range exact.Screenshots {
+		image := &exact.Screenshots[index]
+		image.Host, image.ImgURL, image.RawURL, image.WebURL = "", "", "", ""
+		image.UploadedAt = time.Time{}
+	}
+	return exact
 }
 
 func exactUploadedVariant(tracker string, imagePath string, uploads []api.UploadedImageLink, selectedHost string) (api.UploadedImageLink, bool) {
@@ -603,9 +730,7 @@ func rewriteDescriptionSlotURLs(description string, slots []api.ScreenshotSlot, 
 		}
 		result = replaceOutsideImportedComparisons(result, originalURL, replacement)
 	}
-	return strings.TrimSpace(comparison.MapOutsideBlocks(result, func(fragment string) string {
-		return descriptionSpacingPattern.ReplaceAllString(fragment, "\n\n")
-	}))
+	return strings.TrimSpace(result)
 }
 
 func replaceOutsideImportedComparisons(description string, originalURL string, replacement string) string {
@@ -770,7 +895,7 @@ func matchingPreparationDescriptionGroupKeys(groups []api.DescriptionBuilderGrou
 		if !descriptionGroupMatchesTracker(group, canonicalGroup, normalizedTracker) {
 			continue
 		}
-		_, host, usageScope := parsePreparationDescriptionGroupKey(key)
+		_, host, usageScope := ParseDescriptionGroupKey(key)
 		score := 0
 		if usageScope == trackerImageUsageScope(normalizedTracker) {
 			score += 4
@@ -802,7 +927,7 @@ func matchingPreparationDescriptionGroupKeys(groups []api.DescriptionBuilderGrou
 }
 
 func descriptionGroupMatchesTracker(group api.DescriptionBuilderGroup, canonicalGroup string, tracker string) bool {
-	baseGroup, _, _ := parsePreparationDescriptionGroupKey(group.GroupKey)
+	baseGroup, _, _ := ParseDescriptionGroupKey(group.GroupKey)
 	if !strings.EqualFold(strings.TrimSpace(baseGroup), canonicalGroup) {
 		return false
 	}
@@ -818,7 +943,9 @@ func descriptionGroupMatchesTracker(group api.DescriptionBuilderGroup, canonical
 	return false
 }
 
-func parsePreparationDescriptionGroupKey(groupKey string) (string, string, string) {
+// ParseDescriptionGroupKey splits a composite description group key into its
+// normalized base group, image host, and usage scope.
+func ParseDescriptionGroupKey(groupKey string) (string, string, string) {
 	trimmed := strings.TrimSpace(groupKey)
 	if trimmed == "" {
 		return "", "", globalImageUsageScope
@@ -1445,7 +1572,6 @@ func stripEmbeddedNFOBlocks(value string) string {
 	for _, pattern := range embeddedNFOBlockPatterns {
 		cleaned = pattern.ReplaceAllString(cleaned, "")
 	}
-	cleaned = descriptionSpacingPattern.ReplaceAllString(cleaned, "\n\n")
 	return strings.TrimSpace(cleaned)
 }
 
@@ -1463,7 +1589,6 @@ func sanitizeTrackerDescription(tracker string, value string, registry *Registry
 		start := strings.Index(fragment, core)
 		sanitized := StripDescriptionSignatures(stripEmbeddedNFOBlocks(core))
 		sanitized = emptyCenterPattern.ReplaceAllString(sanitized, "")
-		sanitized = descriptionSpacingPattern.ReplaceAllString(sanitized, "\n\n")
 		return fragment[:start] + sanitized + fragment[start+len(core):]
 	})
 	return strings.TrimSpace(cleaned)
@@ -1483,7 +1608,6 @@ func StripDescriptionSignatures(value string) string {
 // StripDefaultDescriptionSignature removes the generic uploader signature.
 func StripDefaultDescriptionSignature(value string) string {
 	cleaned := defaultSignaturePattern.ReplaceAllString(value, "")
-	cleaned = descriptionSpacingPattern.ReplaceAllString(cleaned, "\n\n")
 	return strings.TrimSpace(cleaned)
 }
 

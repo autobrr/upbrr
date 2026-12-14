@@ -86,7 +86,7 @@ function Record-LiveDryRunPayload($Lane, $Current) {
   Add-Result $Lane.caseId $Lane.laneId 'dry_run_payload' $(if ($reason -eq 'prepared_names_artifacts_and_no_seed_verified') { 'pass' } else { 'fail' }) $reason @{ completedReports = $reports.Count; requestedTargets = $expectedTargets.Count; excludedTargets = $excludedTargets.Count }
 }
 
-function Invoke-LiveImageChecks($BrowserHandoff) {
+function Invoke-LiveImageChecks($CheckHandoff) {
   $script:Results = @($script:Results | Where-Object {
     $_.laneId -or $_.stage -notin @('image_host', 'dry_run') -or
     $_.reason -notin @('image_uploads_not_authorized_or_remote_stopped', 'hosting_or_duplicate_prerequisites_unfulfilled')
@@ -192,11 +192,10 @@ function Invoke-LiveImageChecks($BrowserHandoff) {
     }
   }
   if ($hostedLanes.Count -gt 0 -and -not $script:RemoteStop) {
-    $BrowserHandoff.hostedOnly = $true
-    $BrowserHandoff.lanes = $hostedLanes
-    $BrowserHandoff.remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount)
-    Write-PrivateJson (Join-Path $script:RunDir 'browser.private.json') $BrowserHandoff
-    try { $null = Invoke-BrowserCheck 'hosted'; Add-Result '' '' 'hosted_preview' 'pass' 'hosted_browser_verified' }
+    $CheckHandoff.lanes = $hostedLanes
+    $CheckHandoff.remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount)
+    Write-PrivateJson (Join-Path $script:RunDir 'checks.private.json') $CheckHandoff
+    try { $null = Invoke-LiveCheck 'hosted'; Add-Result '' '' 'hosted_preview' 'pass' 'journaled_media_verified' }
     catch { Add-Result '' '' 'hosted_preview' 'fail' 'hosted_preview_failed' }
   }
   if ($script:Run.suite -in @('Smoke', 'Full')) {

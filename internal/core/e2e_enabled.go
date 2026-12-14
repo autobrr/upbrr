@@ -30,6 +30,7 @@ import (
 	"github.com/autobrr/upbrr/internal/metadata/bluraycom"
 	"github.com/autobrr/upbrr/internal/metadata/discparse"
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
+	"github.com/autobrr/upbrr/internal/torrent"
 
 	"github.com/autobrr/upbrr/internal/config"
 	pathutil "github.com/autobrr/upbrr/internal/pathing"
@@ -80,7 +81,7 @@ func maybeApplyE2EServices(
 	registry *trackers.Registry,
 	logger api.Logger,
 ) error {
-	if !isE2EEnabled() {
+	if !E2EFakesEnabled() {
 		return nil
 	}
 	if services == nil {
@@ -143,13 +144,14 @@ func maybeApplyE2EServices(
 	return nil
 }
 
-func isE2EEnabled() bool {
+// E2EFakesEnabled reports whether this E2E build is using fake services.
+func E2EFakesEnabled() bool {
 	value := strings.TrimSpace(os.Getenv(e2eEnabledEnv))
 	return value == "1" || strings.EqualFold(value, "true")
 }
 
 func e2eNamingMode() (trackers.OpaqueNameMode, bool, error) {
-	if !isE2EEnabled() {
+	if !E2EFakesEnabled() {
 		return trackers.OpaqueNameReject, false, nil
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(e2eNamingModeEnv))) {
@@ -214,7 +216,7 @@ func e2eReleaseWorkflowOptions(repository api.RepositoryOwner) []releaseworkflow
 	if err == nil && offset != 0 {
 		options = append(options, releaseworkflow.WithClock(e2eWorkflowClock{offset: offset}))
 	}
-	if inputs, ok := repository.(api.ActiveInputRepository); ok && isE2EEnabled() && os.Getenv("UPBRR_E2E_CANCELLATION_STAGE") == "verification" {
+	if inputs, ok := repository.(api.ActiveInputRepository); ok && E2EFakesEnabled() && os.Getenv("UPBRR_E2E_CANCELLATION_STAGE") == "verification" {
 		options = append(options, releaseworkflow.WithActiveInputs(inputs, func(ctx context.Context, input api.PrepareInput) (api.InputRecord, error) {
 			if err := e2eWaitForWorkflowStage(ctx, "verification"); err != nil {
 				return api.InputRecord{}, err
@@ -475,13 +477,17 @@ func (s e2eMetadataService) CollectPreparationEvidence(ctx context.Context, requ
 			meta.ClientEvidence = preparationstate.CloneClientEvidenceSnapshot(*request.RetainedClientEvidence)
 		} else {
 			evidence, err := s.clients.Discover(ctx, clientdiscovery.SearchInput{
-				SourcePath:   sourcePath,
-				FileList:     meta.FileList,
-				DiscType:     request.Layout.DiscType,
-				KeepFolder:   input.Policy.KeepFolder,
-				Policy:       input.Search,
-				ForceRecheck: input.Controls.ForceRecheck,
+				SourcePath:         sourcePath,
+				FileList:           meta.FileList,
+				DiscType:           request.Layout.DiscType,
+				KeepFolder:         input.Policy.KeepFolder,
+				Policy:             input.Search,
+				ForceRecheck:       input.Controls.ForceRecheck,
+				CompareSourceSizes: true,
 			})
+			if err == nil {
+				evidence, _, err = clientdiscovery.ResolveSources(evidence, input.Search)
+			}
 			if err != nil {
 				return preparationstate.State{}, fmt.Errorf("e2e metadata: discover client evidence: %w", err)
 			}
@@ -844,13 +850,17 @@ func (s e2eMetadataService) HydrateClientEvidence(
 		discType = request.Manifest.Classification.DiscType
 	}
 	evidence, err := s.clients.Discover(ctx, clientdiscovery.SearchInput{
-		SourcePath:   request.Manifest.SourcePath,
-		FileList:     files,
-		DiscType:     discType,
-		KeepFolder:   request.Input.Policy.KeepFolder,
-		Policy:       request.Input.Search,
-		ForceRecheck: request.Input.Controls.ForceRecheck,
+		SourcePath:         request.Manifest.SourcePath,
+		FileList:           files,
+		DiscType:           discType,
+		KeepFolder:         request.Input.Policy.KeepFolder,
+		Policy:             request.Input.Search,
+		ForceRecheck:       request.Input.Controls.ForceRecheck,
+		CompareSourceSizes: true,
 	})
+	if err == nil {
+		evidence, _, err = clientdiscovery.ResolveSources(evidence, request.Input.Search)
+	}
 	if err != nil {
 		return preparationstate.ClientEvidenceSnapshot{}, fmt.Errorf("e2e metadata: hydrate client evidence: %w", err)
 	}
@@ -884,16 +894,20 @@ func e2eClientEvidenceSnapshot(
 		Policy:        input.Search,
 		ForcedRecheck: forced,
 		Result: api.ClientSearchResult{
-			InfoHash:            evidence.InfoHash,
-			TorrentPath:         evidence.TorrentPath,
-			TorrentCandidates:   append([]api.ClientTorrentCandidate(nil), evidence.TorrentCandidates...),
-			TorrentDataVerified: evidence.TorrentDataVerified,
-			TrackerIDs:          evidence.TrackerIDs,
-			FoundTrackerMatch:   evidence.FoundTrackerMatch,
-			TorrentComments:     evidence.TorrentComments,
-			PieceSizeConstraint: evidence.PieceSizeConstraint,
-			FoundPreferredPiece: evidence.FoundPreferredPiece,
-			MatchedTrackers:     evidence.MatchedTrackers,
+			SourceSizeInventory:        evidence.SourceSizeInventory,
+			TorrentSourceSizes:         evidence.TorrentSourceSizes,
+			SourceSizeSearchIncomplete: evidence.SourceSizeSearchIncomplete,
+			InfoHash:                   evidence.InfoHash,
+			TorrentPath:                evidence.TorrentPath,
+			TorrentCandidates:          append([]api.ClientTorrentCandidate(nil), evidence.TorrentCandidates...),
+			TorrentDataVerified:        evidence.TorrentDataVerified,
+			TrackerIDs:                 evidence.TrackerIDs,
+			FoundTrackerMatch:          evidence.FoundTrackerMatch,
+			TorrentComments:            evidence.TorrentComments,
+			PieceSizeConstraint:        evidence.PieceSizeConstraint,
+			FoundPreferredPiece:        evidence.FoundPreferredPiece,
+			MatchedTrackers:            evidence.MatchedTrackers,
+			MetadataMatchedTrackers:    evidence.MetadataMatchedTrackers,
 		},
 	})
 }
@@ -1082,7 +1096,7 @@ func (s e2eClientService) Inject(ctx context.Context, _ api.ClientSubject, _ api
 }
 
 // SearchPathedTorrents verifies the fake client endpoint and returns stable evidence.
-func (s e2eClientService) SearchPathedTorrents(ctx context.Context, _ api.ClientSubject) (api.ClientSearchResult, error) {
+func (s e2eClientService) SearchPathedTorrents(ctx context.Context, subject api.ClientSubject) (api.ClientSearchResult, error) {
 	endpoint := strings.TrimRight(strings.TrimSpace(s.endpoint), "/")
 	if endpoint == "" {
 		return api.ClientSearchResult{}, errors.New("e2e client: endpoint is required")
@@ -1099,10 +1113,25 @@ func (s e2eClientService) SearchPathedTorrents(ctx context.Context, _ api.Client
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return api.ClientSearchResult{}, fmt.Errorf("e2e client: status %d", resp.StatusCode)
 	}
-	return api.ClientSearchResult{
+	result := api.ClientSearchResult{
 		InfoHash:   "0123456789abcdef0123456789abcdef01234567",
 		TrackerIDs: map[string]string{"btn": "e2e-pathed-id"},
-	}, nil
+	}
+	if subject.CompareSourceSizes {
+		// This endpoint returns no reusable exports. Preserve the inventory
+		// binding so a completed empty scan behaves like the real adapter.
+		_, fingerprint, err := torrent.ResolveSourceSizeInventory(api.TorrentSubject{
+			SourcePath: subject.SourcePath,
+			FileList:   subject.FileList,
+			DiscType:   subject.DiscType,
+			KeepFolder: subject.KeepFolder,
+		})
+		if err != nil {
+			return api.ClientSearchResult{}, fmt.Errorf("e2e client: source size inventory: %w", err)
+		}
+		result.SourceSizeInventory = fingerprint
+	}
+	return result, nil
 }
 
 type e2eDupeService struct {
@@ -1541,6 +1570,7 @@ type e2eRetainedUploadPlan struct {
 	service      e2eTrackerService
 	subject      api.UploadSubject
 	preparations []trackers.RetainedTrackerPreparation
+	mode         api.WorkflowExecutionMode
 	executed     bool
 	released     bool
 }
@@ -1549,13 +1579,16 @@ func (s e2eTrackerService) PrepareRetainedUploadPlan(
 	ctx context.Context,
 	subject api.UploadSubject,
 	projections []api.TrackerReleaseProjection,
+	mode api.WorkflowExecutionMode,
 ) (workflowRetainedUploadPlan, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("e2e tracker: prepare retained plan: %w", err)
 	}
+	mode = api.NormalizeWorkflowExecutionMode(mode)
 	trackerNames := make([]string, 0, len(projections))
 	for _, projection := range projections {
-		if projection.UploadReady && projection.Readiness == api.ReadinessStatusReady {
+		if (projection.UploadReady && projection.Readiness == api.ReadinessStatusReady) ||
+			(mode == api.WorkflowExecutionModeDebug && projection.DiagnosticReady) {
 			trackerNames = append(trackerNames, string(projection.TrackerID))
 		}
 	}
@@ -1630,6 +1663,7 @@ func (s e2eTrackerService) PrepareRetainedUploadPlan(
 		service:      s,
 		subject:      subject,
 		preparations: preparations,
+		mode:         mode,
 	}, nil
 }
 
@@ -1712,6 +1746,9 @@ func (p *e2eRetainedUploadPlan) ExecuteSelected(
 	}
 	if len(selected) == 0 {
 		return nil, errors.New("e2e tracker: retained plan selection is empty")
+	}
+	if p.mode == api.WorkflowExecutionModeDebug {
+		return nil, trackers.ErrPlanNotSubmittable
 	}
 	p.mu.Lock()
 	if p.released || p.executed {
@@ -2012,15 +2049,16 @@ func (s e2eImageService) Upload(
 		}
 		base := fmt.Sprintf("%s/image/%d", strings.TrimRight(s.endpoint, "/"), idx+1)
 		links = append(links, api.UploadedImageLink{
-			DiscID:     image.DiscID,
-			ImagePath:  image.Path,
-			Purpose:    image.Purpose,
-			Host:       strings.ToLower(strings.TrimSpace(host)),
-			ImgURL:     base + ".jpg",
-			RawURL:     base + ".jpg",
-			WebURL:     base,
-			UsageScope: usageScope,
-			UploadedAt: time.Now().UTC(),
+			ContentSHA256: image.ContentSHA256,
+			DiscID:        image.DiscID,
+			ImagePath:     image.Path,
+			Purpose:       image.Purpose,
+			Host:          strings.ToLower(strings.TrimSpace(host)),
+			ImgURL:        base + ".jpg",
+			RawURL:        base + ".jpg",
+			WebURL:        base,
+			UsageScope:    usageScope,
+			UploadedAt:    time.Now().UTC(),
 		})
 	}
 	if s.repo != nil && len(links) > 0 {

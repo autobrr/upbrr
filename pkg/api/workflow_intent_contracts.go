@@ -20,10 +20,12 @@ type WorkflowResourceRef struct {
 
 // MediaCaptureRequirement is one tracker-derived final-media requirement.
 type MediaCaptureRequirement struct {
-	TrackerID       TrackerID         `json:"trackerId"`
-	ScreenshotCount int               `json:"screenshotCount"`
-	DVDMenuCount    int               `json:"dvdMenuCount"`
-	Purpose         ScreenshotPurpose `json:"purpose"`
+	TrackerID       TrackerID `json:"trackerId"`
+	ScreenshotCount int       `json:"screenshotCount"`
+	DVDMenuCount    int       `json:"dvdMenuCount"`
+	// AutomaticPackScreenshots requires no user frame selections.
+	AutomaticPackScreenshots bool              `json:"automaticPackScreenshots,omitempty"`
+	Purpose                  ScreenshotPurpose `json:"purpose"`
 }
 
 // MediaPlan is the safe page-facing plan for one exact workflow revision.
@@ -90,11 +92,18 @@ type MediaDiscPlan struct {
 
 // FramePreview is one non-authoritative opaque frame preview.
 type FramePreview struct {
-	Processing       *ScreenshotProcessing `json:"processing,omitempty"`
-	ID               PublicResourceID      `json:"id"`
-	WorkflowID       WorkflowID            `json:"workflowId"`
-	WorkflowRevision WorkflowRevision      `json:"workflowRevision"`
-	Release          ReleaseSnapshotRef    `json:"release"`
+	ObservedIdentity    *ComparisonFrameIdentity `json:"observedIdentity,omitempty"`
+	Media               *MediaArtifactSetRef     `json:"media,omitempty"`
+	ComparisonSourceID  string                   `json:"comparisonSourceId,omitempty"`
+	PictureType         string                   `json:"pictureType,omitempty"`
+	ObservedPTS         *int64                   `json:"observedPts,omitempty"`
+	TimeBaseNumerator   int                      `json:"timeBaseNumerator,omitempty"`
+	TimeBaseDenominator int                      `json:"timeBaseDenominator,omitempty"`
+	Processing          *ScreenshotProcessing    `json:"processing,omitempty"`
+	ID                  PublicResourceID         `json:"id"`
+	WorkflowID          WorkflowID               `json:"workflowId"`
+	WorkflowRevision    WorkflowRevision         `json:"workflowRevision"`
+	Release             ReleaseSnapshotRef       `json:"release"`
 	// DiscID identifies the prepared disc used for the preview.
 	DiscID string `json:"discId,omitempty"`
 	// DiscName is the safe page-facing label for DiscID.

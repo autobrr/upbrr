@@ -35,6 +35,13 @@ func CollectMetadataRequirements(registry *Registry, selected []api.TrackerID) (
 			continue
 		}
 		set.InspectProgrammeTracks = set.InspectProgrammeTracks || policy.InspectProgrammeTracks
+		if policy.CollectTMDBPTBRSeasons {
+			set.Requirements = append(set.Requirements, api.MetadataRequirement{
+				Scope:       api.MetadataRequirementScopeTV,
+				AnyOf:       []api.MetadataRequirementField{api.MetadataRequirementFieldTMDBPTBRSeasons},
+				Disposition: api.RuleDispositionAdvisory,
+			})
+		}
 		for _, requirement := range policy.Requirements {
 			set.Requirements = append(set.Requirements, api.MetadataRequirement{
 				Scope:       api.MetadataRequirementScope(requirement.Scope),

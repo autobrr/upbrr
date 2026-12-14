@@ -210,6 +210,9 @@ func (m *cliTUIModel) flow(width, height int) string {
 	m.evidence.SetWidth(width)
 	m.evidence.SetHeight(max(1, height-controlHeight-2))
 	position := fmt.Sprintf("Evidence %.0f%% • PgUp/PgDn scroll • F6 focuses answer", m.evidence.ScrollPercent()*100)
+	if prompt.NumberedOptions {
+		position = "↑/↓ choose • Enter submits • PgUp/PgDn scroll"
+	}
 	controls := ""
 	switch prompt.Kind {
 	case cliPromptConfirm:

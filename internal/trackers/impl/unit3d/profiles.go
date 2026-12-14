@@ -39,8 +39,17 @@ type SiteProfile struct {
 	BuildName func(meta api.UploadSubject, cfg config.TrackerConfig) string
 	// BuildNameVersion identifies a custom BuildName implementation.
 	BuildNameVersion string
-	// BuildDescription optionally renders site-specific tracker markup.
+	// BuildDescription optionally renders site-specific tracker markup. It receives
+	// full-size image URLs and the effective screenshot width.
 	BuildDescription func(ctx context.Context, meta api.UploadSubject, appConfig config.Config, trackerConfig config.TrackerConfig, logger api.Logger, keptDescription string, menuImages []api.ScreenshotImage, screenshots []api.ScreenshotImage) (string, error)
+	// DescriptionThumbnailSize fixes the screenshot width when positive.
+	DescriptionThumbnailSize int
+	// UnavailableDescriptionControls excludes section IDs or field names overridden by site rules.
+	UnavailableDescriptionControls []string
+	// KeepDescriptionHDR reports whether the release requires the HDR analysis section.
+	KeepDescriptionHDR func(api.UploadSubject) bool
+	// HDRVisibilityNote explains site rules that can require generated HDR analysis.
+	HDRVisibilityNote string
 	// ResolveKeywords optionally maps prepared metadata to Unit3D keywords.
 	ResolveKeywords func(meta api.UploadSubject) string
 	// ResolveTypeID optionally maps prepared metadata to a site type identifier.
@@ -71,8 +80,9 @@ type SiteProfile struct {
 	SubmissionRequirements func(trackers.PreparationInput) (SubmissionRequirements, error)
 	// ValidateFinalDescription checks final rendered content and parser fields after defaults and overrides.
 	ValidateFinalDescription func(api.UploadSubject, string, string, string) error
-	// FinalizeDescription applies final site-owned description transformations.
-	FinalizeDescription func(description string, meta api.UploadSubject) string
+	// FinalizeDescription applies final site-owned description transformations,
+	// sizing any screenshots it adds to screenshotWidth.
+	FinalizeDescription func(description string, meta api.UploadSubject, screenshotWidth int) string
 }
 
 func firstSiteProfile(profiles []SiteProfile) SiteProfile {

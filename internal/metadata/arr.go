@@ -62,7 +62,9 @@ func (s *Service) collectArrIdentityEvidence(ctx context.Context, meta preparati
 	default:
 	}
 	previousMAL := meta.Identity.MALID
-	meta.Identity = externalidentity.CompatibleStoredIdentity(meta.Identity.WithoutResetPins(meta.IdentityResetFields))
+	meta.Identity = externalidentity.CompatibleStoredIdentity(
+		meta.Identity.WithoutResetPins(meta.IdentityResetFields), meta.ExternalIDOverrides,
+	)
 	meta.Identity = meta.Identity.WithProviderRetention(meta.ExternalIDOverrides)
 	if meta.ExternalFreshness.RequiresRefresh() || slices.Contains(meta.IdentityResetFields, api.CorrectionFieldReleaseNameCategory) {
 		clearPreviouslyResolvedProviderIDs(&meta.Identity, true)

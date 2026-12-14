@@ -20,6 +20,7 @@ import (
 	"github.com/autobrr/upbrr/internal/config"
 	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
+	"github.com/autobrr/upbrr/internal/mediafacts"
 	paths "github.com/autobrr/upbrr/internal/pathing/layout"
 	dbsvc "github.com/autobrr/upbrr/internal/services/db"
 	"github.com/autobrr/upbrr/pkg/api"
@@ -523,6 +524,47 @@ func TestAudioGraphUploadDoesNotAttachToScreenshotSlot(t *testing.T) {
 	}
 }
 
+func TestAdditionalDiscReportsPreserveSavedBlocksWithoutDuplicatingThem(t *testing.T) {
+	t.Parallel()
+	service := &Service{registry: descriptionAssetsTestRegistry(t)}
+	meta := multiDiscBDInfoSubject(t.TempDir())
+	meta.Disc.Items[1].Reports[0].Summary = "BDINFO TWO\nVideo: [Example]"
+	fresh := service.withAdditionalDiscReports("AITHER", meta, &DescriptionAssets{Description: "Fresh notes"})
+	if strings.Count(fresh.Description, "[spoiler=BDInfo - Disc 2]") != 1 || !strings.HasSuffix(fresh.Description, "Fresh notes") {
+		t.Fatalf("fresh generation missing report: %q", fresh.Description)
+	}
+	for _, saved := range []string{
+		strings.ReplaceAll(fresh.Description, "BDINFO TWO", "Reviewed disc report"),
+		"Notes\n[hide=BDInfo - Disc 2][pre]Reviewed disc report[/pre][/hide]",
+		"Notes\n[hide=BDInfo - Disc 2][font=monospace]Reviewed disc report[/font][/hide]",
+		"Notes\n[hide=BDInfo - Disc 2][code]Reviewed disc report[/code][/hide]",
+		"Notes<br>\nBDINFO TWO<br>\nVideo: &amp;#91;Example]",
+	} {
+		assets := &DescriptionAssets{Description: saved, Override: true}
+		if got := service.withAdditionalDiscReports("AITHER", meta, assets); got.Description != saved {
+			t.Fatalf("saved block changed or duplicated: %q", got.Description)
+		}
+	}
+	third := meta.Disc.Items[1]
+	third.ID = "third"
+	meta.Disc.Items = append(meta.Disc.Items, third)
+	for _, saved := range []string{fresh.Description, "Notes<br>BDINFO TWO<br>Video: &amp;#91;Example]"} {
+		assets := &DescriptionAssets{Description: saved, Override: true}
+		got := service.withAdditionalDiscReports("AITHER", meta, assets)
+		if strings.Count(got.Description, "BDINFO TWO") != 2 ||
+			strings.Count(got.Description, "[spoiler=BDInfo - Disc 3]") != 1 || !strings.HasSuffix(got.Description, saved) {
+			t.Fatalf("a single saved report must not also suppress the identical missing report: %q", got.Description)
+		}
+		if again := service.withAdditionalDiscReports("AITHER", meta, got); again.Description != got.Description {
+			t.Fatalf("regenerating the repaired description changed it: %q", again.Description)
+		}
+	}
+	final := &DescriptionAssets{Description: "Final notes", Final: true}
+	if got := service.withAdditionalDiscReports("AITHER", meta, final); got.Description != final.Description {
+		t.Fatalf("reviewed output changed: %q", got.Description)
+	}
+}
+
 func TestPreparedDescriptionAssetsReturnsDefensiveCopy(t *testing.T) {
 	t.Parallel()
 
@@ -546,7 +588,10 @@ func TestPreparedDescriptionAssetsReturnsDefensiveCopy(t *testing.T) {
 func TestAppendManualLanguagesToDescriptionAssets(t *testing.T) {
 	t.Parallel()
 
-	assets := &DescriptionAssets{Description: "Generated"}
+	const evidence = "[spoiler=Audio Plots]\nPeak -1 dB\n[/spoiler]\n\n" +
+		"[spoiler=source_comparisons]\n[comparison=Source, Encode]\nhttps://images.example.invalid/a.png\n" +
+		"https://images.example.invalid/b.png\n[/comparison]\n[/spoiler]"
+	assets := &DescriptionAssets{Description: "Generated\n\n" + evidence}
 	got := appendManualLanguagesToDescriptionAssets(assets, api.ManualLanguageFacts{
 		Audio:     []string{"English", "Spanish"},
 		Subtitles: []string{"Brazilian Portuguese"},
@@ -554,14 +599,15 @@ func TestAppendManualLanguagesToDescriptionAssets(t *testing.T) {
 	if got == assets {
 		t.Fatal("language annotation reused caller assets")
 	}
-	if assets.Description != "Generated" {
+	if assets.Description != "Generated\n\n"+evidence {
 		t.Fatalf("caller description=%q", assets.Description)
 	}
-	want := "Generated\n\nAudio Language/s: English, Spanish\nSubtitle Language/s: Brazilian Portuguese"
+	want := "Generated\n\nAudio Language/s: English, Spanish\nSubtitle Language/s: Brazilian Portuguese\n\n" + evidence
 	if got.Description != want {
 		t.Fatalf("description=%q, want %q", got.Description, want)
 	}
-	if again := appendManualLanguagesToDescriptionAssets(assets, api.ManualLanguageFacts{Audio: []string{"English", "Spanish"}}); again.Description != "Generated\n\nAudio Language/s: English, Spanish" {
+	again := appendManualLanguagesToDescriptionAssets(assets, api.ManualLanguageFacts{Audio: []string{"English", "Spanish"}})
+	if again.Description != "Generated\n\nAudio Language/s: English, Spanish\n\n"+evidence {
 		t.Fatalf("repeat description=%q", again.Description)
 	}
 }
@@ -1694,8 +1740,9 @@ func TestStripDescriptionSignaturesPreservesTrackerMarkup(t *testing.T) {
 }
 
 func TestStripDefaultDescriptionSignature(t *testing.T) {
-	value := "[align=right][url=https://github.com/autobrr/upbrr][size=10]upbrr[/size][/url][/align]\n\nBody"
-	if got := StripDefaultDescriptionSignature(value); got != "Body" {
+	const body = "First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph."
+	value := "[align=right][url=https://github.com/autobrr/upbrr][size=10]upbrr[/size][/url][/align]\n\n" + body
+	if got := StripDefaultDescriptionSignature(value); got != body {
 		t.Fatalf("cleaned description = %q", got)
 	}
 }
@@ -2031,6 +2078,66 @@ func TestResolveDescriptionAssetsFailsOnSelectedUploadMismatch(t *testing.T) {
 	_, err := ResolveDescriptionAssets(context.Background(), "AITHER", meta, repo, api.NopLogger{}, descriptionAssetsTestRegistry(t))
 	if err == nil || !strings.Contains(err.Error(), "missing screenshot variant for slot 1") {
 		t.Fatalf("expected selected upload mismatch, got %v", err)
+	}
+}
+
+func TestResolveDescriptionAssetsKeepsLocalCapturesAcrossMixedTrackerPreload(t *testing.T) {
+	t.Parallel()
+
+	registry := descriptionAssetsTestRegistry(t)
+	if err := registry.RegisterDescriptor(Descriptor{
+		Name:             "LOCAL",
+		Definition:       stubDefinition{name: "LOCAL"},
+		DescriptionGroup: "local",
+		WorkflowMedia:    &WorkflowMediaRequirements{LocalScreenshotCount: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	imagePath := filepath.Join(root, "screen-1.png")
+	secondPath := filepath.Join(root, "screen-2.png")
+	missingPath := filepath.Join(root, "missing-screen.png")
+	const hostedURL = "https://img.example.invalid/screen.png"
+	const comparisonURL = "https://images.example.invalid/row-1-source-1.png"
+	exact := comparisonDescriptionFixture(t)
+	exact.Screenshots = []api.ScreenshotImage{
+		{
+			Path:              missingPath,
+			Purpose:           api.ScreenshotPurposeFinal,
+			SourceUnavailable: true,
+		},
+		{Path: imagePath, Purpose: api.ScreenshotPurposeFinal},
+		{Path: secondPath, Purpose: api.ScreenshotPurposeFinal},
+	}
+	exact.ScreenshotUploads = []api.UploadedImageLink{{
+		ImagePath:  missingPath,
+		Host:       "pixhost",
+		UsageScope: "tracker:HHD",
+		RawURL:     hostedURL,
+	}}
+	meta := api.UploadSubject{
+		SourcePath: filepath.Join(t.TempDir(), "Example.Release.2026.1080p-GRP.mkv"),
+		ExactMedia: exact,
+	}
+	repo := &stubRepo{descriptionOverride: "Saved release description", overrideGroupKey: "local"}
+	preloaded, err := preloadDescriptionAssetData(t.Context(), meta, repo, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := resolveDescriptionAssets(t.Context(), "LOCAL", meta, repo, api.NopLogger{}, preloaded, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local.Description != repo.descriptionOverride || repo.overrideCalls != 1 || len(local.Screenshots) != 2 ||
+		local.Screenshots[0].Path != imagePath || local.Screenshots[1].Path != secondPath {
+		t.Fatalf("local description assets = %#v", local)
+	}
+	hosted, err := resolveDescriptionAssets(t.Context(), "HHD", meta, repo, api.NopLogger{}, preloaded, registry)
+	if err != nil || len(hosted.Screenshots) != 1 || hosted.Screenshots[0].RawURL != hostedURL || hosted.Screenshots[0].Path != missingPath {
+		t.Fatalf("hosted description assets = %#v, error = %v", hosted, err)
+	}
+	if !strings.Contains(hosted.Description, comparisonURL) {
+		t.Fatalf("hosted description lost the reviewed comparison: %q", hosted.Description)
 	}
 }
 
@@ -2381,9 +2488,9 @@ func TestImportedComparisonMarkupStaysExactThroughCleanupAndSlotRewrite(t *testi
 	comparison := "[spoiler=Comparisons]\r\n[align=left]Source &amp; Encode[/align]\r\n\r\n\r\n" +
 		"[center][img width=320]https://img.example/comparison.png[/img][/center]\r\n[/spoiler]"
 	oldURL := "https://img.example/old-screen.png"
-	description := "Body\n\n" + comparison + "\n\n[img]" + oldURL + "[/img]"
+	description := "First paragraph.\n\n\nSecond paragraph.\n\n" + comparison + "\n\n[img]" + oldURL + "[/img]"
 	cleaned := sanitizeTrackerDescription("AITHER", description, descriptionAssetsTestRegistry(t))
-	if !strings.Contains(cleaned, "Body\n\n"+comparison+"\n\n[img]"+oldURL+"[/img]") {
+	if cleaned != description {
 		t.Fatalf("tracker cleanup changed imported comparison or its surrounding spacing: %q", cleaned)
 	}
 	rewritten := rewriteDescriptionSlotURLs(cleaned, []api.ScreenshotSlot{{
@@ -2391,8 +2498,7 @@ func TestImportedComparisonMarkupStaysExactThroughCleanupAndSlotRewrite(t *testi
 		SourceKind:          screenshotSlotSourceTracker,
 		RenderInScreenshots: true,
 	}}, []api.ScreenshotImage{{RawURL: "https://img.example/new-screen.png"}}, false)
-	if !strings.Contains(rewritten, comparison) || strings.Contains(rewritten, oldURL) ||
-		!strings.Contains(rewritten, "https://img.example/new-screen.png") {
+	if rewritten != strings.Replace(description, oldURL, "https://img.example/new-screen.png", 1) {
 		t.Fatalf("slot rewrite changed imported comparison or missed separate screenshot: %q", rewritten)
 	}
 }
@@ -4655,5 +4761,64 @@ func TestResolveDescriptionAssetsDoesNotApplyScopedCanonicalGroupToOtherTracker(
 	}
 	if assets.Final || assets.Description != "" {
 		t.Fatalf("scoped canonical group escaped membership: %+v", assets)
+	}
+}
+
+func TestResolvePackDescriptionAssetsKeepsHostedVariantsBoundToEachVideo(t *testing.T) {
+	root := t.TempDir()
+	files := []string{filepath.Join(root, "Movie.cd1.mkv"), filepath.Join(root, "Movie.cd2.mkv")}
+	members := mediafacts.PackScreenshotMembers(files)
+	exact := &api.ExactMediaAssets{}
+	for index, member := range []string{members[0].ID, members[0].ID, members[1].ID, members[1].ID, ""} {
+		image := api.ScreenshotImage{
+			Path:         filepath.Join(root, fmt.Sprintf("screen-%d.png", index)),
+			Purpose:      api.ScreenshotPurposeFinal,
+			PackMemberID: member,
+		}
+		link := fmt.Sprintf("https://i.ibb.co/test/screen-%d.png", index)
+		exact.Screenshots = append(exact.Screenshots, image)
+		exact.ScreenshotUploads = append(exact.ScreenshotUploads, api.UploadedImageLink{
+			ImagePath:  image.Path,
+			Host:       "imgbb",
+			UsageScope: globalImageUsageScope,
+			ImgURL:     link,
+			RawURL:     link,
+		})
+	}
+	meta := api.UploadSubject{
+		SourcePath: root,
+		FileList:   files,
+		Trackers:   []string{"PTP", "HHD"},
+		ExactMedia: exact,
+	}
+	repo := &stubRepo{}
+	registry := descriptionAssetsTestRegistry(t)
+	if err := registry.RegisterDescriptor(Descriptor{
+		Name:          "PACK",
+		Definition:    stubDefinition{name: "PACK"},
+		WorkflowMedia: &WorkflowMediaRequirements{PackScreenshotsPerMember: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta.Trackers[0] = "PACK"
+	ptpMeta := scopeExactScreenshotMedia(meta, "PACK", registry)
+	ptpExact, err := exactMediaForTrackerHost("PACK", ptpMeta, config.Config{}, config.TrackerConfig{}, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptpMeta.ExactMedia = ptpExact
+	assets, err := ResolveDescriptionAssets(t.Context(), "PACK", ptpMeta, repo, api.NopLogger{}, registry)
+	if err != nil || len(assets.Screenshots) != 4 {
+		t.Fatalf("PTP pack description assets = %#v, err = %v", assets.Screenshots, err)
+	}
+	for index, screenshot := range assets.Screenshots {
+		if screenshot.PackMemberID != members[index/2].ID || screenshot.RawURL != exact.ScreenshotUploads[index].RawURL {
+			t.Fatalf("member binding not preserved through the hosted description slot: %#v", screenshot)
+		}
+	}
+	ordinary, err := ResolveDescriptionAssets(t.Context(), "HHD", scopeExactScreenshotMedia(meta, "HHD", registry), repo, api.NopLogger{}, registry)
+	if err != nil || len(ordinary.Screenshots) != 1 || ordinary.Screenshots[0].RawURL != exact.ScreenshotUploads[4].RawURL ||
+		ordinary.Screenshots[0].PackMemberID != "" || len(meta.ExactMedia.Screenshots) != 5 || repo.uploadsCalls != 0 {
+		t.Fatalf("ordinary lane or source was changed = %#v, repository reads = %d, err = %v", ordinary.Screenshots, repo.uploadsCalls, err)
 	}
 }

@@ -7,6 +7,7 @@ package preparedrelease
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,7 @@ import (
 
 // ContractVersion changes whenever prepared fact semantics or the private seed
 // contract become incompatible, forcing persisted generations to be recomputed.
-const ContractVersion = "prepared-release-v85-partial-season"
+const ContractVersion = "prepared-release-v101-presentation-and-disc-audio-names"
 
 // Store is the prepared-release persistence port. Implementations must commit
 // facts, identity, and provider metadata as one generation transaction.
@@ -168,6 +169,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		return api.PrepareResult{}, err
 	}
 	input = normalized.input
+	effective := effectivePrepareInput(input)
 
 	releaseGate, err := m.gates.acquire(ctx, normalized.sourceKey)
 	if err != nil {
@@ -206,6 +208,10 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		)
 		return api.PrepareResult{}, err
 	}
+	identitySourceFingerprint := sourceFingerprint
+	if verifiedSource.Digest != "" {
+		identitySourceFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(sourceFingerprint+":"+verifiedSource.Digest)))
+	}
 	if sourceFingerprint != resolved.SourceFingerprint {
 		return api.PrepareResult{}, fmt.Errorf("prepared release: source changed after input resolution: %w", api.ErrCorrectionConflict)
 	}
@@ -224,7 +230,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		ctx,
 		api.NewPreparationProgressUpdate(api.PreparationPhasePreparedCache, api.PreparationProgressRunning, "Checking prepared generation compatibility."),
 	)
-	compatibility, err := preparationCompatibility(input, sourceFingerprint, resolved.Corrections.Revision)
+	compatibility, err := preparationCompatibilityForSource(effective, sourceFingerprint, resolved.Corrections.Revision, layout.DiscType)
 	if err != nil {
 		api.EmitPreparationProgress(
 			ctx,
@@ -247,10 +253,11 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 	// and WebUI calls carry their resolved selection directly and remain reusable.
 	reuseAllowed := layout.DiscType != "BDMV" || input.Instructions.Playlist.Set
 	forceClientRefresh := input.Controls.ForceRecheck != nil && *input.Controls.ForceRecheck
-	if hasCurrent && reuseAllowed && !input.Force && !input.ExternalFreshness.RequiresRefresh() && !forceClientRefresh &&
+	retryProviderLookup := !input.RequirePrepared && NeedsProviderLookupRetry(current, input.Instructions.Identity)
+	if hasCurrent && reuseAllowed && !retryProviderLookup && !input.Force && !input.ExternalFreshness.RequiresRefresh() && !forceClientRefresh &&
 		!input.Controls.CaptureHDRMetadata && input.Controls.BlurayDetails == nil &&
 		(input.ExternalFreshness != api.ExternalFreshnessLoad || input.RequirePrepared) &&
-		current.Compatibility == compatibility {
+		current.Compatibility == compatibility && current.Identity.Resolution.SourceFingerprint == identitySourceFingerprint {
 		// Public prepared rows omit private byte-verification evidence. Restore
 		// it only from the current active input's validated private manifest.
 		if verifiedSource.Version != "" {
@@ -272,10 +279,11 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 			}
 			finish := api.BeginPreparationProgress(ctx, api.PreparationPhaseClientDiscovery, "Hydrating private prepared resources.")
 			resources, hydrateErr := hydrator.HydratePrivateResources(ctx, preparationstate.Request{
-				Input:             input,
-				Manifest:          current.Source,
-				Layout:            layout,
-				SourceFingerprint: sourceFingerprint,
+				Input:                     effective,
+				Manifest:                  current.Source,
+				Layout:                    layout,
+				SourceFingerprint:         sourceFingerprint,
+				IdentitySourceFingerprint: identitySourceFingerprint,
 			})
 			finish(hydrateErr)
 			if hydrateErr != nil {
@@ -304,9 +312,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		}
 		m.logPreparedFacts(ctx, current, cache, resolved.Corrections.Revision)
 		return cloneResult(api.PrepareResult{
-			Diagnostics: append(
-				externalidentity.CandidateDiagnostics(current.ProviderMetadata.IdentityCandidates),
-				sourceSeasonDiagnostics(owned)...),
+			Diagnostics:           append(preparedMetadataDiagnostics(current), sourceSeasonDiagnostics(owned)...),
 			Release:               current,
 			EffectiveInstructions: input.Instructions,
 			Corrections:           resolved.Corrections,
@@ -341,12 +347,13 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		}
 	}
 	collected, err := m.collector.Collect(ctx, preparationstate.Request{
-		Input:                  input,
-		Manifest:               manifest,
-		Layout:                 layout,
-		SourceFingerprint:      sourceFingerprint,
-		IdentityResetFields:    slices.Clone(resolved.Corrections.Corrections.IdentityResetFields),
-		RetainedClientEvidence: m.retainedClientEvidence(input, compatibility, current.Generation),
+		Input:                     effective,
+		Manifest:                  manifest,
+		Layout:                    layout,
+		SourceFingerprint:         sourceFingerprint,
+		IdentitySourceFingerprint: identitySourceFingerprint,
+		IdentityResetFields:       slices.Clone(resolved.Corrections.Corrections.IdentityResetFields),
+		RetainedClientEvidence:    m.retainedClientEvidence(effective, compatibility, current.Generation),
 	})
 	if err != nil {
 		return api.PrepareResult{}, fmt.Errorf("prepared release: collect facts: %w", err)
@@ -384,7 +391,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 	identityFinish := api.BeginPreparationProgress(ctx, api.PreparationPhaseCanonicalIdentity, "Resolving canonical identity.")
 	identityResult, err := m.identity.Resolve(ctx, externalidentity.Request{
 		SourcePath:        manifest.SourcePath,
-		SourceFingerprint: sourceFingerprint,
+		SourceFingerprint: identitySourceFingerprint,
 		Generation:        generation,
 		Intent:            identityIntent,
 	})
@@ -479,7 +486,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 		resolved.Corrections.Revision,
 		finalCorrections,
 		func(revision uint64) (api.PreparationCompatibility, error) {
-			committedCompatibility, err := preparationCompatibility(input, sourceFingerprint, revision)
+			committedCompatibility, err := preparationCompatibilityForSource(effectivePrepareInput(input), sourceFingerprint, revision, layout.DiscType)
 			if err == nil {
 				release.Compatibility = committedCompatibility
 			}
@@ -493,6 +500,7 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 
 	diagnostics := append([]api.PreparationDiagnostic(nil), collected.Diagnostics...)
 	diagnostics = append(diagnostics, identityResult.Diagnostics...)
+	diagnostics = append(diagnostics, imdbEditionDiagnostics(release)...)
 	owned := envelope{
 		completeFacts: true,
 		result: api.PrepareResult{
@@ -515,6 +523,15 @@ func (m *Module) PrepareResolved(ctx context.Context, resolved api.ResolvedPrepa
 // equivalentPreparedFacts excludes only generation and collection bookkeeping.
 // Identity provenance, overrides, dependencies, conflicts and resolution intent
 // remain authoritative, as do provider availability and all source samples.
+// NeedsProviderLookupRetry reports whether ordinary preparation can recover a pending provider lookup.
+func NeedsProviderLookupRetry(release api.PreparedRelease, overrides api.ExternalIDOverrides) bool {
+	tmdb := release.ProviderMetadata.TMDB
+	return tmdb != nil && (tmdb.LogoLookupPending ||
+		tmdb.Anime && (tmdb.AnimeLookupPending || tmdb.AnimeSeason == "") &&
+			overrides.MALID == nil && release.Identity.Provenance.MAL != api.IdentityProvenanceRetained &&
+			release.Identity.Overrides.MAL != api.OverrideStateValue && release.Identity.Overrides.MAL != api.OverrideStateClear)
+}
+
 func equivalentPreparedFacts(previous, candidate api.PreparedRelease) bool {
 	normalize := func(release api.PreparedRelease) api.PreparedRelease {
 		release.Generation = 0
@@ -1062,11 +1079,15 @@ func resourcesFromManifest(manifest api.SourceManifest, input api.PrepareInput) 
 	}
 }
 
+func preparedMetadataDiagnostics(release api.PreparedRelease) []api.PreparationDiagnostic {
+	return append(externalidentity.CandidateDiagnostics(release.ProviderMetadata.IdentityCandidates), imdbEditionDiagnostics(release)...)
+}
+
 func envelopeFromPersisted(release api.PreparedRelease, input api.PrepareInput) envelope {
 	return envelope{
 		result: api.PrepareResult{
 			Release:               release,
-			Diagnostics:           externalidentity.CandidateDiagnostics(release.ProviderMetadata.IdentityCandidates),
+			Diagnostics:           preparedMetadataDiagnostics(release),
 			EffectiveInstructions: input.Instructions,
 		},
 		resources: resourcesFromManifest(release.Source, input),

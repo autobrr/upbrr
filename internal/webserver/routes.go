@@ -34,20 +34,21 @@ const eventSessionLogStopGracePeriod = 50 * time.Millisecond
 // uiRoutePaths mirrors the browser router's explicit paths. Only these paths
 // may fall back to the SPA shell when no embedded file exists.
 var uiRoutePaths = map[string]struct{}{
-	"/input":             {},
-	"/tracker-data":      {},
-	"/bluray-candidates": {},
-	"/hdr-analysis":      {},
-	"/audio-analysis":    {},
-	"/duplicates":        {},
-	"/screenshots":       {},
-	"/menu-images":       {},
-	"/uploaded-images":   {},
-	"/descriptions":      {},
-	"/upload":            {},
-	"/history":           {},
-	"/settings":          {},
-	"/logging":           {},
+	"/input":                {},
+	"/tracker-data":         {},
+	"/bluray-candidates":    {},
+	"/hdr-analysis":         {},
+	"/audio-analysis":       {},
+	"/duplicates":           {},
+	"/screenshots":          {},
+	"/menu-images":          {},
+	"/uploaded-images":      {},
+	"/descriptions":         {},
+	"/upload":               {},
+	"/history":              {},
+	"/settings":             {},
+	"/logging":              {},
+	"/description-defaults": {},
 }
 
 var sessionLogStopGenerations = struct {
@@ -853,8 +854,12 @@ func (s *Server) stopSessionLogStreamsIfOwnedAndIdle(sessionID string, generatio
 // session before dispatch. Unsafe HTTP methods must also pass same-origin and
 // CSRF checks for that session.
 func (s *Server) requireSession(next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
+	return s.requireSessionWithLimiter(s.generalLimiter, next)
+}
+
+func (s *Server) requireSessionWithLimiter(limiter *fixedWindowLimiter, next func(http.ResponseWriter, *http.Request, session)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.allowGeneralRequest(r) {
+		if !limiter.Allow(s.clientIP(r)) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit exceeded"})
 			return
 		}

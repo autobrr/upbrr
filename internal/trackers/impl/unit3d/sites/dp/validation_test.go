@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,8 +93,8 @@ func TestDPOriginalAudioCountsProgrammeLanguagesOnly(t *testing.T) {
 func TestDPOriginalAudioRequiresCompleteFinalFacts(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		edit func(*api.UploadSubject)
+		name                  string
+		edit                  func(*api.UploadSubject)
 		comparisonUnavailable bool
 	}{
 		{name: "partial programme", edit: func(meta *api.UploadSubject) { meta.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial }},
@@ -112,17 +113,17 @@ func TestDPOriginalAudioRequiresCompleteFinalFacts(t *testing.T) {
 			})
 		}},
 		{
-name: "missing original",
- comparisonUnavailable: true,
- edit: func(meta *api.UploadSubject) { meta.LanguageFacts.OriginalLanguagesKnown = false },
-},
-		{
-name: "cleared original",
- edit: func(meta *api.UploadSubject) {
-			meta.LanguageFacts = mediafacts.ResolveLanguages(api.MediaFacts{Tracks: meta.LanguageFacts.Tracks, TrackCoverageComplete: true})
+			name:                  "missing original",
+			comparisonUnavailable: true,
+			edit:                  func(meta *api.UploadSubject) { meta.LanguageFacts.OriginalLanguagesKnown = false },
 		},
- comparisonUnavailable: true,
-},
+		{
+			name: "cleared original",
+			edit: func(meta *api.UploadSubject) {
+				meta.LanguageFacts = mediafacts.ResolveLanguages(api.MediaFacts{Tracks: meta.LanguageFacts.Tracks, TrackCoverageComplete: true})
+			},
+			comparisonUnavailable: true,
+		},
 		{name: "cleared programme languages", edit: func(meta *api.UploadSubject) {
 			meta.LanguageFacts = mediafacts.ResolveLanguages(api.MediaFacts{
 				OriginalLanguage:         "Japanese",
@@ -209,7 +210,7 @@ func TestDPOriginalAudioDiscBoundary(t *testing.T) {
 func TestDPOriginalAudioPreservesConstructibility(t *testing.T) {
 	t.Parallel()
 	definition := unit3d.NewWithProfile(Profile())
-	if got := definition.ValidationPolicy().ID; got != "unit3d-dp-constructibility-v1+unit3d-dp-policy-v8" {
+	if got := definition.ValidationPolicy().ID; got != "unit3d-dp-constructibility-v1+unit3d-dp-policy-v9" {
 		t.Fatalf("validation policy ID = %q", got)
 	}
 	meta := dpEligibilitySubject("Danish", "Swedish", "English")
@@ -250,8 +251,8 @@ func TestDPOriginalAudioCannotBeWaived(t *testing.T) {
 			if err := trackers.ApplyProjectionRuleFailures(&projection, failures, mode, authority, api.NopLogger{}); err != nil {
 				t.Fatal(err)
 			}
-			if projection.DupeReady != (mode == api.WorkflowExecutionModeDebug) || projection.UploadReady != projection.DupeReady {
-				t.Fatalf("policy projection permitted normal bypass or blocked debug: %+v", projection)
+			if projection.DupeReady || projection.UploadReady || !projection.DiagnosticReady || projection.Readiness != api.ReadinessStatusIneligible {
+				t.Fatalf("policy projection lost actual failure or diagnostic constructibility: %+v", projection)
 			}
 		}
 	}
@@ -295,6 +296,75 @@ func TestDPOriginalAudioLatePreparation(t *testing.T) {
 		}
 		if _, err := plan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {
 			t.Fatalf("debug preview allowed submission: %v", err)
+		}
+		if err := plan.Release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDPSingleFileFolderDiagnosticPreparation(t *testing.T) {
+	t.Parallel()
+	registry := dpManualMarkerRegistry(t)
+	definition := unit3d.NewWithProfile(Profile())
+	dir := t.TempDir()
+	meta := dpEligibilitySubject("English")
+	meta.SourcePath = filepath.Join(dir, "Example.Release.2026")
+	meta.Identity.SourcePath = meta.SourcePath
+	meta.Identity.Generation = 1
+	meta.ProviderMetadata = api.SourceScopedMetadata{
+		SourcePath: meta.SourcePath,
+		Generation: meta.Identity.Generation,
+		TMDB: &api.TMDBMetadata{
+			TMDBID:   meta.Identity.TMDBID,
+			Category: string(meta.Identity.Category),
+			Title:    "Example",
+		},
+	}
+	meta.FileList = []string{filepath.Join(meta.SourcePath, "video.mkv")}
+	meta.ReleaseName = "Example.Release.2026.1080p.WEB-DL-GRP"
+	meta.MediaInfoTextPath, meta.TorrentPath = filepath.Join(dir, "MediaInfo.txt"), filepath.Join(dir, "example.torrent")
+	for _, path := range []string{meta.MediaInfoTextPath, meta.TorrentPath} {
+		if err := os.WriteFile(path, []byte("Synthetic prepared content"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const saved = "Synthetic description [url=https://img.example/view][img=800]https://img.example/saved.png[/img][/url]"
+	for _, mode := range []api.WorkflowExecutionMode{api.WorkflowExecutionModeNormal, api.WorkflowExecutionModeDebug} {
+		input := trackers.PreparationInput{
+			Intent:              trackers.PreparationIntentDryRun,
+			ExecutionMode:       mode,
+			Tracker:             "DP",
+			Meta:                meta,
+			RequestedUploadName: &meta.ReleaseName,
+			TrackerConfig:       config.TrackerConfig{APIKey: "synthetic-key"},
+			Logger:              api.NopLogger{},
+			Assets:              &trackers.DescriptionAssets{Description: saved, Final: true},
+		}
+		projection, failure := registry.ProjectRelease(t.Context(), input, "input", "catalog", "config")
+		if failure != nil || (mode == api.WorkflowExecutionModeDebug && !projection.DiagnosticReady) ||
+			projection.Readiness != api.ReadinessStatusIneligible || projection.UploadReady ||
+			!slices.ContainsFunc(projection.PolicyDecisions, func(decision api.TrackerPolicyDecision) bool {
+				return decision.Code == "block_single_file_folder" && decision.Blocking && decision.Disposition == api.RuleDispositionStrict
+			}) {
+			t.Fatalf("mode=%s: folder policy lost diagnostic constructibility or live block: projection=%+v failure=%v", mode, projection, failure)
+		}
+		input.Projection = &projection
+		plan, failure := definition.Prepare(t.Context(), input)
+		if mode == api.WorkflowExecutionModeNormal {
+			if failure == nil {
+				t.Fatalf("normal preparation did not retain folder policy: %v", failure)
+			}
+			continue
+		}
+		if failure != nil {
+			t.Fatalf("debug folder payload was not prepared: %v", failure)
+		}
+		if got := plan.DryRun().Payload["description"]; got != saved {
+			t.Errorf("saved description = %q, want %q", got, saved)
+		}
+		if _, err := plan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {
+			t.Fatalf("debug folder preview allowed submission: %v", err)
 		}
 		if err := plan.Release(); err != nil {
 			t.Fatal(err)
@@ -389,5 +459,91 @@ func TestDPOriginalWitnessDoesNotRequireSecondaryOriginReview(t *testing.T) {
 		} else {
 			requireDPLanguageFailure(t, failures, "language_origin", trackers.LanguageUnresolved)
 		}
+	}
+}
+
+func dpSelectedPackSubject(t *testing.T, original []string, languages ...string) api.UploadSubject {
+	t.Helper()
+	meta := dpManualMarkerSubject(t, original, languages...)
+	dir := t.TempDir()
+	meta.SourcePath = dir
+	meta.Identity.SourcePath = dir
+	meta.VideoPath = filepath.Join(dir, "Example.S01E01.mkv")
+	meta.FileList = []string{meta.VideoPath, filepath.Join(dir, "Example.S01E02.mkv")}
+	meta.TVPack = true
+	meta.LanguageFacts.TrackCoverageComplete = false
+	meta.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
+	meta.LanguageFacts.AudioStatus = api.MetadataEvidenceStatusPartial
+	for index := range meta.LanguageFacts.Tracks {
+		meta.LanguageFacts.Tracks[index].ResourceID = "selected-resource"
+		meta.LanguageFacts.Tracks[index].ManifestFingerprint = "selected-report"
+	}
+	return meta
+}
+
+func TestDPSelectedPackLanguageValidationNamingAndQuestionnaire(t *testing.T) {
+	t.Parallel()
+	// 1. Established Dual-Audio selected pack: passes validation, derives Dual-Audio, no questionnaire, canonical facts unchanged.
+	dual := dpSelectedPackSubject(t, []string{"Japanese"}, "Japanese", "English")
+	before := dual.LanguageFacts.Clone()
+	if failures := dpValidationFailures(t, dual); len(failures) != 0 {
+		t.Fatalf("selected dual-audio pack blocked: %+v", failures)
+	}
+	if name := dpReviewedName(t, dual, nil); !strings.Contains(name, "Dual-Audio AAC 2.0") {
+		t.Fatalf("selected dual-audio pack name = %q", name)
+	}
+	if question := manualLanguageQuestionnaire(trackers.PreparationInput{Meta: dual}); question != nil {
+		t.Fatalf("established selected pack requested manual marker: %+v", question)
+	}
+	if !reflect.DeepEqual(dual.LanguageFacts, before) || dual.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial || dual.LanguageFacts.TrackCoverageComplete {
+		t.Fatal("selected-pack DP evaluation mutated canonical facts")
+	}
+
+	// 2. Three languages with original -> MULTi; three languages without original -> prohibited.
+	multi := dpSelectedPackSubject(t, []string{"Japanese"}, "Japanese", "English", "German")
+	if failures := dpValidationFailures(t, multi); len(failures) != 0 {
+		t.Fatalf("selected MULTi pack blocked: %+v", failures)
+	}
+	if name := dpReviewedName(t, multi, nil); !strings.Contains(name, "MULTi AAC 2.0") {
+		t.Fatalf("selected MULTi pack name = %q", name)
+	}
+	noOriginal := dpSelectedPackSubject(t, []string{"Japanese"}, "English", "Danish", "Swedish")
+	requireDPLanguageFailure(t, dpValidationFailures(t, noOriginal), "language_multilingual_original", trackers.LanguageProhibited)
+
+	// 3. Uncovered selected pack composition requests questionnaire and applies explicit answer.
+	uncovered := dpSelectedPackSubject(t, []string{"English", "Japanese"}, "English", "Japanese")
+	requireDPManualMarkerBlocked(t, uncovered)
+	_ = dpManualMarkerField(t, uncovered)
+	dpSetManualMarkerAnswer(&uncovered, "Dual-Audio")
+	if failures := dpValidationFailures(t, uncovered); len(failures) != 0 {
+		t.Fatalf("chosen marker on selected pack remained blocked: %+v", failures)
+	}
+	if name := dpReviewedName(t, uncovered, nil); !strings.Contains(name, "Dual-Audio AAC 2.0") {
+		t.Fatalf("chosen marker missing from selected pack name: %q", name)
+	}
+
+	// 4. Failed selected-resource boundaries stay unresolved and omit markers/questionnaire.
+	for _, tc := range []struct {
+		name string
+		edit func(*api.UploadSubject)
+	}{
+		{"missing VideoPath", func(m *api.UploadSubject) { m.VideoPath = "" }},
+		{"mismatched ResourceID", func(m *api.UploadSubject) { m.LanguageFacts.Tracks[1].ResourceID = "other" }},
+		{"unknown language", func(m *api.UploadSubject) {
+			m.LanguageFacts.Tracks[1].Languages = []string{"und"}
+			m.LanguageFacts.ProgrammeLanguages = []string{"Japanese", "und"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := dpSelectedPackSubject(t, []string{"Japanese"}, "Japanese", "English")
+			tc.edit(&meta)
+			requireDPLanguageFailure(t, dpValidationFailures(t, meta), "language_multilingual_evidence", trackers.LanguageUnresolved)
+			if name := dpReviewedName(t, meta, nil); strings.Contains(name, "Dual-Audio") || strings.Contains(name, "MULTi") {
+				t.Fatalf("unresolved selected pack guessed marker: %q", name)
+			}
+			if question := manualLanguageQuestionnaire(trackers.PreparationInput{Meta: meta}); question != nil {
+				t.Fatalf("unresolved selected pack offered manual marker: %+v", question)
+			}
+		})
 	}
 }

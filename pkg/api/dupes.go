@@ -12,8 +12,12 @@ import (
 type DupeEntry struct {
 	// TVScope preserves explicit season zero and bounded episode membership.
 	// Nil permits legacy title fallback; an empty scope means membership is unknown.
-	TVScope  *DupeTVScope
-	Evidence DupeReleaseEvidence
+	TVScope *DupeTVScope
+	// DisplayNameOnly marks titles that can describe multiple distinct releases.
+	DisplayNameOnly bool `json:",omitempty"`
+	Evidence        DupeReleaseEvidence
+	// ResolutionConflicts records incompatible structured resolutions when no single Res is authoritative.
+	ResolutionConflicts []string `json:",omitempty"`
 	// EnglishSubtitles records positive inspected subtitle-language evidence, never a title inference.
 	EnglishSubtitles      bool
 	EnglishSubtitlesKnown bool

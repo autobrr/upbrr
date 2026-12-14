@@ -26,7 +26,7 @@ func prepareDryRun(ctx context.Context, input trackers.PreparationInput) (api.Tr
 
 func TestAudioAnalysisPrecedesScreenshots(t *testing.T) {
 	t.Parallel()
-	got := buildDescription(api.UploadSubject{ReleaseName: "Example.Release.2026"}, "", trackers.DescriptionAssets{
+	got := buildDescription(config.DescriptionSettingsConfig{}, api.UploadSubject{ReleaseName: "Example.Release.2026"}, "", trackers.DescriptionAssets{
 		Description: "Notes\n\n[spoiler=Audio Plots]\n[img]https://images.example.invalid/audio.png[/img]\n[/spoiler]",
 		Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example.invalid/shot.png", ImgURL: "https://images.example.invalid/shot-thumb.png"}},
 	})
@@ -39,14 +39,50 @@ func TestBuildDescriptionRemovesKnownSignatures(t *testing.T) {
 	for _, footer := range []string{"[right]Created by Upload Assistant[/right]", "[img]https://files.catbox.moe/5izwmx.svg[/img]"} {
 		for _, notes := range []string{"", "[b]Release notes[/b]\n"} {
 			input := notes + footer
-			got := buildDescription(api.UploadSubject{ReleaseName: "Example"}, "", trackers.DescriptionAssets{Description: input})
+			got := buildDescription(config.DescriptionSettingsConfig{}, api.UploadSubject{ReleaseName: "Example"}, "", trackers.DescriptionAssets{Description: input})
 			if strings.Contains(got, "Upload Assistant") || strings.Contains(got, "5izwmx.svg") || notes != "" && !strings.Contains(got, "[b]Release notes[/b]") {
 				t.Fatalf("unexpected cleaned description %q", got)
 			}
-			if final := buildDescription(api.UploadSubject{}, "", trackers.DescriptionAssets{Description: input, Final: true}); final != input {
+			if final := buildDescription(config.DescriptionSettingsConfig{}, api.UploadSubject{}, "", trackers.DescriptionAssets{Description: input, Final: true}); final != input {
 				t.Fatalf("final description changed: %q", final)
 			}
 		}
+	}
+}
+
+func TestRecomposingARGalleryReplacesRenamedScreenshots(t *testing.T) {
+	t.Parallel()
+	meta := api.UploadSubject{ReleaseName: "Example.Release.2026"}
+	settings := config.DescriptionSettingsConfig{Labels: map[string]string{"ar.screenshots": "Old frame label"}}
+	old := buildDescription(settings, meta, "", trackers.DescriptionAssets{
+		Description: "[align=center][url=https://images.example/poster][img]https://images.example/poster.png[/img][/url][/align]",
+		Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example/old.png", ImgURL: "https://images.example/old-thumb.png"}},
+	})
+	settings.Labels["ar.screenshots"] = "New frame label"
+	const manual = "[size=4][color=red]Cover art[/color][/size]\n" +
+		"[align=center][url=https://images.example/cover][img]https://images.example/cover.png[/img][/url][/align]"
+	for _, prior := range []struct {
+		name string
+		text string
+	}{
+		{name: "marked gallery without title", text: old[strings.Index(old, "\n")+1:]},
+		{name: "legacy gallery with prepended notes", text: strings.ReplaceAll(old, generatedGalleryMarker, "")},
+	} {
+		t.Run(prior.name, func(t *testing.T) {
+			updated := buildDescription(settings, meta, "", trackers.DescriptionAssets{
+				Description: "Manual correction\n" + manual + "\n\n" + prior.text,
+				Override:    true,
+				Screenshots: []api.ScreenshotImage{{RawURL: "https://images.example/new.png", ImgURL: "https://images.example/new-thumb.png"}},
+			})
+			for _, expected := range []string{"Manual correction", manual, "New frame label", "new-thumb.png", "poster.png"} {
+				if !strings.Contains(updated, expected) {
+					t.Errorf("missing %q in recomposed description: %s", expected, updated)
+				}
+			}
+			if strings.Contains(updated, "Old frame label") || strings.Contains(updated, "old-thumb.png") {
+				t.Fatalf("recomposed description includes the stale gallery: %s", updated)
+			}
+		})
 	}
 }
 
@@ -88,7 +124,7 @@ func TestBuildDescriptionConvertsCenterTags(t *testing.T) {
 				if !final {
 					want = "[color=green][size=6]Example.Release.2026[/size][/color]\n\n[color=red][size=4]Notes[/size][/color]\n" + want
 				}
-				got := buildDescription(api.UploadSubject{ReleaseName: "Example.Release.2026"}, "", trackers.DescriptionAssets{
+				got := buildDescription(config.DescriptionSettingsConfig{}, api.UploadSubject{ReleaseName: "Example.Release.2026"}, "", trackers.DescriptionAssets{
 					Description: tt.input,
 					Final:       final,
 				})
@@ -108,7 +144,7 @@ func TestBuildDescriptionPreservesLiteralMediaInfo(t *testing.T) {
 	if err := os.WriteFile(mediaPath, []byte(mediaText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := buildDescription(api.UploadSubject{
+	got := buildDescription(config.DescriptionSettingsConfig{}, api.UploadSubject{
 		ReleaseName:       "Example.Release.2026",
 		MediaInfoTextPath: mediaPath,
 	}, "", trackers.DescriptionAssets{Description: "[center]Release notes[/center]"})

@@ -6,6 +6,7 @@ package tmdb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/autobrr/upbrr/internal/languageutil"
 	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
+	"github.com/autobrr/upbrr/internal/redaction"
 )
 
 const imageBaseURL = "https://image.tmdb.org/t/p/original"
@@ -73,7 +75,7 @@ func (c *Client) FetchMetadata(ctx context.Context, input MetadataInput) (Metada
 		originalTitle = media.OriginalName
 	}
 	result.Title = title
-	result.OriginalTitle = metautil.FirstNonEmpty(originalTitle, title)
+	result.OriginalTitle = strings.TrimSpace(originalTitle)
 	result.Overview = media.Overview
 	result.OriginCountry = append([]string{}, media.OriginCountry...)
 	result.ProductionCompanies = media.ProductionCompanies
@@ -152,12 +154,12 @@ func (c *Client) FetchMetadata(ctx context.Context, input MetadataInput) (Metada
 	result.Genres, result.GenreIDs = genresFromMedia(media.Genres)
 
 	var (
-		external     externalIDsResponse
-		videos       videosResponse
-		keywords     keywordsResponse
-		credits      creditsResponse
-		images       imagesResponse
-		translations TranslationResponse
+		external       externalIDsResponse
+		videos         videosResponse
+		keywords       keywordsResponse
+		credits        creditsResponse
+		logo, logoName string
+		translations   TranslationResponse
 
 		externalErr     error
 		videosErr       error
@@ -206,10 +208,7 @@ func (c *Client) FetchMetadata(ctx context.Context, input MetadataInput) (Metada
 	})
 	if input.AddLogo {
 		group.Go(func() error {
-			endpoint := path + "/images"
-			if err := c.getJSON(ctx, endpoint, map[string]string{"api_key": c.apiKey}, &images); err != nil {
-				imagesErr = err
-			}
+			logo, logoName, imagesErr = c.SelectLogo(ctx, input.TMDBID, category, input.LogoLanguages)
 			return nil
 		})
 	}
@@ -217,6 +216,7 @@ func (c *Client) FetchMetadata(ctx context.Context, input MetadataInput) (Metada
 
 	if externalErr == nil {
 		result = applyExternalIDs(result, external, input, media)
+		result.SeriesExternalIDsVerified = category == "TV" && media.ID == input.TMDBID && external.ID == input.TMDBID
 	} else {
 		logger.Warnf("tmdb: external ids lookup failed: %v", externalErr)
 	}
@@ -258,11 +258,10 @@ func (c *Client) FetchMetadata(ctx context.Context, input MetadataInput) (Metada
 	}
 
 	if input.AddLogo && imagesErr == nil {
-		logo, logoName := selectLogo(images.Logos, input.LogoLanguages)
 		result.Logo = logo
 		result.TMDBLogo = logoName
 	} else if input.AddLogo && imagesErr != nil {
-		logger.Warnf("tmdb: logo lookup failed: %v", imagesErr)
+		logger.Warnf("tmdb: logo lookup failed: %s", redaction.RedactValue(imagesErr.Error(), nil))
 	}
 	result.LogoLookupAttempted = input.AddLogo && imagesErr == nil
 
@@ -276,21 +275,14 @@ func (c *Client) FetchMetadata(ctx context.Context, input MetadataInput) (Metada
 		animeResult, err := c.ResolveAnime(requestCtx, title, input)
 		if err == nil {
 			result.MALID = animeResult.MALID
-			result.RetrievedAKA = animeResult.Romaji
+			if result.MALID > 0 {
+				result.RetrievedAKA = FormatRetrievedAKA(result.Title, animeResult.Romaji, result.Year)
+			}
 			result.Demographic = animeResult.Demographic
 		}
 	}
 	if input.MALManual != 0 {
 		result.MALID = input.MALManual
-	}
-
-	if result.RetrievedAKA != "" {
-		aka := "AKA " + result.RetrievedAKA
-		if shouldKeepAKA(result.Title, aka, result.Year) {
-			result.RetrievedAKA = aka
-		} else {
-			result.RetrievedAKA = ""
-		}
 	}
 
 	logger.Debugf("tmdb: metadata loaded id=%d title=%q year=%d type=%s", input.TMDBID, result.Title, result.Year, result.TMDBType)
@@ -652,42 +644,31 @@ func uniqueNames(creators []creator) []string {
 	return out
 }
 
+// SelectLogo queries or reuses full image evidence so another preference can be
+// applied without fetching unrelated TMDB endpoints.
+func (c *Client) SelectLogo(ctx context.Context, id int, category string, languages []string) (string, string, error) {
+	kind := "movie"
+	if strings.EqualFold(strings.TrimSpace(category), "TV") {
+		kind = "tv"
+	}
+	var images imagesResponse
+	path := fmt.Sprintf("/%s/%d/images", kind, id)
+	if err := c.getJSON(ctx, path, map[string]string{"api_key": c.apiKey}, &images); err != nil && !errors.Is(err, errNotFound) {
+		return "", "", err
+	}
+	logo, name := selectLogo(images.Logos, languages)
+	return logo, name, nil
+}
+
 func selectLogo(logos []logoImage, languages []string) (string, string) {
-	langs := normalizeLanguages(languages)
-	for _, lang := range langs {
+	for _, lang := range slices.Concat(languages, []string{"en", ""}) {
 		for _, logo := range logos {
-			if logo.ISO6391 == lang {
+			if logo.ISO6391 == lang && logo.FilePath != "" {
 				return imageBaseURL + logo.FilePath, strings.TrimPrefix(logo.FilePath, "/")
 			}
 		}
 	}
-	for _, logo := range logos {
-		if logo.ISO6391 == "" {
-			return imageBaseURL + logo.FilePath, strings.TrimPrefix(logo.FilePath, "/")
-		}
-	}
 	return "", ""
-}
-
-func normalizeLanguages(languages []string) []string {
-	items := make([]string, 0)
-	seen := make(map[string]struct{})
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return
-		}
-		if _, ok := seen[value]; ok {
-			return
-		}
-		seen[value] = struct{}{}
-		items = append(items, value)
-	}
-	for _, lang := range languages {
-		add(lang)
-	}
-	add("en")
-	return items
 }
 
 func parseYear(value string) int {
@@ -750,23 +731,16 @@ func isAnime(language string, genres []genre) bool {
 	return false
 }
 
-func shouldKeepAKA(title, aka string, year int) bool {
-	cleanTitle := strings.ToLower(title)
-	cleanAKA := strings.ToLower(strings.TrimPrefix(aka, "AKA "))
-	if cleanAKA == "" {
-		return false
+// FormatRetrievedAKA cleans and renders a distinct retrieved anime title.
+func FormatRetrievedAKA(title, alternate string, year int) string {
+	if metautil.SameAnimeTitle(title, alternate, year) {
+		return ""
 	}
-	if metautil.SimilarityRatio(cleanTitle, cleanAKA) >= 0.7 {
-		return false
+	alternate = metautil.TrimTrailingParentheticalYear(alternate, year)
+	if !metautil.DistinctTitle(title, alternate) {
+		return ""
 	}
-	if year > 0 {
-		cleanAKA = strings.ReplaceAll(cleanAKA, fmt.Sprintf("(%d)", year), "")
-		cleanAKA = strings.TrimSpace(cleanAKA)
-		if cleanAKA == "" {
-			return false
-		}
-	}
-	return true
+	return metautil.FormatOriginalAKA(alternate)
 }
 
 func applyExternalIDs(result MetadataResult, external externalIDsResponse, input MetadataInput, media mediaResponse) MetadataResult {
@@ -945,6 +919,7 @@ func (p *lockPool) lock(key string) *lockHandle {
 // JSON response types.
 
 type mediaResponse struct {
+	ID               int     `json:"id"`
 	Title            string  `json:"title"`
 	Name             string  `json:"name"`
 	OriginalTitle    string  `json:"original_title"`
@@ -982,6 +957,7 @@ type genre struct {
 }
 
 type externalIDsResponse struct {
+	ID     int    `json:"id"`
 	IMDbID string `json:"imdb_id"`
 	TVDBID int    `json:"tvdb_id"`
 }

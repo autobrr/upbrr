@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/autobrr/go-torrent/metainfo"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/preparedrelease"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/torrentclient"
@@ -186,6 +188,9 @@ func TestWorkflowUploadExecutionResolveActionReprojectsResolvedPreparation(t *te
 				plan: &workflowRetainedUploadPlanFake{preparations: []trackers.RetainedTrackerPreparation{{
 					Tracker:     "BTN",
 					TorrentPath: test.torrentPath,
+					Preview: api.TrackerDryRunEntry{
+						Payload: map[string]string{"name": "Revised upload name"},
+					},
 				}}},
 				projections: map[api.TrackerID]api.TrackerReleaseProjection{
 					"BTN": {TrackerID: "BTN"},
@@ -202,14 +207,20 @@ func TestWorkflowUploadExecutionResolveActionReprojectsResolvedPreparation(t *te
 					ClientFailureCode:      api.OperationFailureDryRunClientInjection,
 				}},
 			}
+			logger := &recordingMediaLogger{}
 			resolved, err := execution.ResolveAction(
-				context.Background(),
+				logging.WithOperationLogger(t.Context(), logger),
 				"BTN",
 				api.RequiredActionResolveTrackerPreparation,
 				false,
 			)
 			if err != nil {
 				t.Fatalf("resolve tracker preparation: %v", err)
+			}
+			if !slices.ContainsFunc(logger.entries, func(entry mediaLogEntry) bool {
+				return strings.Contains(entry.message, `"name":"Revised upload name"`)
+			}) {
+				t.Fatal("resolved payload was absent from operation diagnostics")
 			}
 			if resolved.Status != test.wantStatus || resolved.Eligible != test.wantEligible ||
 				resolved.ClientInjectionStatus != api.StageStatusSkipped ||
@@ -229,22 +240,27 @@ func TestWorkflowUploadExecutionResolveActionReprojectsResolvedPreparation(t *te
 }
 
 type workflowRetainedUploadServiceFake struct {
-	questionnaires map[api.TrackerID]*api.TrackerQuestionnaire
-	projections    []api.TrackerReleaseProjection
-	failures       map[api.TrackerID]trackers.TrackerFailure
-	actions        map[api.TrackerID][]api.RequiredAction
-	resolved       map[string]trackers.RetainedTrackerPreparation
-	torrentPaths   map[api.TrackerID]string
-	results        []trackers.RetainedTrackerResult
-	subject        api.UploadSubject
+	blockedPreviews map[api.TrackerID]string
+	payload         map[string]string
+	questionnaires  map[api.TrackerID]*api.TrackerQuestionnaire
+	projections     []api.TrackerReleaseProjection
+	failures        map[api.TrackerID]trackers.TrackerFailure
+	actions         map[api.TrackerID][]api.RequiredAction
+	resolved        map[string]trackers.RetainedTrackerPreparation
+	torrentPaths    map[api.TrackerID]string
+	results         []trackers.RetainedTrackerResult
+	subject         api.UploadSubject
+	mode            api.WorkflowExecutionMode
 }
 
 func (f *workflowRetainedUploadServiceFake) PrepareRetainedUploadPlan(
 	_ context.Context,
 	subject api.UploadSubject,
 	projections []api.TrackerReleaseProjection,
+	mode api.WorkflowExecutionMode,
 ) (workflowRetainedUploadPlan, error) {
 	f.subject = subject
+	f.mode = mode
 	f.projections = append([]api.TrackerReleaseProjection(nil), projections...)
 	preparations := make([]trackers.RetainedTrackerPreparation, 0, len(projections))
 	for _, projection := range projections {
@@ -253,6 +269,7 @@ func (f *workflowRetainedUploadServiceFake) PrepareRetainedUploadPlan(
 			Preview: api.TrackerDryRunEntry{
 				Tracker:         string(projection.TrackerID),
 				Status:          "ready",
+				Payload:         f.payload,
 				RequiredActions: append([]api.RequiredAction(nil), f.actions[projection.TrackerID]...),
 				Questionnaire:   f.questionnaires[projection.TrackerID],
 				EditionFeatures: slices.Clone(projection.EditionFeatures),
@@ -262,6 +279,9 @@ func (f *workflowRetainedUploadServiceFake) PrepareRetainedUploadPlan(
 					Present: true,
 				}},
 			},
+		}
+		if message := f.blockedPreviews[projection.TrackerID]; message != "" {
+			preparation.Preview.Status, preparation.Preview.Message = "blocked", message
 		}
 		if torrentPath := f.torrentPaths[projection.TrackerID]; torrentPath != "" {
 			preparation.TorrentPath = torrentPath
@@ -281,15 +301,18 @@ func (f *workflowRetainedUploadServiceFake) PrepareRetainedUploadPlan(
 func TestSanitizeWorkflowUploadPreviewPreservesSemanticsWithoutSecretsOrPaths(t *testing.T) {
 	t.Parallel()
 
+	encodedAttachment := base64.StdEncoding.EncodeToString([]byte("https://tracker.example/announce?passkey=private"))
 	endpoint, fields, files := sanitizeWorkflowUploadPreview(api.TrackerDryRunEntry{
 		Endpoint: "https://tracker.example/upload?api_token=private#fragment",
 		Payload: map[string]string{
-			"api_token": "private",
-			"name":      "Example.Release.2026.REVIEWED-GRP",
-			"poster":    "https://images.example/poster.jpg?signature=private",
-			"torrent":   "C:\\private\\Example.Release.2026.torrent",
+			"api_token":   "private",
+			"name":        "Example.Release.2026.REVIEWED-GRP",
+			"poster":      "https://images.example/poster.jpg?signature=private",
+			"torrent":     "C:\\private\\Example.Release.2026.torrent",
+			"file":        encodedAttachment,
+			"source_path": "C:\\private\\Example.Release.2026.mkv",
 		},
-		Files: []api.TrackerDryRunFile{{
+		Files: []api.TrackerDryRunFile{{Field: "file", Present: true}, {
 			Field:   "torrent",
 			Path:    "C:\\private\\Example.Release.2026.torrent",
 			Present: true,
@@ -302,15 +325,15 @@ func TestSanitizeWorkflowUploadPreviewPreservesSemanticsWithoutSecretsOrPaths(t 
 	for _, field := range fields {
 		values[field.Key] = field.Value
 	}
-	if values["api_token"] != "[redacted]" || values["torrent"] != "[private path]" ||
-		values["name"] != "Example.Release.2026.REVIEWED-GRP" || values["poster"] != "https://images.example/poster.jpg" {
+	if values["api_token"] != "[redacted]" || values["torrent"] != "[attachment]" || values["file"] != "[attachment]" ||
+		values["source_path"] != "[private path]" || values["name"] != "Example.Release.2026.REVIEWED-GRP" || values["poster"] != "https://images.example/poster.jpg" {
 		t.Fatalf("sanitized fields = %#v", fields)
 	}
-	if len(files) != 1 || files[0].Field != "torrent" || !files[0].Present {
+	if len(files) != 2 || files[0].Field != "file" || !files[0].Present || files[1].Field != "torrent" || !files[1].Present {
 		t.Fatalf("sanitized files = %#v", files)
 	}
-	for _, value := range []string{endpoint, values["api_token"], values["torrent"], values["poster"]} {
-		if value == "private" || strings.Contains(value, "C:\\private") || strings.Contains(value, "signature=private") {
+	for _, value := range []string{endpoint, values["api_token"], values["torrent"], values["poster"], values["file"], values["source_path"]} {
+		if value == "private" || strings.Contains(value, "C:\\private") || strings.Contains(value, "signature=private") || strings.Contains(value, encodedAttachment) {
 			t.Fatalf("sanitized preview exposed private material: %q", value)
 		}
 	}
@@ -409,7 +432,7 @@ func TestDryRunClientInjectionReportsAggregateTerminalProgress(t *testing.T) {
 		projection,
 		torrentPath,
 		2,
-		4,
+		4, "", "",
 	)
 	if err != nil {
 		t.Fatalf("inject dry-run client: %v", err)
@@ -458,7 +481,7 @@ func TestDryRunClientInjectionPreservesFailureRecovery(t *testing.T) {
 			}
 			status, message, code, err := injectWorkflowDryRunClient(
 				t.Context(), &dryRunClientService{injectErr: test.err}, api.ClientSubject{},
-				api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1,
+				api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1, "", "",
 			)
 			if err != nil || status != api.StageStatusFailed || code != test.code {
 				t.Fatalf("injection status=%s code=%s err=%v", status, code, err)
@@ -1482,13 +1505,18 @@ func TestWorkflowUploadExecutionInjectsExactRegisteredTrackerTorrent(t *testing.
 				t.Fatal("registered artifact was not retained")
 			}
 			watch := t.TempDir()
-			clients := torrentclient.NewService(config.Config{TorrentClients: map[string]config.TorrentClientConfig{
-				"watch": {Type: "watch", WatchFolder: watch},
-			}}, nil)
+			clients := torrentclient.NewService(config.Config{
+				PostUpload: config.PostUploadConfig{InjectDelay: 60},
+				TorrentClients: map[string]config.TorrentClientConfig{
+					"watch": {Type: "watch", WatchFolder: watch},
+				},
+			}, nil)
+			acceptedAt := time.Now().Add(-2 * time.Minute)
 			execution := &workflowUploadExecution{
 				plan: &workflowRetainedUploadPlanFake{results: []trackers.RetainedTrackerResult{{
 					Tracker: test.tracker,
 					Summary: api.UploadSummary{
+						AcceptedAt:         acceptedAt,
 						Uploaded:           1,
 						PendingPublication: test.pending,
 						UploadedTorrents: []api.UploadedTorrent{{
@@ -1500,15 +1528,27 @@ func TestWorkflowUploadExecutionInjectsExactRegisteredTrackerTorrent(t *testing.
 				}}},
 				clients: clients,
 			}
-			results, err := execution.Execute(t.Context(), nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			results, err := execution.Execute(ctx, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(results) != 1 || !results[0].ClientInjected {
 				t.Fatal("registered tracker torrent was not injected")
 			}
-			if execution.RegisteredArtifactAuthority().Torrents[api.TrackerID(test.tracker)].Path != registeredPath {
-				t.Fatal("registered artifact authority changed")
+			authority := execution.RegisteredArtifactAuthority()
+			id := api.TrackerID(test.tracker)
+			if retained := authority.Torrents[id]; retained.Path != registeredPath || !retained.UploadAcceptedAt.Equal(acceptedAt) {
+				t.Fatal("registered artifact authority lost the exact path or acceptance time")
+			}
+			if err := os.Remove(filepath.Join(watch, filepath.Base(registeredPath))); err != nil {
+				t.Fatal(err)
+			}
+			retry := workflowUploadPlanBuilder{clients: clients}
+			retried, err := retry.RetryClientInjections(ctx, authority, []api.TrackerID{id})
+			if err != nil || len(retried) != 1 || !retried[0].ClientInjected {
+				t.Fatalf("retry did not inject after the already elapsed delay: %#v, %v", retried, err)
 			}
 			retained, err := os.ReadFile(registeredPath)
 			if err != nil {
@@ -1548,6 +1588,11 @@ func TestWorkflowLiveUploadInjectsRegisteredTorrentAfterPreparation(t *testing.T
 
 			clientService := &dryRunClientService{}
 			service := &workflowRetainedUploadServiceFake{
+				payload: map[string]string{
+					"name":       "Example reviewed upload",
+					"file_input": "synthetic-encoded-attachment",
+					"api_token":  "synthetic-private-token",
+				},
 				torrentPaths: map[api.TrackerID]string{"ALPHA": preparedPath},
 				results: []trackers.RetainedTrackerResult{{
 					Tracker: "ALPHA",
@@ -1603,8 +1648,9 @@ func TestWorkflowLiveUploadInjectsRegisteredTorrentAfterPreparation(t *testing.T
 				InputFingerprint: workflowTestFingerprint(t, "live-review-descriptions"),
 			}
 
+			logger := &recordingMediaLogger{}
 			plan, execution, err := builder.Build(
-				context.Background(),
+				logging.WithOperationLogger(t.Context(), logger),
 				projections,
 				dupes,
 				workflowDupePrivateEvidence{},
@@ -1619,6 +1665,15 @@ func TestWorkflowLiveUploadInjectsRegisteredTorrentAfterPreparation(t *testing.T
 				t.Fatalf("build live upload review: %v", err)
 			}
 			defer func() { _ = execution.Release() }()
+			if !slices.ContainsFunc(logger.entries, func(entry mediaLogEntry) bool {
+				return strings.Contains(entry.message, "dry-run tracker payload tracker=ALPHA") &&
+					strings.Contains(entry.message, `"name":"Example reviewed upload"`) &&
+					strings.Contains(entry.message, `"file_input":"[attachment]"`) &&
+					strings.Contains(entry.message, `"files":{"file_input":true}`) &&
+					!strings.Contains(entry.message, "synthetic-")
+			}) {
+				t.Fatalf("missing sanitized prepared payload in trace entries: %v", logger.entries)
+			}
 			if reviewOnly {
 				if len(plan.Trackers) != 1 || plan.Trackers[0].ClientInjectionStatus != api.StageStatusSkipped ||
 					!strings.Contains(plan.Trackers[0].ClientInjectionMessage, "deferred") || len(clientService.injections) != 0 {
@@ -2111,4 +2166,189 @@ func TestWorkflowUploadExecutionPendingRegisteredDraft(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkflowDebugPlanPreservesDeclinedDuplicateAndNoSeed(t *testing.T) {
+	for _, noSeed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no-seed=%t", noSeed), func(t *testing.T) {
+			dir := t.TempDir()
+			preparedPath := filepath.Join(dir, "prepared.torrent")
+			writeWorkflowRegisteredTorrent(t, preparedPath, "prepared")
+			service := &workflowRetainedUploadServiceFake{torrentPaths: map[api.TrackerID]string{"ALPHA": preparedPath}}
+			if noSeed {
+				service.blockedPreviews = map[api.TrackerID]string{"ALPHA": "Final description rejected"}
+			}
+			clients := &dryRunClientService{}
+			builder := workflowUploadPlanBuilder{
+				resolver: workflowUploadResolverFixed{subject: api.UploadSubject{
+					SourcePath: filepath.Join(dir, "Example.Release.2026.mkv"),
+					Options:    api.UploadOptions{SkipAutoTorrent: true},
+				}},
+				trackers: service,
+				clients:  clients,
+			}
+			projections := api.TrackerReleaseProjectionSet{
+				ExecutionMode: api.WorkflowExecutionModeDebug,
+				Projections: []api.TrackerReleaseProjection{{
+					TrackerID:       "ALPHA",
+					Readiness:       api.ReadinessStatusIneligible,
+					DiagnosticReady: true,
+				}},
+			}
+			dupes := api.DupeAssessment{Results: []api.TrackerDupeAssessment{{
+				TrackerID: "ALPHA",
+				Decision:  api.DupeDecisionAccepted,
+				Status:    api.StageStatusCompleted,
+			}}}
+			plan, execution, err := builder.Build(t.Context(), projections, dupes, workflowDupePrivateEvidence{},
+				api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, api.DescriptionSet{},
+				api.DescriptionInstructions{}, releaseworkflow.UploadPlanBuildOptions{NoSeed: noSeed}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = execution.Release() }()
+			if service.mode != api.WorkflowExecutionModeDebug || len(plan.Trackers) != 1 || len(plan.Trackers[0].Files) == 0 {
+				t.Fatalf("diagnostic preparation missing: mode=%s plan=%#v", service.mode, plan)
+			}
+			wantFailures := 1
+			if noSeed {
+				wantFailures++
+			}
+			if len(plan.Trackers[0].Failures) != wantFailures || len(plan.Trackers[0].Warnings) != wantFailures {
+				t.Fatalf("diagnostic outcomes missing: %#v", plan.Trackers[0])
+			}
+			if dupes.Results[0].Decision != api.DupeDecisionAccepted || projections.Projections[0].Readiness != api.ReadinessStatusIneligible {
+				t.Fatal("diagnostic preparation changed live policy outcomes")
+			}
+			wantInjections := 1
+			if noSeed {
+				wantInjections = 0
+			}
+			if len(clients.injections) != wantInjections {
+				t.Fatalf("client injections=%d want=%d", len(clients.injections), wantInjections)
+			}
+		})
+	}
+}
+
+func TestWorkflowDebugResolutionRefreshesValidationButRetainsPolicyFailure(t *testing.T) {
+	torrentPath := filepath.Join(t.TempDir(), "diagnostic.torrent")
+	writeWorkflowRegisteredTorrent(t, torrentPath, "EXAMPLE")
+	retained := &workflowRetainedUploadPlanFake{resolved: map[string]trackers.RetainedTrackerPreparation{
+		"EXAMPLE": {
+			Tracker:     "EXAMPLE",
+			TorrentPath: torrentPath,
+			Preview: api.TrackerDryRunEntry{
+				Status:  "blocked",
+				Message: "Final description rejected",
+				Payload: map[string]string{"name": "Example"},
+			},
+		},
+	}}
+	execution := &workflowUploadExecution{
+		diagnostic: true,
+		plan:       retained,
+		noSeed:     true,
+		projections: map[api.TrackerID]api.TrackerReleaseProjection{
+			"EXAMPLE": {
+				TrackerID:       "EXAMPLE",
+				Readiness:       api.ReadinessStatusIneligible,
+				DiagnosticReady: true,
+			},
+		},
+		dupes: map[api.TrackerID]api.TrackerDupeAssessment{
+			"EXAMPLE": {
+				TrackerID: "EXAMPLE",
+				Decision:  api.DupeDecisionAccepted,
+				Status:    api.StageStatusCompleted,
+			},
+		},
+		trackers: []api.UploadPlanTracker{{TrackerID: "EXAMPLE", Warnings: []string{"stale preparation failure"}}},
+	}
+	for _, blocked := range []bool{true, false} {
+		if !blocked {
+			preparation := retained.resolved["EXAMPLE"]
+			preparation.Preview.Status, preparation.Preview.Message = "ready", ""
+			retained.resolved["EXAMPLE"] = preparation
+		}
+		result, err := execution.ResolveAction(t.Context(), "EXAMPLE", api.RequiredActionResolveTrackerPreparation, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFailures := 1
+		if blocked {
+			wantFailures++
+		}
+		if !result.Eligible || result.Status != api.StageStatusReady || len(result.Fields) != 1 ||
+			len(result.Failures) != wantFailures || len(result.Warnings) != wantFailures ||
+			result.Failures[0].Failure.Code != api.OperationFailureNoEligibleTrackers {
+			t.Fatalf("resolved diagnostic outcomes: %#v", result)
+		}
+		if blocked && result.Failures[1].Failure.Code != api.OperationFailureInvalidInput {
+			t.Fatalf("validation failure missing: %#v", result.Failures)
+		}
+	}
+}
+
+func TestWorkflowUploadExecutionMapsRuleExpiredToConfirmationRequired(t *testing.T) {
+	t.Parallel()
+
+	execution := &workflowUploadExecution{
+		plan: &workflowRetainedUploadPlanFake{
+			results: []trackers.RetainedTrackerResult{{
+				Tracker: "BLU",
+				Failure: &trackers.TrackerFailure{
+					Tracker: "BLU",
+					Code:    trackers.SubmissionFailureCodeRuleExpired,
+					Message: "Individual episode upload is ineligible after the 2-hour post-finale window.",
+				},
+			}},
+		},
+	}
+	results, err := execution.Execute(t.Context(), []api.TrackerID{"BLU"})
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(results) != 1 || results[0].SubmissionStatus != api.StageStatusFailed ||
+		len(results[0].Failures) != 1 ||
+		results[0].Failures[0].Failure.Code != api.OperationFailureConfirmationRequired ||
+		results[0].Failures[0].Failure.Recovery != api.OperationRecoveryReviewAgain {
+		t.Fatalf("mapped rule_expired result = %#v", results)
+	}
+
+	t.Run("preserves_expiry_failure_when_receipt_retention_also_fails", func(t *testing.T) {
+		t.Parallel()
+
+		execWithReceiptFailure := &workflowUploadExecution{
+			plan: &workflowRetainedUploadPlanFake{
+				results: []trackers.RetainedTrackerResult{{
+					Tracker:               "BLU",
+					SubmissionOutcome:     submission.NotSent,
+					SubmissionReceiptID:   "eff-blu-expired",
+					SubmissionOperationID: "op-blu-expired",
+					ReceiptFailure: &trackers.TrackerFailure{
+						Tracker: "BLU",
+						Code:    "receipt_retention",
+						Message: "disk full",
+					},
+					Failure: &trackers.TrackerFailure{
+						Tracker: "BLU",
+						Code:    trackers.SubmissionFailureCodeRuleExpired,
+						Message: "Individual episode upload is ineligible after the 2-hour post-finale window.",
+					},
+				}},
+			},
+		}
+		got, err := execWithReceiptFailure.Execute(t.Context(), []api.TrackerID{"BLU"})
+		if err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if len(got) != 1 || got[0].SubmissionStatus != api.StageStatusFailed || got[0].SubmissionRetryable() ||
+			len(got[0].Failures) != 2 ||
+			got[0].Failures[0].Failure.Code != api.OperationFailureReceiptRetention ||
+			got[0].Failures[1].Failure.Code != api.OperationFailureConfirmationRequired ||
+			got[0].Failures[1].Failure.Recovery != api.OperationRecoveryReviewAgain {
+			t.Fatalf("combined receipt+expiry result = %#v", got)
+		}
+	})
 }

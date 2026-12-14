@@ -49,6 +49,7 @@ const trackerFieldMeta: Record<string, FieldMeta> = {
   }),
   Password: stringField("Password", {
     label: "Account password",
+    inputType: "password",
     sensitive: true,
     help: "Tracker website login password where supported, not an API key or passkey. Leave [REDACTED] unchanged to preserve it.",
   }),
@@ -80,10 +81,6 @@ const trackerFieldMeta: Record<string, FieldMeta> = {
   UploaderStatus: boolField("UploaderStatus", {
     label: "Auto-approve ASC uploads",
     help: "Attempt ASC uploader approval after upload. Requires account permission; enabling this does not grant uploader privileges.",
-  }),
-  CustomLayout: stringField("CustomLayout", {
-    label: "ASC description layout ID",
-    help: "ASC layout ID used to build the description and submit the upload. Empty uses layout 2.",
   }),
   TagForCustomRelease: stringField("TagForCustomRelease", {
     label: "Custom release group tag",
@@ -149,8 +146,9 @@ const trackerFieldMeta: Record<string, FieldMeta> = {
   }),
   OTPURI: stringField("OTPURI", {
     label: "Authenticator setup URI",
+    inputType: "password",
     sensitive: true,
-    help: "Secret reusable TOTP setup URI for supported BTN/PTP login, not the current one-time code. An explicitly submitted challenge code takes precedence.",
+    help: "Optional reusable TOTP setup URI for automatic sign-in. Enter a current one-time code on Tracker authentication when prompted.",
   }),
   SkipIfRehash: boolField("SkipIfRehash", {
     label: "Skip when torrent regeneration is needed",
@@ -166,6 +164,10 @@ const trackerFieldMeta: Record<string, FieldMeta> = {
     label: "Include streaming service in description",
     help: "Include the known streaming service name in PTP WEB-DL descriptions.",
   }),
+  ScreenshotBlankLine: boolField("ScreenshotBlankLine", {
+    label: "Blank line between generated screenshots",
+    help: "Leave an empty line between generated screenshots. Turning this off does not change reviewed descriptions.",
+  }),
   UseMetadataName: boolField("UseMetadataName", {
     label: "Metadata-name preference (compatibility)",
     help: "Retained for compatibility; not currently used to choose the release name.",
@@ -173,7 +175,7 @@ const trackerFieldMeta: Record<string, FieldMeta> = {
   InjectDelay: numberField("InjectDelay", {
     label: "Client injection delay (seconds)",
     advanced: true,
-    help: "Override the global client-injection delay for this tracker. An unset value inherits globally; entering zero or a negative value requests no wait.",
+    help: "Override the global client-injection delay for this tracker. Use seconds, for example 0.5. Leave blank to inherit the global delay, or enter 0 for no wait.",
   }),
   ImageCount: numberField("ImageCount", {
     label: "Tracker screenshot count",

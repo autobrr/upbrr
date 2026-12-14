@@ -5,6 +5,7 @@ package releaseworkflow
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -455,39 +456,59 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 	}
 
 	priorWorkflow := state.Workflow
+	priorActions := slices.Clone(state.Workflow.RequiredActions)
+	priorComparisonMedia := state.ComparisonMedia
 	priorHDRExtractions := maps.Clone(state.HDRExtractions)
 	priorHDRMeasurements := cloneHDRMeasurements(state.HDRMeasurements)
 	priorDuplicateReuse := state.PendingDuplicateReuse
 	now := m.clock.Now().UTC()
 	nextRevision := state.Workflow.Revision + 1
 	result, err := m.apply(ctx, ownerID, &state, nextRevision, now, command)
-	if err != nil {
+	stoppedComparisons := retainsStoppedComparisons(command, result, err)
+	expiredUploadProjection := retainsExpiredUploadProjection(command, result, err)
+	if err != nil && !stoppedComparisons && !expiredUploadProjection {
 		return CommandResult{}, err
 	}
-	if result.Dupes != nil || result.TrackerApproval != nil {
+	if (result.Dupes != nil || result.TrackerApproval != nil) && (state.ComparisonMedia == nil || state.Workflow.Media != nil) {
 		if err := m.restoreReusableMedia(ctx, ownerID, &state, priorWorkflow.Media, nextRevision, now, &result); err != nil {
 			m.cleanupUncommittedResult(ownerID, priorWorkflow, result)
 			return CommandResult{}, err
 		}
 	}
+	if err := m.retainClientInjectionReconciliations(ctx, ownerID, &state, priorActions, nextRevision); err != nil {
+		m.cleanupUncommittedResult(ownerID, priorWorkflow, result)
+		return CommandResult{}, err
+	}
 	state.Workflow.Revision = nextRevision
 	state.Workflow.UpdatedAt = now
 	result.Workflow = state.Workflow
 	result.InputReview = inputReviewContext(&state)
-	if operationID, _ := ctx.Value(operationExecutionContextKey{}).(api.WorkflowOperationID); operationID != "" {
-		m.checkpointCompositeStage(&state, operationID, command, nextRevision)
+	if !expiredUploadProjection {
+		if operationID, _ := ctx.Value(operationExecutionContextKey{}).(api.WorkflowOperationID); operationID != "" {
+			m.checkpointCompositeStage(&state, operationID, command, nextRevision)
+		}
 	}
 	if err := state.Workflow.Validate(); err != nil {
 		m.cleanupUncommittedResult(ownerID, priorWorkflow, result)
 		return CommandResult{}, fmt.Errorf("release workflow validate transition: %w", err)
 	}
-	if state.Receipts == nil {
-		state.Receipts = make(map[string]commandReceipt)
+	if !expiredUploadProjection {
+		if state.Receipts == nil {
+			state.Receipts = make(map[string]commandReceipt)
+		}
+		state.Receipts[receiptKey] = commandReceipt{Fingerprint: fingerprint, Result: result}
+		if pending := state.PendingDryRunInjection; pending != nil && pending.Ref.Revision == nextRevision && result.DryRun != nil {
+			pending.ReceiptKey = receiptKey
+		}
 	}
-	state.Receipts[receiptKey] = commandReceipt{Fingerprint: fingerprint, Result: result}
 	commitCtx := ctx
-	if retainsStoppedAudioAnalysis(command, result) || hdrStoppedResult(command, result) {
+	if retainsStoppedAudioAnalysis(command, result) || hdrStoppedResult(command, result) || stoppedComparisons {
 		commitCtx = context.WithoutCancel(ctx)
+		if stoppedComparisons {
+			var cancel context.CancelFunc
+			commitCtx, cancel = context.WithTimeout(commitCtx, 30*time.Second)
+			defer cancel()
+		}
 	} else if err := ctx.Err(); err != nil {
 		m.cleanupUncommittedResult(ownerID, priorWorkflow, result)
 		return CommandResult{}, fmt.Errorf("release workflow command canceled before commit: %w", err)
@@ -506,6 +527,24 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 		m.cleanupUncommittedResult(ownerID, priorWorkflow, result)
 		return CommandResult{}, fmt.Errorf("release workflow save: %w", err)
 	}
+	if pending := state.PendingDryRunInjection; pending != nil && pending.ReceiptKey == receiptKey {
+		result, err := m.continueDryRunDecision(ctx, ownerID, &state, pending, m.clock.Now().UTC())
+		if err == nil {
+			return result, nil
+		}
+		// This command owns the dispatched phase and no more effects will run.
+		// Use a fresh bounded context to publish the ledger's recovery outcome.
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		recovered, recoveryErr := m.settleDryRunDecision(recoveryCtx, ownerID, workflowID, pending)
+		if recoveryErr != nil {
+			return CommandResult{}, errors.Join(err, recoveryErr)
+		}
+		logging.FromContext(ctx, m.logger).Warnf(
+			"releaseworkflow: stage=dry_run_decision state=recovered cause=%s", logging.SanitizeMessage(err.Error()),
+		)
+		return recovered, nil
+	}
 	if state.effectResolution != nil && priorWorkflow.DryRun != nil && state.Workflow.DryRun == nil {
 		m.private.Delete(ownerID, state.Workflow.ID, uploadPlanPrivateResourceID(priorWorkflow.DryRun.ID))
 	}
@@ -517,6 +556,10 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 	if priorWorkflow.HDRComparison != nil && (state.Workflow.HDRComparison == nil || state.Workflow.HDRComparison.ID != priorWorkflow.HDRComparison.ID) {
 		m.private.Delete(ownerID, state.Workflow.ID, hdrComparisonPrivateResourceID(priorWorkflow.HDRComparison.ID))
 	}
+	if priorComparisonMedia != nil && (state.ComparisonMedia == nil || *state.ComparisonMedia != *priorComparisonMedia) &&
+		(state.Workflow.Media == nil || *state.Workflow.Media != *priorComparisonMedia) {
+		m.private.Delete(ownerID, state.Workflow.ID, mediaPrivateResourceID(priorComparisonMedia.ID))
+	}
 	for id := range priorHDRExtractions {
 		if _, retained := state.HDRExtractions[id]; !retained {
 			m.private.Delete(ownerID, state.Workflow.ID, hdrExtractionPrivateResourceID(id))
@@ -527,15 +570,15 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 			m.private.Delete(ownerID, state.Workflow.ID, hdrMeasurementPrivateResourceID(id))
 		}
 	}
-	if result.Dupes != nil {
-		m.cleanupSupersededDupeResources(ownerID, state.Workflow.ID, priorWorkflow, state.Workflow)
+	if result.Dupes != nil || state.effectResolution != nil {
+		m.cleanupSupersededDupeResources(ownerID, state.Workflow.ID, priorWorkflow, state.Workflow, state.ComparisonMedia)
 	}
 	if priorDuplicateReuse != nil && (state.PendingDuplicateReuse == nil ||
 		priorDuplicateReuse.Assessment != state.PendingDuplicateReuse.Assessment) {
 		m.private.Delete(ownerID, state.Workflow.ID, dupePrivateResourceID(priorDuplicateReuse.Assessment.ID))
 	}
 	if result.Media != nil || result.Descriptions != nil {
-		m.cleanupSupersededMediaResources(ownerID, state.Workflow.ID, priorWorkflow, state.Workflow)
+		m.cleanupSupersededMediaResources(ownerID, state.Workflow.ID, priorWorkflow, state.Workflow, state.ComparisonMedia)
 	}
 	if result.HDRAnalysis != nil {
 		for _, prior := range state.HDRAnalyses {
@@ -552,14 +595,22 @@ func (m *Module) execute(ctx context.Context, ownerID string, command mutation) 
 		}
 	}
 	if commandFinalizesMedia(command) && !commandCommitsMediaBeforeSave(command) {
-		if err := m.finalizeRetainedMedia(ctx, ownerID, state.Workflow.ID, result.Media, true); err != nil {
+		if err := m.finalizeRetainedMedia(commitCtx, ownerID, state.Workflow.ID, result.Media, true); err != nil {
 			return CommandResult{}, err
 		}
 	}
-	if err := m.recordReusableMedia(ctx, ownerID, state.Workflow.ID, result.Media, now); err != nil {
+	if err := m.recordReusableMedia(commitCtx, ownerID, state.Workflow.ID, result.Media, now); err != nil {
+		return CommandResult{}, err
+	}
+	if expiredUploadProjection {
 		return CommandResult{}, err
 	}
 	return cloneCommandResult(result)
+}
+
+func retainsExpiredUploadProjection(command mutation, result CommandResult, err error) bool {
+	_, ok := command.(ExecuteUploadsCommand)
+	return ok && errors.Is(err, ErrInvalidTransition) && result.Projections != nil && result.Projections.Status == api.StageStatusStale
 }
 
 func retainsStoppedAudioAnalysis(command mutation, result CommandResult) bool {
@@ -655,11 +706,13 @@ func (m *Module) cleanupSupersededDupeResources(
 	workflowID api.WorkflowID,
 	prior api.ReleaseWorkflow,
 	current api.ReleaseWorkflow,
+	comparisonMedia *api.MediaArtifactSetRef,
 ) {
 	if prior.Dupes != nil && (current.Dupes == nil || *prior.Dupes != *current.Dupes) {
 		m.private.Delete(ownerID, workflowID, dupePrivateResourceID(prior.Dupes.ID))
 	}
-	if prior.Media != nil && (current.Media == nil || *prior.Media != *current.Media) {
+	if prior.Media != nil && (current.Media == nil || *prior.Media != *current.Media) &&
+		(comparisonMedia == nil || *prior.Media != *comparisonMedia) {
 		m.private.Delete(ownerID, workflowID, mediaPrivateResourceID(prior.Media.ID))
 	}
 	if prior.Descriptions != nil && (current.Descriptions == nil || *prior.Descriptions != *current.Descriptions) {
@@ -672,8 +725,10 @@ func (m *Module) cleanupSupersededMediaResources(
 	workflowID api.WorkflowID,
 	prior api.ReleaseWorkflow,
 	current api.ReleaseWorkflow,
+	comparisonMedia *api.MediaArtifactSetRef,
 ) {
-	if prior.Media != nil && (current.Media == nil || *prior.Media != *current.Media) {
+	if prior.Media != nil && (current.Media == nil || *prior.Media != *current.Media) &&
+		(comparisonMedia == nil || *prior.Media != *comparisonMedia) {
 		m.private.Delete(ownerID, workflowID, mediaPrivateResourceID(prior.Media.ID))
 	}
 	if prior.Descriptions != nil && (current.Descriptions == nil || *prior.Descriptions != *current.Descriptions) {
@@ -801,6 +856,18 @@ func (m *Module) Start(ctx context.Context, ownerID string, command Command) (ap
 			state.Composite.ActiveOperationID != "" {
 			return api.WorkflowOperationStatus{}, ErrOperationConflict
 		}
+		if decision := composite.PreparationDecision; decision != nil {
+			if err := m.requireOperationOwnership(ctx, ownerID, workflowID); err != nil {
+				return api.WorkflowOperationStatus{}, err
+			}
+			if !slices.ContainsFunc(state.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+				return action.ID == decision.ActionID && action.Kind == api.RequiredActionResolveTrackerPreparation &&
+					action.Status == api.RequiredActionStatusPending && action.WorkflowRevision == expectedRevision &&
+					(action.ExpiresAt == nil || action.ExpiresAt.After(now))
+			}) {
+				return api.WorkflowOperationStatus{}, fmt.Errorf("%w: upload preparation action is stale", ErrRevisionConflict)
+			}
+		}
 		state.Composite.ActiveOperationID = status.ID
 		state.Composite.LastOperationID = status.ID
 		state.Composite.TerminalReason = ""
@@ -869,7 +936,11 @@ func (m *Module) Start(ctx context.Context, ownerID string, command Command) (ap
 		return api.WorkflowOperationStatus{}, fmt.Errorf("release workflow append queued operation event: %w", err)
 	}
 	status.Events = events
-	m.dispatchOperationWorker(ctx, ownerID, command, record, release)
+	sourcePath := cmp.Or(strings.TrimSpace(state.SourcePath), currentWorkflowSourcePath(&state))
+	if _, preparing := command.(PrepareReleaseCommand); sourcePath == "" && preparing {
+		sourcePath = m.activeOperationLogPath(ctx, ownerID, workflowID)
+	}
+	m.dispatchOperationWorker(ctx, ownerID, sourcePath, command, record, release)
 	transferredLifetime = true
 	return cloneWorkflowOperationStatus(status, "start operation")
 }
@@ -880,6 +951,7 @@ func (m *Module) Start(ctx context.Context, ownerID string, command Command) (ap
 func (m *Module) dispatchOperationWorker(
 	ctx context.Context,
 	ownerID string,
+	sourcePath string,
 	command Command,
 	record api.ReleaseWorkflowOperationRecord,
 	release func(),
@@ -913,7 +985,19 @@ func (m *Module) dispatchOperationWorker(
 			close(workerDone)
 			m.operationWorkersMu.Unlock()
 		}()
-		m.runOperation(context.WithValue(workerCtx, operationLifetimeContextKey{}, struct{}{}), ownerID, command, record)
+		runCtx, finishLogs := m.beginInputLog(workerCtx, sourcePath, string(record.Status.Operation))
+		logging.FromContext(runCtx, m.logger).Debugf("input: running operation kind=%s", record.Status.Operation)
+		m.runOperation(context.WithValue(runCtx, operationLifetimeContextKey{}, struct{}{}), ownerID, command, record)
+		outcome := ""
+		if current, err := m.operations.LoadOperation(context.WithoutCancel(runCtx), ownerID, record.WorkflowID, record.OperationID); err == nil {
+			switch {
+			case current.ProcessEpoch != record.ProcessEpoch:
+				outcome = string(api.StageStatusInterrupted)
+			case isTerminalProgressStatus(current.Status.Status):
+				outcome = string(current.Status.Status)
+			}
+		}
+		finishLogs("", outcome)
 	}()
 }
 
@@ -984,9 +1068,15 @@ func (m *Module) loadOperationReceipt(
 			}
 			return api.WorkflowOperationStatus{}, false, ErrOperationConflict
 		}
-		if operationClaimsSuccessfulResult(prior.Status) && !m.operationResultIsCurrent(ownerID, prior.Status.Result, state) {
-			stale, staleErr := m.markOperationResultStale(ctx, prior)
-			return stale, true, staleErr
+		if operationClaimsSuccessfulResult(prior.Status) {
+			isCurrent := m.operationResultIsCurrent(ownerID, prior.Status.Result, state)
+			if !isCurrent && prior.Status.Command == (RetryClientInjectionsCommand{}).commandName() {
+				isCurrent = retainedSameGenerationUploadResultCurrent(prior.Status.Result, state)
+			}
+			if !isCurrent {
+				stale, staleErr := m.markOperationResultStale(ctx, prior)
+				return stale, true, staleErr
+			}
 		}
 		if isTerminalProgressStatus(prior.Status.Status) {
 			if waitErr := m.waitForOperationCleanup(ctx, prior.OperationID); waitErr != nil {
@@ -1054,6 +1144,9 @@ func (m *Module) operationResultIsCurrent(ownerID string, result *api.WorkflowOp
 		snapshot, ok := state.DryRuns[api.UploadDryRunResultID(result.RefID)]
 		if ref == nil || string(ref.ID) != result.RefID || ref.Revision != result.RefRevision || !ok || snapshot.Revision != result.RefRevision {
 			return false
+		}
+		if dryRunHasExpiredRuleFailure(snapshot) {
+			return true
 		}
 		_, err := m.private.Get(
 			ownerID,
@@ -1231,6 +1324,9 @@ func (m *Module) runOperation(
 			status.Status = terminalStatus
 			status.ResultRevision = result.Workflow.Revision
 			status.Result = operationResult
+			for _, tracker := range detachedClientRetryResults(command, result) {
+				status.Failures = append(status.Failures, tracker.Failures...)
+			}
 			if terminalStatus != api.StageStatusBlocked {
 				status.Progress = 100
 				status.Completed = max(status.Completed, status.Total)
@@ -1503,8 +1599,19 @@ func (m *Module) renewOperationWorkLease(ctx context.Context, record api.Release
 	}
 }
 
+// detachedClientRetryResults returns the retried tracker outcomes when the
+// workflow no longer references their upload result. The operation is then the
+// only readback for the retry.
+func detachedClientRetryResults(command Command, result CommandResult) []api.UploadTrackerResult {
+	if _, ok := command.(RetryClientInjectionsCommand); !ok || result.UploadResult == nil ||
+		(result.Workflow.UploadResult != nil && result.Workflow.UploadResult.ID == result.UploadResult.ID) {
+		return nil
+	}
+	return result.UploadResult.Results
+}
+
 func operationResultForCommand(command Command, result CommandResult) (*api.WorkflowOperationResult, error) {
-	if result.Workflow.AllSelectedTrackersAlreadyUploaded() {
+	if result.Workflow.AllSelectedTrackersAlreadyUploaded() && len(detachedClientRetryResults(command, result)) == 0 {
 		return compositeUploadResult(result), nil
 	}
 	var (
@@ -1538,7 +1645,7 @@ func operationResultForCommand(command Command, result CommandResult) (*api.Work
 		if result.Dupes != nil {
 			refID, revision = string(result.Dupes.ID), result.Dupes.Revision
 		}
-	case CaptureMediaCommand, UploadMediaImagesCommand:
+	case CaptureMediaCommand, UploadMediaImagesCommand, EditComparisonsCommand, RestoreComparisonsCommand:
 		kind = api.WorkflowOperationResultMedia
 		if result.Media != nil {
 			refID, revision = string(result.Media.ID), result.Media.Revision
@@ -1612,7 +1719,7 @@ func terminalOperationStatus(command Command, result CommandResult) api.StageSta
 		if result.Dupes != nil {
 			stageStatus = result.Dupes.Status
 		}
-	case CaptureMediaCommand:
+	case CaptureMediaCommand, EditComparisonsCommand, RestoreComparisonsCommand:
 		if result.Media != nil {
 			stageStatus = result.Media.Status
 		}
@@ -1643,12 +1750,21 @@ func terminalOperationStatus(command Command, result CommandResult) api.StageSta
 		if result.Descriptions != nil {
 			stageStatus = result.Descriptions.Status
 		}
-	case DryRunUploadsCommand, resolveTrackerPreparationCommand:
+	case DryRunUploadsCommand:
 		if result.DryRun != nil {
 			stageStatus = result.DryRun.Status
 		}
+	case resolveTrackerPreparationCommand:
+		if result.DryRun != nil {
+			stageStatus = result.DryRun.Status
+		} else if result.Workflow.Status == api.WorkflowStatusBlocked {
+			stageStatus = api.StageStatusBlocked
+		}
 	case ExecuteUploadsCommand, RetryFailedUploadsCommand, RetryClientInjectionsCommand:
 		stageStatus = api.StageStatusExecuted
+		if retried := detachedClientRetryResults(command, result); len(retried) > 0 {
+			stageStatus = derivedUploadResultStatus(retried)
+		}
 	}
 	switch stageStatus {
 	case api.StageStatusReady, api.StageStatusSkipped:
@@ -2004,6 +2120,22 @@ func (m *Module) recoverOperationAfterLease(
 	if state.Workflow.Revision != current.ExpectedRevision && !commandCommitted && !compositeValid {
 		return m.interruptRecoveredOperation(ctx, current, "The retained operation authority is stale.")
 	}
+	_, rebuildingProjections := capsule.command.(ProjectTrackersCommand)
+	if !commandCommitted && !rebuildingProjections {
+		switch capsule.command.operationKind() {
+		case api.OperationKindDuplicateCheck, api.OperationKindMedia, api.OperationKindImageHosting,
+			api.OperationKindDescription, api.OperationKindUploadDryRun, api.OperationKindUploadExecute:
+			stale, policyErr := m.staleTrackerPolicies(state)
+			if policyErr != nil {
+				return policyErr
+			}
+			if len(stale) > 0 {
+				return m.interruptRecoveredOperation(ctx, current, "Tracker policies changed; rebuild projections before retrying this stage.")
+			}
+		case api.OperationKindUnknown, api.OperationKindPreparation, api.OperationKindDryRun,
+			api.OperationKindClientInjection, api.OperationKindHDRAnalysis, api.OperationKindAudioAnalysis:
+		}
+	}
 	if hdrCommand, hdr := capsule.command.(AnalyzeHDRCommand); hdr && !commandCommitted {
 		m.private.Delete(current.OwnerID, current.WorkflowID, hdrAnalysisPrivateResourceID(string(current.OperationID)))
 		if cleaner, ok := m.hdrAnalysisBuilder.(HDRAnalysisAttemptCleaner); ok {
@@ -2051,6 +2183,7 @@ func (m *Module) recoverOperationAfterLease(
 	m.dispatchOperationWorker(
 		context.WithValue(ctx, recoveredOperationContextKey{}, true),
 		current.OwnerID,
+		cmp.Or(strings.TrimSpace(state.SourcePath), currentWorkflowSourcePath(&state)),
 		capsule.command,
 		current,
 		release,
@@ -2491,8 +2624,10 @@ func applyWorkflowProgress(status *api.WorkflowOperationStatus, update api.Workf
 	if itemIndex >= 0 && isTerminalProgressStatus(status.Items[itemIndex].Status) && !isTerminalProgressStatus(update.Status) {
 		return
 	}
-	status.Phase = strings.TrimSpace(update.Phase)
-	status.Message = strings.TrimSpace(update.Message)
+	if !update.ItemOnly || !strings.HasPrefix(update.Phase, "comparisons_") {
+		status.Phase = strings.TrimSpace(update.Phase)
+		status.Message = strings.TrimSpace(update.Message)
+	}
 	if !update.ItemOnly {
 		status.Completed = max(status.Completed, max(0, update.Completed))
 		status.Total = max(status.Total, max(0, update.Total))
@@ -2623,6 +2758,11 @@ func (m *Module) Current(ctx context.Context, ownerID string, workflowID api.Wor
 			if err != nil {
 				return CommandResult{}, fmt.Errorf("release workflow current terminal query: %w", err)
 			}
+			if state.PendingDryRunInjection != nil && (m.activeInputs == nil || admitted) {
+				if err := m.recoverAfterRestart(ctx, ownerID, &state); err != nil {
+					return CommandResult{}, err
+				}
+			}
 		}
 		if len(operation.Status.Events) == 0 {
 			operation.Status.Events = projectOperationEvents(operation.Status)
@@ -2630,6 +2770,7 @@ func (m *Module) Current(ctx context.Context, ownerID string, workflowID api.Wor
 	} else if !errors.Is(operationErr, ErrWorkflowNotFound) {
 		return CommandResult{}, fmt.Errorf("release workflow current operation query: %w", operationErr)
 	}
+	removeOrphanedMediaPreparationActions(&state)
 	result := CommandResult{Workflow: state.Workflow}
 	result.InputReview = inputReviewContext(&state)
 	if operationErr == nil {
@@ -2705,6 +2846,7 @@ func (m *Module) Current(ctx context.Context, ownerID string, workflowID api.Wor
 	if ref := state.Workflow.UploadResult; ref != nil {
 		result.UploadResult = currentSnapshot(state.UploadResults, ref.ID)
 	}
+	result.ClientRetryResults = m.detachedClientRetries(ownerID, state)
 	result.Continuation = projectWorkflowContinuationForState(result, &state, m.clock.Now().UTC())
 	result.Workflow.RequiredActions = append(
 		[]api.RequiredAction(nil),
@@ -3290,24 +3432,37 @@ func (m *Module) commandLock(key string) *sync.Mutex {
 
 func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state *State) error {
 	if state.ProcessEpoch == m.processEpoch {
-		return nil
+		expected := state.Workflow.Revision
+		recovered, err := m.recoverDryRunDecision(ctx, ownerID, state, expected+1, m.clock.Now().UTC(), "")
+		if err != nil || !recovered {
+			return err
+		}
+		return m.saveRecoveredState(ctx, ownerID, expected, state)
 	}
-	if recovered, _ := ctx.Value(recoveredOperationContextKey{}).(bool); recovered {
-		state.ProcessEpoch = m.processEpoch
-		return nil
+	inFlight, _ := ctx.Value(recoveredOperationContextKey{}).(bool)
+	if !inFlight {
+		operations, err := m.operations.ListActiveOperations(ctx)
+		if err != nil {
+			return fmt.Errorf("release workflow list active operations during restart recovery: %w", err)
+		}
+		inFlight = slices.ContainsFunc(operations, func(operation api.ReleaseWorkflowOperationRecord) bool {
+			return operation.OwnerID == ownerID && operation.WorkflowID == state.Workflow.ID && operation.ProcessEpoch == m.processEpoch
+		})
 	}
-	operations, err := m.operations.ListActiveOperations(ctx)
+	stalePolicies, err := m.staleTrackerPolicies(*state)
 	if err != nil {
-		return fmt.Errorf("release workflow list active operations during restart recovery: %w", err)
+		return err
 	}
-	if slices.ContainsFunc(operations, func(operation api.ReleaseWorkflowOperationRecord) bool {
-		return operation.OwnerID == ownerID && operation.WorkflowID == state.Workflow.ID && operation.ProcessEpoch == m.processEpoch
-	}) {
-		state.ProcessEpoch = m.processEpoch
+	if inFlight {
+		// Finish/reconcile already-started work before withdrawing dependencies,
+		// but do not certify obsolete policy state as current when it commits.
+		if len(stalePolicies) == 0 {
+			state.ProcessEpoch = m.processEpoch
+		}
 		return nil
 	}
 	authRetryRequired, obsoletePreflightActions := currentPreflightAuthRetry(*state)
-	if !workflowNeedsRestartRecovery(*state) && !authRetryRequired {
+	if !workflowNeedsRestartRecovery(*state) && !authRetryRequired && len(stalePolicies) == 0 {
 		state.ProcessEpoch = m.processEpoch
 		return nil
 	}
@@ -3371,13 +3526,26 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 	reconciliationPending := slices.ContainsFunc(workflow.RequiredActions, func(action api.RequiredAction) bool {
 		return action.Kind == api.RequiredActionReconcileSubmission && action.Status == api.RequiredActionStatusPending
 	})
-	if err := m.invalidateUnavailablePrivateAuthority(ownerID, workflow, now); err != nil {
+	if len(stalePolicies) > 0 {
+		invalidateStaleTrackerPolicies(state, stalePolicies, nextRevision, now)
+	}
+	if err := m.invalidateUnavailablePrivateAuthority(ownerID, workflow, state.DryRuns, now); err != nil {
 		return err
 	}
 	if authRetryRequired {
 		workflow.TrackerProjections = nil
 		workflow.TrackerPreflight = nil
 		invalidateDupeAndDownstream(workflow)
+	}
+	retainedClientReconciliations := make(map[api.RequiredActionID]struct{})
+	for _, action := range workflow.RequiredActions {
+		unresolved, err := m.clientInjectionReconciliationUnresolved(ctx, ownerID, *state, action)
+		if err != nil {
+			return err
+		}
+		if unresolved {
+			retainedClientReconciliations[action.ID] = struct{}{}
+		}
 	}
 	workflow.Revision = nextRevision
 	workflow.UpdatedAt = now
@@ -3390,12 +3558,20 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 			return true
 		case api.RequiredActionReviewDuplicates:
 			return workflow.Dupes == nil
+		case api.RequiredActionReviewComparisons:
+			return workflow.Media == nil
 		case api.RequiredActionApproveTrackers:
 			return true
 		//nolint:staticcheck // Remove retained v1 action during restart.
 		case api.RequiredActionApproveUpload:
 			return true
 		case api.RequiredActionReconcileSubmission:
+			if action.EffectKind == api.WorkflowExternalEffectClientInjection && strings.HasPrefix(action.EffectScopeID, "dry-run:") {
+				return false
+			}
+			if _, retained := retainedClientReconciliations[action.ID]; retained {
+				return false
+			}
 			return workflow.UploadResult == nil && workflow.Media == nil
 		case api.RequiredActionSelectPlaylist,
 			api.RequiredActionSelectMetadata,
@@ -3438,6 +3614,9 @@ func (m *Module) recoverAfterRestart(ctx context.Context, ownerID string, state 
 		return interrupted
 	})
 	state.ProcessEpoch = m.processEpoch
+	if _, err := m.recoverDryRunDecision(ctx, ownerID, state, nextRevision, now, ""); err != nil {
+		return err
+	}
 	if err := workflow.Validate(); err != nil {
 		return fmt.Errorf("release workflow restart recovery validate: %w", err)
 	}
@@ -3502,11 +3681,13 @@ func currentPreflightAuthRetry(state State) (bool, map[api.RequiredActionID]stru
 // are unavailable or consumed, including projections and preflight for obsolete dupes.
 // It preserves submitted lineage and defers invalidation during pending reconciliation.
 // Preserved results support history and client-only retries; fresh tracker submissions
-// still require current private duplicate evidence.
+// still require current private duplicate evidence. Expired diagnostic dryRuns never
+// have a private plan, so their refs stay readable.
 // Unexpected private-store errors are returned to the caller.
 func (m *Module) invalidateUnavailablePrivateAuthority(
 	ownerID string,
 	workflow *api.ReleaseWorkflow,
+	dryRuns map[api.UploadDryRunResultID]api.UploadDryRunResult,
 	now time.Time,
 ) error {
 	if workflow.UploadResult != nil {
@@ -3565,6 +3746,10 @@ func (m *Module) invalidateUnavailablePrivateAuthority(
 		}
 	}
 	if workflow.UploadResult == nil && workflow.DryRun != nil {
+		if dryRun, ok := dryRuns[workflow.DryRun.ID]; ok && dryRun.Revision == workflow.DryRun.Revision &&
+			dryRunHasExpiredRuleFailure(dryRun) {
+			return nil
+		}
 		available, err := m.privateResourceAvailable(
 			ownerID,
 			workflow.ID,
@@ -3792,6 +3977,10 @@ func commandTarget(command mutation) (api.WorkflowID, api.WorkflowRevision, stri
 		return typed.WorkflowID, typed.ExpectedRevision, typed.IdempotencyKey, nil
 	case CaptureMediaCommand:
 		return typed.WorkflowID, typed.ExpectedRevision, typed.IdempotencyKey, nil
+	case EditComparisonsCommand:
+		return typed.WorkflowID, typed.ExpectedRevision, typed.IdempotencyKey, nil
+	case RestoreComparisonsCommand:
+		return typed.WorkflowID, typed.ExpectedRevision, typed.IdempotencyKey, nil
 	case AnalyzeHDRCommand:
 		return typed.WorkflowID, typed.ExpectedRevision, typed.IdempotencyKey, nil
 	case SelectHDRComparisonCommand:
@@ -3854,6 +4043,9 @@ func (m *Module) apply(
 	now time.Time,
 	command mutation,
 ) (CommandResult, error) {
+	if m.clock != nil {
+		ctx = api.WithEvaluationClock(ctx, m.clock.Now)
+	}
 	switch typed := command.(type) {
 	case ProjectTrackersCommand, PreflightTrackersCommand, CheckDuplicatesCommand,
 		ResolveActionCommand, resolveTrackerPreparationCommand, EvaluateInputReadinessCommand:
@@ -3893,6 +4085,10 @@ func (m *Module) apply(
 		return m.refreshPersistedMediaStatus(ctx, ownerID, state, nextRevision, now, typed)
 	case CaptureMediaCommand:
 		return m.captureMedia(ctx, ownerID, state, nextRevision, now, typed)
+	case EditComparisonsCommand:
+		return m.editComparisons(ctx, ownerID, state, nextRevision, now, typed)
+	case RestoreComparisonsCommand:
+		return m.restoreComparisons(ctx, ownerID, state, nextRevision, now)
 	case AnalyzeHDRCommand:
 		return m.analyzeHDR(ctx, ownerID, state, nextRevision, now, typed, nil, nil)
 	case SelectHDRComparisonCommand:
@@ -3949,13 +4145,29 @@ func (m *Module) apply(
 }
 
 // invalidateWorkflowPrivateResources clears stale stage authority while
-// retaining the current audio result and active operation command capsule.
+// retaining current analysis, pending composite imports and the active command.
 func (m *Module) invalidateWorkflowPrivateResources(
 	ctx context.Context,
 	ownerID string,
 	state *State,
 ) error {
 	var preserved []string
+	if state.ComparisonMedia != nil && state.Workflow.Status != api.WorkflowStatusCanceled && state.Workflow.Status != api.WorkflowStatusCompleted {
+		preserved = append(preserved, mediaPrivateResourceID(state.ComparisonMedia.ID))
+	}
+	if session := state.Composite; session != nil && state.Workflow.Status != api.WorkflowStatusCanceled &&
+		state.Workflow.Status != api.WorkflowStatusCompleted {
+		var attachments []api.MediaAttachment
+		if !session.ManualMedia.Attached {
+			attachments = append(attachments, session.ManualMedia.Attachments...)
+		}
+		if !session.ManualMedia.ComparisonsConfigured && session.ManualMedia.Comparisons != nil {
+			attachments = append(attachments, session.ManualMedia.Comparisons.Attachments...)
+		}
+		for _, attachment := range attachments {
+			preserved = append(preserved, stagedMediaPrivateResourceID(attachment.Resource.ID))
+		}
+	}
 	if ref := state.Workflow.HDRComparison; ref != nil {
 		preserved = append(preserved, hdrComparisonPrivateResourceID(ref.ID))
 	}
@@ -3988,6 +4200,14 @@ func (m *Module) invalidateWorkflowPrivateResources(
 		if analysis, ok := state.AudioAnalyses[state.PendingAudioAnalysis.ID]; ok &&
 			analysis.Revision == state.PendingAudioAnalysis.Revision {
 			preserved = append(preserved, audioAnalysisPrivateResourceID(analysis.AttemptID))
+		}
+	}
+	if state.Workflow.Status != api.WorkflowStatusCanceled {
+		for id, uploadResult := range state.UploadResults {
+			if uploadResultMatchesCurrentReleaseGeneration(*state, uploadResult) &&
+				uploadResultHasUnsupersededClientRetry(*state, uploadResult) {
+				preserved = append(preserved, registeredArtifactAuthorityPrivateResourceID(id))
+			}
 		}
 	}
 	operationID, _ := ctx.Value(operationExecutionContextKey{}).(api.WorkflowOperationID)
@@ -4035,6 +4255,7 @@ func (m *Module) cancelWorkflow(ctx context.Context, ownerID string, state *Stat
 	state.Workflow.RequiredActions = nil
 	state.Workflow.Failures = nil
 	state.Workflow.Status = api.WorkflowStatusCanceled
+	state.ComparisonMedia = nil
 	state.PendingCorrectionConfirmation = nil
 	if err := m.invalidateWorkflowPrivateResources(ctx, ownerID, state); err != nil {
 		return CommandResult{}, err
@@ -5569,7 +5790,7 @@ func (m *Module) checkDuplicates(
 	projections, projectionsOK := state.Projections[workflow.TrackerProjections.ID]
 	preflight, preflightOK := state.Preflights[workflow.TrackerPreflight.ID]
 	if !projectionsOK || !preflightOK || projections.Preflight == nil || *projections.Preflight != *workflow.TrackerPreflight ||
-		projections.Status != api.StageStatusReady || preflight.Status != api.StageStatusReady || !preflight.ExpiresAt.After(now) {
+		((projections.Status != api.StageStatusReady || preflight.Status != api.StageStatusReady) && !diagnosticProjectionsReady(projections)) || !preflight.ExpiresAt.After(now) {
 		return CommandResult{}, fmt.Errorf("%w: duplicate assessment dependencies are stale or not ready", ErrInvalidTransition)
 	}
 	trackerIDs := make([]string, len(projections.Projections))
@@ -5699,7 +5920,8 @@ func (m *Module) decideDuplicates(
 			return CommandResult{}, fmt.Errorf("%w: tracker %s is already in client and cannot be overridden", ErrInvalidTransition, result.TrackerID)
 		}
 		confirmed := command.StaffTokenConfirmations[result.TrackerID] == current.ID
-		if decision == api.DupeDecisionIgnored && result.RequiresStaffToken && !confirmed {
+		if decision == api.DupeDecisionIgnored && result.RequiresStaffToken && !confirmed &&
+			!workflowDebugMode(state) {
 			return CommandResult{}, fmt.Errorf(
 				"%w: tracker %s requires confirmation of an appropriate staff-issued token",
 				ErrInvalidTransition,
@@ -5943,11 +6165,12 @@ func (m *Module) publishDupes(
 		return CommandResult{}, fmt.Errorf("%w: duplicate assessment dependencies are incomplete", ErrInvalidTransition)
 	}
 	preflight, ok := state.Preflights[workflow.TrackerPreflight.ID]
-	if !ok || preflight.Revision != workflow.TrackerPreflight.Revision || !preflight.ExpiresAt.After(now) || preflight.Status != api.StageStatusReady {
+	if !ok || preflight.Revision != workflow.TrackerPreflight.Revision || !preflight.ExpiresAt.After(now) {
 		return CommandResult{}, fmt.Errorf("%w: tracker preflight is unavailable, expired, or not ready", ErrInvalidTransition)
 	}
 	projections, ok := state.Projections[workflow.TrackerProjections.ID]
-	if !ok || (projections.Preflight != nil && *projections.Preflight != *workflow.TrackerPreflight) {
+	if !ok || (projections.Preflight != nil && *projections.Preflight != *workflow.TrackerPreflight) ||
+		(preflight.Status != api.StageStatusReady && !diagnosticProjectionsReady(projections)) {
 		return CommandResult{}, fmt.Errorf("%w: finalized tracker projections do not match preflight", ErrInvalidTransition)
 	}
 	id, err := m.newID("dupes")
@@ -5983,6 +6206,15 @@ func (m *Module) publishDupes(
 	return CommandResult{Dupes: &snapshot}, nil
 }
 
+func requireReconciledExternalEffects(workflow api.ReleaseWorkflow) error {
+	if slices.ContainsFunc(workflow.RequiredActions, func(action api.RequiredAction) bool {
+		return action.Kind == api.RequiredActionReconcileSubmission && action.Status == api.RequiredActionStatusPending
+	}) {
+		return fmt.Errorf("%w: reconcile the pending external effect before changing media", ErrInvalidTransition)
+	}
+	return nil
+}
+
 // captureMedia publishes local media for the current authorized tracker set.
 // Retained captures clear skip mode so continuation can prepare images again;
 // pending external-effect reconciliation prevents capture from replacing its evidence.
@@ -6004,16 +6236,16 @@ func (m *Module) captureMedia(
 	case "", api.ScreenshotPurposeFinal, api.ScreenshotPurposeMenu:
 	case api.ScreenshotPurposePreview:
 		return CommandResult{}, fmt.Errorf("%w: preview images cannot satisfy retained media requirements", ErrInvalidTransition)
+	case api.ScreenshotPurposeComparison:
+		return CommandResult{}, fmt.Errorf("%w: capture comparisons through the aligned-row comparison workflow", ErrInvalidTransition)
 	case api.ScreenshotPurposeAudioAnalysis, api.ScreenshotPurposeHDRAnalysis:
 		return CommandResult{}, fmt.Errorf("%w: analysis images cannot satisfy retained media requirements", ErrInvalidTransition)
 	default:
 		return CommandResult{}, fmt.Errorf("%w: invalid media capture purpose", ErrInvalidTransition)
 	}
 	workflow := state.Workflow
-	if slices.ContainsFunc(workflow.RequiredActions, func(action api.RequiredAction) bool {
-		return action.Kind == api.RequiredActionReconcileSubmission && action.Status == api.RequiredActionStatusPending
-	}) {
-		return CommandResult{}, fmt.Errorf("%w: reconcile the pending external effect before capturing media", ErrInvalidTransition)
+	if err := requireReconciledExternalEffects(workflow); err != nil {
+		return CommandResult{}, err
 	}
 	if workflow.Release == nil || workflow.TrackerProjections == nil || workflow.Dupes == nil {
 		return CommandResult{}, fmt.Errorf("%w: media dependencies are incomplete", ErrInvalidTransition)
@@ -6044,6 +6276,14 @@ func (m *Module) captureMedia(
 	}
 	var snapshot api.MediaArtifactSet
 	var privateArtifacts any
+	if priorMedia == nil && state.ComparisonMedia != nil {
+		var retained RetainedMediaResource
+		priorMedia, retained, err = m.retainedComparisons(ctx, ownerID, state, projections.ReleaseRef, eligibleProjections, now)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		priorPrivate = retained
+	}
 	if priorMedia == nil {
 		if restorer, ok := m.mediaBuilder.(CompatibleMediaRestorer); ok {
 			restored, retained, restoreErr := restorer.RestoreCompatible(ctx, projections.ReleaseRef, eligibleProjections, nil, nil, now)
@@ -6282,6 +6522,9 @@ func (m *Module) setMediaSelection(
 	if err != nil {
 		return CommandResult{}, err
 	}
+	if comparisonCellMutation(snapshot, command.ArtifactIDs) {
+		return CommandResult{}, fmt.Errorf("%w: select or exclude complete comparison rows through comparison settings", ErrInvalidTransition)
+	}
 	selected := make(map[api.PublicResourceID]struct{}, len(command.ArtifactIDs))
 	for _, artifactID := range command.ArtifactIDs {
 		selected[artifactID] = struct{}{}
@@ -6310,6 +6553,9 @@ func (m *Module) reorderMediaArtifacts(
 	snapshot, resource, err := m.currentMutableMedia(ctx, ownerID, state, command.Media, command.ArtifactIDs, now)
 	if err != nil {
 		return CommandResult{}, err
+	}
+	if comparisonCellMutation(snapshot, command.ArtifactIDs) {
+		return CommandResult{}, fmt.Errorf("%w: reorder comparison rows or columns through comparison settings", ErrInvalidTransition)
 	}
 	order := make(map[api.PublicResourceID]int, len(command.ArtifactIDs))
 	for index, artifactID := range command.ArtifactIDs {
@@ -6347,6 +6593,11 @@ func (m *Module) attachMediaArtifacts(
 	}
 	if len(command.Attachments) == 0 {
 		return CommandResult{}, fmt.Errorf("%w: at least one media attachment is required", ErrInvalidTransition)
+	}
+	if slices.ContainsFunc(command.Attachments, func(attachment api.MediaAttachment) bool {
+		return attachment.Kind == api.MediaArtifactComparison || attachment.Purpose == api.ScreenshotPurposeComparison
+	}) {
+		return CommandResult{}, fmt.Errorf("%w: import comparison images through comparison settings so rows can be reviewed", ErrInvalidTransition)
 	}
 	release, projections, eligible, snapshot, privateMedia, err := m.mediaExtensionContext(
 		ctx,
@@ -6426,7 +6677,15 @@ func (m *Module) uploadMediaImages(
 	if err != nil {
 		return CommandResult{}, err
 	}
+	if !ComparisonMediaReviewSatisfied(snapshot) {
+		return CommandResult{}, fmt.Errorf("%w: review and approve the current comparison rows before image upload", ErrInvalidTransition)
+	}
 	if strings.TrimSpace(command.Host) == "" && len(command.ArtifactIDs) > 0 {
+		for _, artifact := range snapshot.Artifacts {
+			if artifact.Kind == api.MediaArtifactComparison && artifact.Selected && !slices.Contains(artifactIDs, artifact.ID) {
+				artifactIDs = append(artifactIDs, artifact.ID)
+			}
+		}
 		selectExplicitMediaArtifacts(&snapshot, artifactIDs)
 		markExplicitScreenshotSelection(&snapshot, artifactIDs)
 	}
@@ -6520,7 +6779,8 @@ func selectedLocalMediaArtifactIDs(state *State, mediaRef api.MediaArtifactSetRe
 	}
 	artifactIDs := make([]api.PublicResourceID, 0, len(snapshot.Artifacts))
 	for _, artifact := range snapshot.Artifacts {
-		if !artifact.Selected || (artifact.Kind != api.MediaArtifactScreenshot && artifact.Kind != api.MediaArtifactDVDMenu) {
+		if !artifact.Selected ||
+			(artifact.Kind != api.MediaArtifactScreenshot && artifact.Kind != api.MediaArtifactDVDMenu && artifact.Kind != api.MediaArtifactComparison) {
 			continue
 		}
 		artifactIDs = append(artifactIDs, artifact.ID)
@@ -6615,29 +6875,9 @@ func (m *Module) mediaExtensionContext(
 		return api.ReleaseRef{}, api.TrackerReleaseProjectionSet{}, api.TrackerReleaseProjectionSet{}, nil, nil,
 			fmt.Errorf("%w: media dependencies are stale or unresolved", ErrInvalidTransition)
 	}
-	var snapshot *api.MediaArtifactSet
-	var retained any
-	switch {
-	case workflow.Media == nil && mediaRef != nil:
-		return api.ReleaseRef{}, api.TrackerReleaseProjectionSet{}, api.TrackerReleaseProjectionSet{}, nil, nil,
-			fmt.Errorf("%w: media revision is stale", ErrInvalidTransition)
-	case workflow.Media != nil:
-		if mediaRef == nil || *workflow.Media != *mediaRef {
-			return api.ReleaseRef{}, api.TrackerReleaseProjectionSet{}, api.TrackerReleaseProjectionSet{}, nil, nil,
-				fmt.Errorf("%w: media revision is stale", ErrInvalidTransition)
-		}
-		media, mediaOK := state.Media[workflow.Media.ID]
-		if !mediaOK || media.Revision != workflow.Media.Revision {
-			return api.ReleaseRef{}, api.TrackerReleaseProjectionSet{}, api.TrackerReleaseProjectionSet{}, nil, nil,
-				fmt.Errorf("%w: media revision is unavailable", ErrInvalidTransition)
-		}
-		value, loadErr := m.private.Get(ownerID, workflow.ID, mediaPrivateResourceID(media.ID), now)
-		if loadErr != nil {
-			return api.ReleaseRef{}, api.TrackerReleaseProjectionSet{}, api.TrackerReleaseProjectionSet{}, nil, nil,
-				fmt.Errorf("release workflow load media extension resource: %w", loadErr)
-		}
-		snapshot = &media
-		retained = value
+	snapshot, retained, err := m.mediaExtensionSnapshot(ownerID, state, mediaRef, now)
+	if err != nil {
+		return api.ReleaseRef{}, api.TrackerReleaseProjectionSet{}, api.TrackerReleaseProjectionSet{}, nil, nil, err
 	}
 	release := api.ReleaseRef{
 		SourcePath: releaseSnapshot.Release.Source.SourcePath,
@@ -6648,6 +6888,35 @@ func (m *Module) mediaExtensionContext(
 		return api.ReleaseRef{}, api.TrackerReleaseProjectionSet{}, api.TrackerReleaseProjectionSet{}, nil, nil, err
 	}
 	return release, projections, targets.Projections(), snapshot, retained, nil
+}
+
+func (m *Module) mediaExtensionSnapshot(ownerID string, state *State, mediaRef *api.MediaArtifactSetRef, now time.Time) (*api.MediaArtifactSet, any, error) {
+	workflow := state.Workflow
+	var snapshot *api.MediaArtifactSet
+	var retained any
+	switch {
+	case workflow.Media == nil && mediaRef != nil:
+		return nil, nil,
+			fmt.Errorf("%w: media revision is stale", ErrInvalidTransition)
+	case workflow.Media != nil:
+		if mediaRef == nil || *workflow.Media != *mediaRef {
+			return nil, nil,
+				fmt.Errorf("%w: media revision is stale", ErrInvalidTransition)
+		}
+		media, mediaOK := state.Media[workflow.Media.ID]
+		if !mediaOK || media.Revision != workflow.Media.Revision {
+			return nil, nil,
+				fmt.Errorf("%w: media revision is unavailable", ErrInvalidTransition)
+		}
+		value, loadErr := m.private.Get(ownerID, workflow.ID, mediaPrivateResourceID(media.ID), now)
+		if loadErr != nil {
+			return nil, nil,
+				fmt.Errorf("release workflow load media extension resource: %w", loadErr)
+		}
+		snapshot = &media
+		retained = value
+	}
+	return snapshot, retained, nil
 }
 
 func validateMediaRequirementsFingerprint(snapshot api.MediaArtifactSet, projections api.TrackerReleaseProjectionSet) error {
@@ -6697,6 +6966,9 @@ func (m *Module) deleteMediaArtifacts(
 		artifacts = append(artifacts, artifact)
 	}
 	snapshot.Artifacts = artifacts
+	if err := invalidateDeletedComparisonCells(&snapshot, deleted); err != nil {
+		return CommandResult{}, err
+	}
 	snapshot.ImageRequirementsPrepared = false
 	snapshot.ImageHostUploadSkipped = false
 	return m.publishMediaMutation(ownerID, state, nextRevision, now, snapshot, resource)
@@ -6777,6 +7049,11 @@ func (m *Module) publishMediaMutation(
 	eligible := targets.Projections()
 	refreshMutatedMediaStatus(&snapshot, eligible.Projections, projections.Projections)
 	snapshot.TrackerApproval = targets.TrackerApproval()
+	return m.publishRetainedMediaMutation(ownerID, state, nextRevision, now, snapshot, resource)
+}
+
+func (m *Module) publishRetainedMediaMutation(ownerID string, state *State, nextRevision api.WorkflowRevision, now time.Time,
+	snapshot api.MediaArtifactSet, resource RetainedMediaResource) (CommandResult, error) {
 	fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
 		Prior                        api.WorkflowFingerprint
 		Artifacts                    []api.MediaArtifact
@@ -6785,7 +7062,8 @@ func (m *Module) publishMediaMutation(
 		ImageRequirementsPrepared    bool
 		ImageHostUploadSkipped       bool
 		AutomaticScreenshotSelection bool
-		ImageHostPreference          *string `json:",omitempty"`
+		ImageHostPreference          *string             `json:",omitempty"`
+		Comparisons                  *api.ComparisonPlan `json:",omitempty"`
 	}{
 		snapshot.CaptureFingerprint,
 		snapshot.Artifacts,
@@ -6795,6 +7073,7 @@ func (m *Module) publishMediaMutation(
 		snapshot.ImageHostUploadSkipped,
 		snapshot.AutomaticScreenshotSelection,
 		snapshot.ImageHostPreference,
+		snapshot.Comparisons,
 	})
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow fingerprint media mutation: %w", err)
@@ -6901,6 +7180,37 @@ func (m *Module) refreshPersistedMediaStatus(
 	return m.publishMediaReplacement(ownerID, state, nextRevision, now, refreshed, resource)
 }
 
+func isMediaPreparationAction(media *api.MediaArtifactSet, action api.RequiredAction) bool {
+	return media != nil && action.ID != "" &&
+		(action.Kind == api.RequiredActionReviewComparisons ||
+			action.Kind == api.RequiredActionProvideTrackerInput && action.TrackerID == "") &&
+		slices.ContainsFunc(media.RequiredActions, func(mediaAction api.RequiredAction) bool {
+			return mediaAction.ID == action.ID
+		})
+}
+
+// removeOrphanedMediaPreparationActions retires input requests from withdrawn
+// media snapshots while keeping unrelated input and reconciliation actions.
+func removeOrphanedMediaPreparationActions(state *State) {
+	workflow := &state.Workflow
+	if workflow.Media != nil || len(workflow.RequiredActions) == 0 {
+		return
+	}
+	priorCount := len(workflow.RequiredActions)
+	workflow.RequiredActions = slices.DeleteFunc(workflow.RequiredActions, func(action api.RequiredAction) bool {
+		for _, media := range state.Media {
+			if isMediaPreparationAction(&media, action) {
+				return true
+			}
+		}
+		return false
+	})
+	if len(workflow.RequiredActions) < priorCount && workflow.Status == api.WorkflowStatusBlocked &&
+		!hasPendingRequiredAction(workflow.RequiredActions) && len(workflow.Failures) == 0 {
+		workflow.Status = api.WorkflowStatusActive
+	}
+}
+
 // refreshMutatedMediaStatus recomputes media readiness after a mutation while
 // retaining image-host failures and pending reconciliation actions. Before
 // required hosting runs and during explicit skip, selected local assets determine
@@ -6909,10 +7219,13 @@ func (m *Module) refreshPersistedMediaStatus(
 // The full known projection set distinguishes an excluded tracker's retained
 // failure from an unscoped or unknown-tracker failure that must still block.
 func refreshMutatedMediaStatus(snapshot *api.MediaArtifactSet, projections, knownProjections []api.TrackerReleaseProjection) {
-	hostFailures := make([]api.WorkflowFailure, 0, len(snapshot.Failures))
+	retainedFailures := make([]api.WorkflowFailure, 0, len(snapshot.Failures))
 	for _, failure := range snapshot.Failures {
-		if failure.Failure.Operation == api.OperationKindImageHosting {
-			hostFailures = append(hostFailures, failure)
+		if obsoleteLocalImageHostFailure(failure, knownProjections) {
+			continue
+		}
+		if failure.Failure.Operation == api.OperationKindImageHosting || incompleteComparisonFailure(failure) {
+			retainedFailures = append(retainedFailures, failure)
 		}
 	}
 	readinessProjections := projections
@@ -6923,7 +7236,7 @@ func refreshMutatedMediaStatus(snapshot *api.MediaArtifactSet, projections, know
 		readinessProjections = slices.DeleteFunc(
 			append([]api.TrackerReleaseProjection(nil), projections...),
 			func(projection api.TrackerReleaseProjection) bool {
-				_, failed := TrackerImageHostFailure(*snapshot, projection.TrackerID)
+				_, failed := ProjectionImageHostFailure(*snapshot, projection)
 				return failed
 			},
 		)
@@ -6932,38 +7245,84 @@ func refreshMutatedMediaStatus(snapshot *api.MediaArtifactSet, projections, know
 	reconcileActions := slices.DeleteFunc(append([]api.RequiredAction(nil), snapshot.RequiredActions...), func(action api.RequiredAction) bool {
 		return action.Kind != api.RequiredActionReconcileSubmission
 	})
-	requiredScreenshots, requiredMenus := 0, 0
+	requiredScreenshots, requiredLocalScreenshots, requiredMenus := 0, 0, 0
 	for _, projection := range readinessProjections {
-		requiredScreenshots = max(requiredScreenshots, projection.Artifacts.ScreenshotCount)
+		if projection.Artifacts.LocalScreenshotsOnly {
+			requiredLocalScreenshots = max(requiredLocalScreenshots, projection.Artifacts.ScreenshotCount)
+		} else {
+			requiredScreenshots = max(requiredScreenshots, projection.Artifacts.ScreenshotCount)
+		}
 	}
 	for _, projection := range projections {
 		requiredMenus = max(requiredMenus, projection.Artifacts.DVDMenuCount)
 	}
-	selectedScreenshots, selectedMenus := 0, 0
+	selectedScreenshots, selectedFinalScreenshots, selectedMenus := 0, 0, 0
+	comparisonScreenshots := ComparisonMainScreenshotIDs(snapshot.Comparisons)
 	for _, artifact := range snapshot.Artifacts {
 		if !artifact.Selected {
 			continue
 		}
 		switch artifact.Kind {
 		case api.MediaArtifactScreenshot:
-			selectedScreenshots++
+			if artifact.PackMemberID == "" && !artifact.AdditionalDisc {
+				selectedScreenshots++
+				if artifact.Purpose == api.ScreenshotPurposeFinal && !artifact.SourceUnavailable {
+					selectedFinalScreenshots++
+				}
+			}
+		case api.MediaArtifactComparison:
+			if _, reused := comparisonScreenshots[artifact.ID]; reused {
+				selectedScreenshots++
+				if !artifact.SourceUnavailable {
+					selectedFinalScreenshots++
+				}
+			}
 		case api.MediaArtifactDVDMenu:
 			selectedMenus++
 		case api.MediaArtifactHostedImage:
 		}
 	}
-	snapshot.Failures = hostFailures
+	snapshot.Failures = retainedFailures
 	snapshot.RequiredActions = reconcileActions
-	screenshotsReady := selectedScreenshots >= requiredScreenshots
+	if !ComparisonMediaReviewSatisfied(*snapshot) {
+		snapshot.Status = api.StageStatusBlocked
+		snapshot.RequiredActions = append(snapshot.RequiredActions, api.RequiredAction{
+			Kind:   api.RequiredActionReviewComparisons,
+			Prompt: "Capture or import complete comparison rows, inspect every source image, and explicitly approve the current images before upload.",
+		})
+		return
+	}
+	sourceCoverageReady := LocalScreenshotSourceRequirementsMet(snapshot.Artifacts, readinessProjections)
+	screenshotsReady := selectedFinalScreenshots >= requiredLocalScreenshots
 	if snapshot.ImageRequirementsPrepared && !snapshot.ImageHostUploadSkipped {
-		screenshotsReady = !allTrackerHostsFailed && !unmatchedTrackerHostFailure &&
-			hostedScreenshotRequirementsMet(*snapshot, readinessProjections)
+		screenshotsReady = screenshotsReady && !allTrackerHostsFailed && !unmatchedTrackerHostFailure &&
+			HostedScreenshotRequirementsMet(*snapshot, readinessProjections)
+	} else {
+		screenshotsReady = screenshotsReady && selectedScreenshots >= requiredScreenshots && sourceCoverageReady
 	}
 	if !screenshotsReady || selectedMenus < requiredMenus {
+		prompt := "Prepare the required image hosts before upload. Published links must cover the required screenshots and comparisons for the eligible trackers."
+		switch {
+		case selectedFinalScreenshots < requiredLocalScreenshots:
+			prompt = fmt.Sprintf(
+				"Capture or select more local final screenshots before upload (%d of %d required).",
+				selectedFinalScreenshots,
+				requiredLocalScreenshots,
+			)
+		case selectedScreenshots < requiredScreenshots:
+			prompt = fmt.Sprintf("Capture or select more release screenshots before upload (%d of %d required).", selectedScreenshots, requiredScreenshots)
+			if len(comparisonScreenshots) > 0 {
+				prompt += fmt.Sprintf(" This includes %d from the main comparison column.", len(comparisonScreenshots))
+			}
+		case !sourceCoverageReady:
+			prompt = "Capture or select the required screenshots for each eligible source before upload."
+		case selectedMenus < requiredMenus:
+			prompt = fmt.Sprintf("Capture or select more DVD menu images before upload (%d of %d required).", selectedMenus, requiredMenus)
+		}
 		snapshot.Status = api.StageStatusBlocked
 		snapshot.RequiredActions = append(snapshot.RequiredActions, api.RequiredAction{
 			Kind:   api.RequiredActionProvideTrackerInput,
-			Prompt: "Capture, select, or host the required release images before continuing.",
+			Prompt: prompt,
 		})
 		return
 	}
@@ -6971,11 +7330,62 @@ func refreshMutatedMediaStatus(snapshot *api.MediaArtifactSet, projections, know
 		snapshot.Status = api.StageStatusBlocked
 		return
 	}
-	if requiredScreenshots == 0 && requiredMenus == 0 && len(snapshot.Artifacts) == 0 {
+	if requiredScreenshots == 0 && requiredLocalScreenshots == 0 && requiredMenus == 0 && len(snapshot.Artifacts) == 0 {
 		snapshot.Status = api.StageStatusSkipped
 		return
 	}
 	snapshot.Status = api.StageStatusCompleted
+}
+
+// LocalScreenshotSourceRequirementsMet checks the current selected local sources,
+// never an ordinary screenshot total or an unselected hosted variant.
+func LocalScreenshotSourceRequirementsMet(artifacts []api.MediaArtifact, projections []api.TrackerReleaseProjection) bool {
+	for _, projection := range projections {
+		if discs := projection.Artifacts.DiscScreenshots; discs != nil {
+			seen := make(map[api.PublicResourceID]bool)
+			counts := make(map[string]int)
+			for _, artifact := range artifacts {
+				if artifact.Selected && artifact.Kind == api.MediaArtifactScreenshot && artifact.Purpose == api.ScreenshotPurposeFinal && !seen[artifact.ID] {
+					seen[artifact.ID] = true
+					counts[artifact.DiscID]++
+				}
+			}
+			if !DiscScreenshotCountsCover(counts, discs, projection.Artifacts.ScreenshotCount) {
+				return false
+			}
+		}
+		pack := projection.Artifacts.PackScreenshots
+		if pack == nil {
+			continue
+		}
+		sources := make(map[string]map[api.PublicResourceID]struct{}, len(pack.MemberIDs))
+		for _, artifact := range artifacts {
+			if !artifact.Selected || artifact.Kind != api.MediaArtifactScreenshot ||
+				artifact.Purpose != api.ScreenshotPurposeFinal || !slices.Contains(pack.MemberIDs, artifact.PackMemberID) {
+				continue
+			}
+			byMember := sources[artifact.PackMemberID]
+			if byMember == nil {
+				byMember = make(map[api.PublicResourceID]struct{})
+				sources[artifact.PackMemberID] = byMember
+			}
+			byMember[artifact.ID] = struct{}{}
+		}
+		for _, member := range pack.MemberIDs {
+			if len(sources[member]) < pack.CountPerMember {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// DiscScreenshotCountsCover checks the projected quota independently for each prepared disc.
+func DiscScreenshotCountsCover(counts map[string]int, discs *api.DiscScreenshotRequirement, primaryCount int) bool {
+	if len(discs.DiscIDs) < 2 || counts[discs.DiscIDs[0]] < primaryCount {
+		return false
+	}
+	return !slices.ContainsFunc(discs.DiscIDs[1:], func(id string) bool { return counts[id] < discs.AdditionalCount })
 }
 
 func mediaHasUnscopedOrUnknownImageHostFailure(media api.MediaArtifactSet, projections []api.TrackerReleaseProjection) bool {
@@ -6992,35 +7402,132 @@ func mediaHasUnscopedOrUnknownImageHostFailure(media api.MediaArtifactSet, proje
 	})
 }
 
-// hostedScreenshotRequirementsMet reports whether every projection has enough
-// unique selected final-screenshot sources in applicable host attempts. Multiple
-// hosted variants of the same local screenshot count once; DVD menus do not count.
-func hostedScreenshotRequirementsMet(snapshot api.MediaArtifactSet, projections []api.TrackerReleaseProjection) bool {
+// HostedScreenshotRequirementsMet checks screenshot minimums and complete
+// comparison coverage for each tracker. A comparison set must share one host
+// and usage scope, including when the tracker requires no ordinary screenshots.
+func HostedScreenshotRequirementsMet(snapshot api.MediaArtifactSet, projections []api.TrackerReleaseProjection) bool {
+	comparisonScreenshots := ComparisonMainScreenshotIDs(snapshot.Comparisons)
+	comparisonCells := make(map[api.PublicResourceID]struct{})
+	if snapshot.Comparisons != nil {
+		for _, row := range snapshot.Comparisons.Rows {
+			if !row.Excluded {
+				for _, cell := range row.Cells {
+					comparisonCells[cell.ArtifactID] = struct{}{}
+				}
+			}
+		}
+	}
 	artifacts := make(map[api.PublicResourceID]api.MediaArtifact, len(snapshot.Artifacts))
 	for _, artifact := range snapshot.Artifacts {
 		artifacts[artifact.ID] = artifact
 	}
 	for _, projection := range projections {
-		if projection.Artifacts.ScreenshotCount <= 0 {
+		pack, discs := projection.Artifacts.PackScreenshots, projection.Artifacts.DiscScreenshots
+		if projection.Artifacts.LocalScreenshotsOnly ||
+			(projection.Artifacts.ScreenshotCount <= 0 && pack == nil && discs == nil && len(comparisonCells) == 0) {
 			continue
 		}
 		trackerID := normalizeDownstreamTrackerID(projection.TrackerID)
 		sources := make(map[api.PublicResourceID]struct{}, projection.Artifacts.ScreenshotCount)
+		comparisonCoverage := make(map[string]map[api.PublicResourceID]struct{})
+		packSources := make(map[string]map[string]map[api.PublicResourceID]struct{})
+		discSources := make(map[string]map[api.PublicResourceID]string)
 		for _, attempt := range snapshot.HostAttempts {
 			if !hostedAttemptAppliesToTracker(attempt, trackerID) {
 				continue
 			}
+			host := strings.ToLower(strings.TrimSpace(attempt.Host))
+			comparisonHostFailed := slices.ContainsFunc(snapshot.FailedHosts, func(failed string) bool {
+				return strings.EqualFold(strings.TrimSpace(failed), host)
+			})
+			scope := strings.ToLower(strings.TrimSpace(attempt.UsageScope))
+			if scope == "" {
+				scope = "global"
+			}
+			group := host + "\x00" + scope
 			for _, result := range attempt.Results {
 				hosted := artifacts[result.ID]
 				source := artifacts[api.PublicResourceID(strings.TrimSpace(hosted.Source))]
-				if hosted.Selected && hosted.Kind == api.MediaArtifactHostedImage && hosted.Purpose == api.ScreenshotPurposeFinal &&
-					source.Selected && source.Kind == api.MediaArtifactScreenshot && source.Purpose == api.ScreenshotPurposeFinal {
+				if _, comparison := comparisonCells[source.ID]; comparison && !comparisonHostFailed && hosted.Selected && source.Selected &&
+					hosted.Kind == api.MediaArtifactHostedImage && hosted.Purpose == api.ScreenshotPurposeComparison &&
+					source.Kind == api.MediaArtifactComparison && source.Purpose == api.ScreenshotPurposeComparison {
+					if comparisonCoverage[group] == nil {
+						comparisonCoverage[group] = make(map[api.PublicResourceID]struct{})
+					}
+					comparisonCoverage[group][source.ID] = struct{}{}
+				}
+				_, reusedComparison := comparisonScreenshots[source.ID]
+				final := source.Kind == api.MediaArtifactScreenshot && source.Purpose == api.ScreenshotPurposeFinal &&
+					hosted.Purpose == api.ScreenshotPurposeFinal
+				if !hosted.Selected || hosted.Kind != api.MediaArtifactHostedImage || !source.Selected {
+					continue
+				}
+				if final && source.PackMemberID != "" {
+					if pack != nil && !comparisonHostFailed && host != "" && slices.Contains(pack.MemberIDs, source.PackMemberID) {
+						byMember := packSources[host]
+						if byMember == nil {
+							byMember = make(map[string]map[api.PublicResourceID]struct{})
+							packSources[host] = byMember
+						}
+						sources := byMember[source.PackMemberID]
+						if sources == nil {
+							sources = make(map[api.PublicResourceID]struct{})
+							byMember[source.PackMemberID] = sources
+						}
+						sources[source.ID] = struct{}{}
+					}
+				} else if final && (!source.AdditionalDisc || discs != nil) ||
+					source.Kind == api.MediaArtifactComparison && reusedComparison && !comparisonHostFailed {
 					sources[source.ID] = struct{}{}
+					if discs != nil && final && !comparisonHostFailed && host != "" {
+						if discSources[host] == nil {
+							discSources[host] = make(map[api.PublicResourceID]string)
+						}
+						discSources[host][source.ID] = source.DiscID
+					}
 				}
 			}
 		}
-		if len(sources) < projection.Artifacts.ScreenshotCount {
+		switch {
+		case pack != nil:
+			complete := false
+			for _, byMember := range packSources {
+				if !slices.ContainsFunc(pack.MemberIDs, func(member string) bool {
+					return len(byMember[member]) < pack.CountPerMember
+				}) {
+					complete = true
+					break
+				}
+			}
+			if !complete {
+				return false
+			}
+		case discs != nil:
+			complete := false
+			for _, ids := range discSources {
+				counts := make(map[string]int, len(discs.DiscIDs))
+				for _, discID := range ids {
+					counts[discID]++
+				}
+				if DiscScreenshotCountsCover(counts, discs, projection.Artifacts.ScreenshotCount) {
+					complete = true
+					break
+				}
+			}
+			if !complete {
+				return false
+			}
+		case len(sources) < projection.Artifacts.ScreenshotCount:
 			return false
+		}
+		if len(comparisonCells) > 0 {
+			complete := false
+			for _, covered := range comparisonCoverage {
+				complete = complete || len(covered) == len(comparisonCells)
+			}
+			if !complete {
+				return false
+			}
 		}
 	}
 	return true
@@ -7049,6 +7556,9 @@ func (m *Module) publishMedia(
 	workflow := state.Workflow
 	if workflow.Release == nil || workflow.TrackerProjections == nil {
 		return CommandResult{}, fmt.Errorf("%w: media dependencies are incomplete", ErrInvalidTransition)
+	}
+	if state.ComparisonMedia != nil && command.Snapshot.Comparisons == nil {
+		return CommandResult{}, fmt.Errorf("%w: media publication must retain comparisons or explicitly clear their setup", ErrInvalidTransition)
 	}
 	id, err := m.newID("media")
 	if err != nil {
@@ -7079,6 +7589,9 @@ func (m *Module) publishMedia(
 	}
 	state.Media[snapshot.ID] = snapshot
 	state.Workflow.Media = &api.MediaArtifactSetRef{ID: snapshot.ID, Revision: snapshot.Revision}
+	if snapshot.Comparisons != nil {
+		state.ComparisonMedia = new(*state.Workflow.Media)
+	}
 	state.Workflow.Descriptions = nil
 	invalidateUploadPlan(&state.Workflow)
 	setWorkflowStageStatus(&state.Workflow, snapshot.Status, snapshot.RequiredActions, snapshot.Failures)
@@ -7163,6 +7676,9 @@ func (m *Module) generateDescriptions(
 	projections, projectionsOK := state.Projections[workflow.TrackerProjections.ID]
 	dupes, dupesOK := state.Dupes[workflow.Dupes.ID]
 	media, mediaOK := state.Media[workflow.Media.ID]
+	if mediaOK && !ComparisonMediaReviewSatisfied(media) {
+		return CommandResult{}, fmt.Errorf("%w: review and approve the current comparison rows before generating descriptions", ErrInvalidTransition)
+	}
 	if !projectionsOK || !dupesOK || !mediaOK || projections.Revision != workflow.TrackerProjections.Revision ||
 		dupes.Revision != workflow.Dupes.Revision || dupes.ProjectionSet != *workflow.TrackerProjections ||
 		media.Revision != workflow.Media.Revision || media.ProjectionSet != *workflow.TrackerProjections ||
@@ -7325,7 +7841,6 @@ func (m *Module) mutateDescriptionOverride(
 	for index := range current.Descriptions {
 		if strings.EqualFold(strings.TrimSpace(current.Descriptions[index].GroupKey), groupKey) {
 			targetIndex = index
-			groupKey = current.Descriptions[index].GroupKey
 			break
 		}
 	}
@@ -7340,33 +7855,9 @@ func (m *Module) mutateDescriptionOverride(
 	if !ok {
 		return CommandResult{}, ErrPrivateResourceUnavailable
 	}
+	target := current.Descriptions[targetIndex]
 	instructions = cloneDescriptionInstructions(instructions)
-	matchedOverride := false
-	overrides := make([]api.DescriptionOverrideInput, 0, len(instructions.Overrides)+1)
-	for _, override := range instructions.Overrides {
-		if strings.EqualFold(strings.TrimSpace(override.GroupKey), groupKey) {
-			matchedOverride = true
-			if source != nil {
-				overrides = append(overrides, api.DescriptionOverrideInput{
-					GroupKey:   groupKey,
-					Source:     *source,
-					Final:      true,
-					TrackerIDs: slices.Clone(current.Descriptions[targetIndex].TrackerIDs),
-				})
-			}
-			continue
-		}
-		overrides = append(overrides, override)
-	}
-	if source != nil && !matchedOverride {
-		overrides = append(overrides, api.DescriptionOverrideInput{
-			GroupKey:   groupKey,
-			Source:     *source,
-			Final:      true,
-			TrackerIDs: slices.Clone(current.Descriptions[targetIndex].TrackerIDs),
-		})
-	}
-	instructions.Overrides = overrides
+	instructions.Overrides = editDescriptionOverrides(instructions.Overrides, target, source)
 	if err := instructions.Validate(); err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow validate description override: %w", err)
 	}
@@ -7405,27 +7896,57 @@ func (m *Module) mutateDescriptionOverride(
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow rebuild description group: %w", err)
 	}
-	var rebuiltTarget *api.RenderedDescription
-	for index := range rebuilt.Descriptions {
-		if strings.EqualFold(strings.TrimSpace(rebuilt.Descriptions[index].GroupKey), groupKey) {
-			rebuiltTarget = &rebuilt.Descriptions[index]
+	affectedTrackers := make(map[api.TrackerID]bool, len(target.TrackerIDs))
+	// A split or merge can change both tracker membership and display keys.
+	affectedGroups := map[string]bool{target.GroupKey: true}
+	for groups := slices.Concat(current.Descriptions, rebuilt.Descriptions); len(groups) > 0; {
+		remaining := slices.DeleteFunc(groups, func(desc api.RenderedDescription) bool {
+			if !affectedGroups[desc.GroupKey] && !slices.ContainsFunc(desc.TrackerIDs, func(id api.TrackerID) bool {
+				return affectedTrackers[id]
+			}) {
+				return false
+			}
+			affectedGroups[desc.GroupKey] = true
+			for _, id := range desc.TrackerIDs {
+				affectedTrackers[id] = true
+			}
+			return true
+		})
+		if len(remaining) == len(groups) {
 			break
 		}
+		groups = remaining
 	}
-	if rebuiltTarget == nil {
-		return CommandResult{}, fmt.Errorf("release workflow rebuild description group: %w", ErrPrivateResourceUnavailable)
+
+	var rebuiltTargets []api.RenderedDescription
+	rebuiltTrackers := make(map[api.TrackerID]bool, len(affectedTrackers))
+	for _, desc := range rebuilt.Descriptions {
+		if !affectedGroups[desc.GroupKey] {
+			continue
+		}
+		rebuiltTargets = append(rebuiltTargets, desc)
+		for _, id := range desc.TrackerIDs {
+			rebuiltTrackers[id] = true
+		}
 	}
 
 	updated := current
 	updated.HDRArtifacts = retainedHDRArtifacts
-	updated.Descriptions = append([]api.RenderedDescription(nil), current.Descriptions...)
-	updated.Descriptions[targetIndex] = *rebuiltTarget
+	updated.Descriptions = make([]api.RenderedDescription, 0, len(current.Descriptions))
+	for index, desc := range current.Descriptions {
+		switch {
+		case !affectedGroups[desc.GroupKey]:
+			updated.Descriptions = append(updated.Descriptions, desc)
+		case slices.ContainsFunc(desc.TrackerIDs, func(id api.TrackerID) bool { return !rebuiltTrackers[id] }):
+			return CommandResult{}, fmt.Errorf("release workflow rebuild description group: %w", ErrPrivateResourceUnavailable)
+		case index == targetIndex:
+			updated.Descriptions = append(updated.Descriptions, rebuiltTargets...)
+		}
+	}
 	updated.InputFingerprint = rebuilt.InputFingerprint
 	updated.TemplateFingerprint = rebuilt.TemplateFingerprint
 	updated.TrackerApproval = targets.TrackerApproval()
-	targetTrackers := make(map[api.TrackerID]struct{}, len(rebuiltTarget.TrackerIDs))
-	for _, trackerID := range rebuiltTarget.TrackerIDs {
-		targetTrackers[trackerID] = struct{}{}
+	for trackerID := range affectedTrackers {
 		delete(updated.HDRArtifacts, trackerID)
 		if artifacts := rebuilt.HDRArtifacts[trackerID]; len(artifacts) > 0 {
 			if updated.HDRArtifacts == nil {
@@ -7436,23 +7957,23 @@ func (m *Module) mutateDescriptionOverride(
 	}
 	updated.TrackerResults = make([]api.DescriptionTrackerResult, 0, len(current.TrackerResults))
 	for _, result := range current.TrackerResults {
-		if _, target := targetTrackers[result.TrackerID]; !target {
+		if !affectedTrackers[result.TrackerID] {
 			updated.TrackerResults = append(updated.TrackerResults, result)
 		}
 	}
 	for _, result := range rebuilt.TrackerResults {
-		if _, target := targetTrackers[result.TrackerID]; target {
+		if affectedTrackers[result.TrackerID] {
 			updated.TrackerResults = append(updated.TrackerResults, result)
 		}
 	}
 	updated.Failures = make([]api.WorkflowFailure, 0, len(current.Failures)+len(rebuilt.Failures))
 	for _, failure := range current.Failures {
-		if _, target := targetTrackers[failure.TrackerID]; !target {
+		if !affectedTrackers[failure.TrackerID] {
 			updated.Failures = append(updated.Failures, failure)
 		}
 	}
 	for _, failure := range rebuilt.Failures {
-		if _, target := targetTrackers[failure.TrackerID]; target {
+		if affectedTrackers[failure.TrackerID] {
 			updated.Failures = append(updated.Failures, failure)
 		}
 	}
@@ -7486,6 +8007,43 @@ func (m *Module) mutateDescriptionOverride(
 		}
 	}
 	return result, nil
+}
+
+func editDescriptionOverrides(overrides []api.DescriptionOverrideInput, target api.RenderedDescription, source *string) []api.DescriptionOverrideInput {
+	retained := make([]api.DescriptionOverrideInput, 0, len(overrides)+1)
+	for _, override := range overrides {
+		if len(override.TrackerIDs) == 0 {
+			if strings.EqualFold(strings.TrimSpace(override.GroupKey), strings.TrimSpace(target.GroupKey)) {
+				continue
+			}
+		} else {
+			override.TrackerIDs = slices.DeleteFunc(slices.Clone(override.TrackerIDs), func(id api.TrackerID) bool {
+				return slices.Contains(target.TrackerIDs, api.TrackerID(strings.ToUpper(strings.TrimSpace(string(id)))))
+			})
+			if len(override.TrackerIDs) == 0 {
+				continue
+			}
+		}
+		retained = append(retained, override)
+	}
+	if source == nil {
+		return retained
+	}
+	key := target.GroupKey
+	// A retained override can still own the display key for other trackers.
+	base, _, _ := strings.Cut(key, "|")
+	for variant := 2; slices.ContainsFunc(retained, func(override api.DescriptionOverrideInput) bool {
+		return strings.EqualFold(strings.TrimSpace(override.GroupKey), strings.TrimSpace(key))
+	}); variant++ {
+		key = fmt.Sprintf("%s|variant:%d|global", base, variant)
+	}
+	// The asset selector breaks equally specific matches in input order.
+	return slices.Insert(retained, 0, api.DescriptionOverrideInput{
+		GroupKey:   key,
+		TrackerIDs: slices.Clone(target.TrackerIDs),
+		Source:     *source,
+		Final:      true,
+	})
 }
 
 func validateDescriptionBuild(projections api.TrackerReleaseProjectionSet, snapshot api.DescriptionSet) error {
@@ -7668,7 +8226,7 @@ func (m *Module) prepareUploads(
 		media.Revision != workflow.Media.Revision || descriptions.Revision != workflow.Descriptions.Revision ||
 		dupes.ProjectionSet != *workflow.TrackerProjections || media.ProjectionSet != *workflow.TrackerProjections ||
 		descriptions.ProjectionSet != *workflow.TrackerProjections || descriptions.Media == nil || *descriptions.Media != *workflow.Media ||
-		projections.Status != api.StageStatusReady || !dupesAllowContinuation(&projections, &dupes) || !dupes.ExpiresAt.After(now) ||
+		(projections.Status != api.StageStatusReady && !diagnosticProjectionsReady(projections)) || !dupesAllowContinuation(&projections, &dupes) || !dupes.ExpiresAt.After(now) ||
 		!stageSucceeded(media.Status) ||
 		!descriptionsHaveViableTracker(&descriptions) {
 		return preparedUploads{}, fmt.Errorf("%w: upload dependencies are stale or not ready", ErrInvalidTransition)
@@ -7851,6 +8409,23 @@ func (m *Module) dryRunUploads(
 		return CommandResult{}, err
 	}
 	actions := slices.Concat(uploadActions, reconcileActions)
+	var expiredTrackers []api.TrackerID
+	var expiredFailures []api.WorkflowFailure
+	for _, tracker := range prepared.plan.Trackers {
+		expiredTrackers, expiredFailures = appendExpiredRuleFailures(expiredTrackers, expiredFailures, tracker.TrackerID, tracker.Failures)
+	}
+	if len(expiredTrackers) > 0 {
+		if prior := state.Workflow.DryRun; prior != nil {
+			m.private.Delete(ownerID, state.Workflow.ID, uploadPlanPrivateResourceID(prior.ID))
+		}
+		state.DryRuns[snapshot.ID] = snapshot
+		state.Workflow.DryRun = &api.UploadDryRunResultRef{ID: snapshot.ID, Revision: snapshot.Revision}
+		staleProjections := markStaleTrackerProjections(state, expiredTrackers, nextRevision, now, false)
+		if state.Workflow.UploadResult == nil {
+			setWorkflowStageStatus(&state.Workflow, api.StageStatusStale, reconcileActions, slices.Concat(reconcileFailures, expiredFailures))
+		}
+		return CommandResult{DryRun: &snapshot, Projections: staleProjections}, nil
+	}
 	if err := m.private.Put(
 		ownerID,
 		state.Workflow.ID,
@@ -7895,13 +8470,17 @@ func (m *Module) resolveTrackerPreparationAction(
 	if !ok || prior.Revision != ref.Revision {
 		return CommandResult{}, fmt.Errorf("%w: retained upload dry run is stale", ErrInvalidTransition)
 	}
+	operationID, _ := ctx.Value(operationExecutionContextKey{}).(api.WorkflowOperationID)
 	if prior.ClientInjectionRequested {
-		if _, ok := api.WorkflowExternalEffectReporterFromContext(ctx); !ok {
+		if _, ok := api.WorkflowExternalEffectReporterFromContext(ctx); !ok || operationID == "" {
 			return CommandResult{}, fmt.Errorf("%w: preparation client injection requires a durable workflow operation", ErrInvalidTransition)
 		}
 	}
 	resourceID := uploadPlanPrivateResourceID(ref.ID)
 	value, err := m.private.Consume(ownerID, state.Workflow.ID, resourceID, now)
+	if errors.Is(err, ErrPrivateResourceUnavailable) || errors.Is(err, ErrPrivateResourceConsumed) {
+		return m.requireFreshDryRunPreparation(state, prior, nextRevision, now)
+	}
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow resolve tracker preparation: %w", err)
 	}
@@ -7920,6 +8499,10 @@ func (m *Module) resolveTrackerPreparationAction(
 			_ = prepared.Release()
 		}
 	}()
+	continuation, canInject := prepared.execution.(ResolvedDryRunClientInjection)
+	if prior.ClientInjectionRequested && !canInject {
+		return CommandResult{}, fmt.Errorf("%w: retained plan cannot continue client injection after a durable decision", ErrInvalidTransition)
+	}
 	tracker, err := prepared.execution.ResolveAction(ctx, action.TrackerID, action.Kind, *answer.Confirmed)
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow resolve tracker preparation: %w", err)
@@ -7931,24 +8514,13 @@ func (m *Module) resolveTrackerPreparationAction(
 	if index < 0 || tracker.TrackerID != action.TrackerID {
 		return CommandResult{}, fmt.Errorf("%w: resolved tracker preparation does not match the action", ErrInvalidTransition)
 	}
+	var effect api.WorkflowExternalEffect
+	if prior.ClientInjectionRequested {
+		effect, _ = continuation.DryRunInjectionEffect(tracker.TrackerID)
+	}
 	prepared.plan.Trackers[index] = tracker
 	prepared.plan.Revision = nextRevision
-	prepared.plan.Status = api.StageStatusBlocked
-	readyCount := 0
-	skippedCount := 0
-	for _, candidate := range prepared.plan.Trackers {
-		if candidate.Eligible && candidate.Status == api.StageStatusReady {
-			readyCount++
-		}
-		if candidate.Status == api.StageStatusSkipped {
-			skippedCount++
-		}
-	}
-	if readyCount > 0 {
-		prepared.plan.Status = api.StageStatusReady
-	} else if len(prepared.plan.Trackers) > 0 && skippedCount == len(prepared.plan.Trackers) {
-		prepared.plan.Status = api.StageStatusSkipped
-	}
+	refreshDecisionPlanStatus(&prepared.plan)
 	uploadActions, err := m.stampUploadPlanActions(prepared.plan, nextRevision, now)
 	if err != nil {
 		return CommandResult{}, err
@@ -7982,13 +8554,48 @@ func (m *Module) resolveTrackerPreparationAction(
 		prepared,
 		prepared.plan.ExpiresAt,
 	); err != nil {
-		return CommandResult{}, fmt.Errorf("release workflow retain resolved upload plan: %w", err)
+		logging.FromContext(ctx, m.logger).Warnf("releaseworkflow: stage=dry_run_decision state=plan_retention_failed")
+		return m.requireFreshDryRunPreparation(state, prior, nextRevision, now)
 	}
 	restore = false
 	state.DryRuns[snapshot.ID] = snapshot
 	state.Workflow.DryRun = &api.UploadDryRunResultRef{ID: snapshot.ID, Revision: snapshot.Revision}
+	if effect.SemanticFingerprint != "" {
+		state.PendingDryRunInjection = &pendingDryRunInjection{
+			Ref:         *state.Workflow.DryRun,
+			TrackerID:   tracker.TrackerID,
+			OperationID: operationID,
+			Effect:      effect,
+		}
+	}
 	setWorkflowStageStatus(&state.Workflow, snapshot.Status, slices.Concat(uploadActions, reconcileActions), reconcileFailures)
 	return CommandResult{DryRun: &snapshot}, nil
+}
+
+// requireFreshDryRunPreparation replaces questions backed by a lost private plan
+// without clearing reconciliation for any earlier external effect.
+func (m *Module) requireFreshDryRunPreparation(
+	state *State, prior api.UploadDryRunResult, revision api.WorkflowRevision, now time.Time,
+) (CommandResult, error) {
+	actions, failures, err := m.reconcileActionsForDryRun(prior, revision, now)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	id, err := m.newID("action")
+	if err != nil {
+		return CommandResult{}, err
+	}
+	actions = append(actions, api.RequiredAction{
+		ID:               api.RequiredActionID(id),
+		Kind:             api.RequiredActionReprepare,
+		Status:           api.RequiredActionStatusPending,
+		WorkflowRevision: revision,
+		Prompt:           "The exact dry-run plan is no longer available. Prepare again to continue.",
+		CreatedAt:        now,
+	})
+	state.Workflow.DryRun = nil
+	setWorkflowStageStatus(&state.Workflow, api.StageStatusBlocked, actions, failures)
+	return CommandResult{}, nil
 }
 
 // stampUploadPlanActions prepares tracker actions for workflow presentation.
@@ -8058,13 +8665,13 @@ func uploadDryRunReports(trackers []api.UploadPlanTracker) []api.TrackerDryRunRe
 		status := api.StageStatusCompleted
 		failures := append([]api.WorkflowFailure(nil), tracker.Failures...)
 		switch {
-		case slices.ContainsFunc(tracker.RequiredActions, func(action api.RequiredAction) bool {
+		case tracker.ClientInjectionStatus == api.StageStatusPending || slices.ContainsFunc(tracker.RequiredActions, func(action api.RequiredAction) bool {
 			return action.Kind == api.RequiredActionResolveTrackerPreparation
 		}):
 			status = api.StageStatusBlocked
 		case tracker.Status == api.StageStatusSkipped:
 			status = api.StageStatusSkipped
-		case tracker.Status != api.StageStatusReady || tracker.ClientInjectionStatus == api.StageStatusFailed:
+		case tracker.Status != api.StageStatusReady || tracker.ClientInjectionStatus == api.StageStatusFailed || len(failures) > 0:
 			status = api.StageStatusFailed
 			if len(failures) == 0 {
 				message := uploadDryRunFailureMessage(tracker)
@@ -8212,6 +8819,21 @@ func (m *Module) executeUploads(
 	}
 	trackerIDs, err := validateUploadExecutionTrackerIDs(prepared.plan.Trackers, command.TrackerIDs)
 	if err != nil {
+		var expiredTrackers []api.TrackerID
+		var expiredFailures []api.WorkflowFailure
+		for _, tracker := range prepared.plan.Trackers {
+			if !uploadTrackerSelected(tracker.TrackerID, command.TrackerIDs) {
+				continue
+			}
+			expiredTrackers, expiredFailures = appendExpiredRuleFailures(expiredTrackers, expiredFailures, tracker.TrackerID, tracker.Failures)
+		}
+		if len(expiredTrackers) > 0 {
+			staleProjections := markStaleTrackerProjections(state, expiredTrackers, nextRevision, now, true)
+			setWorkflowStageStatus(&state.Workflow, api.StageStatusStale, nil, expiredFailures)
+			failure := expiredFailures[0].Failure
+			failure.Operation = api.OperationKindUploadExecute
+			return CommandResult{Projections: staleProjections}, api.NewOperationError(failure, err)
+		}
 		return CommandResult{}, err
 	}
 	var results []api.UploadTrackerResult
@@ -8295,6 +8917,12 @@ func (m *Module) preparedUploadsForExecution(
 			Recovery:  api.OperationRecoveryReviewAgain,
 		}, ErrInvalidTransition)
 	}
+	if verifier, ok := prepared.execution.(interface{ VerifyTorrentSource(context.Context) error }); ok {
+		if err := verifier.VerifyTorrentSource(ctx); err != nil {
+			_ = prepared.Release()
+			return preparedUploads{}, fmt.Errorf("release workflow recheck reviewed torrent source: %w", err)
+		}
+	}
 	result := *prepared
 	return result, nil
 }
@@ -8308,7 +8936,7 @@ func (m *Module) retryFailedUploads(
 	command RetryFailedUploadsCommand,
 ) (CommandResult, error) {
 	prior, ok := state.UploadResults[command.Retry.Result.ID]
-	if !ok || prior.Revision != command.Retry.Result.Revision || !uploadResultMatchesCurrent(prior, state.Workflow) {
+	if !ok || prior.Revision != command.Retry.Result.Revision {
 		return CommandResult{}, fmt.Errorf("%w: prior upload result is stale", ErrInvalidTransition)
 	}
 	failed := make(map[api.TrackerID]struct{})
@@ -8330,13 +8958,28 @@ func (m *Module) retryFailedUploads(
 	if len(targets) == 0 {
 		return CommandResult{}, fmt.Errorf("%w: failed upload retry targets are required", ErrInvalidTransition)
 	}
-	prepared, err := m.prepareUploads(ctx, ownerID, state, UploadPlanBuildOptions{NoSeed: command.NoSeed, TrackerIDs: targets}, now)
+	priorProjRef, ok := retryUploadResultProjectionSet(prior, *state, targets)
+	if !ok {
+		return CommandResult{}, fmt.Errorf("%w: prior upload result is stale", ErrInvalidTransition)
+	}
+	prepState := state
+	if priorProjRef != nil {
+		scoped := *state
+		scoped.Workflow.TrackerProjections = priorProjRef
+		prepState = &scoped
+	}
+	prepared, err := m.prepareUploads(ctx, ownerID, prepState, UploadPlanBuildOptions{NoSeed: command.NoSeed, TrackerIDs: targets}, now)
 	if err != nil {
 		return CommandResult{}, err
 	}
 	defer func() { _ = prepared.execution.Release() }()
-	retried, executionErr := prepared.execution.Execute(ctx, prepared.trackerIDs)
-	retried = completeUploadExecutionResults(prepared.plan.Trackers, retried, executionErr, prepared.trackerIDs)
+	// The plan is already scoped to the retry targets. Record failures even if none are ready.
+	trackerIDs, executionErr := validateUploadExecutionTrackerIDs(prepared.plan.Trackers, nil)
+	var retried []api.UploadTrackerResult
+	if len(trackerIDs) > 0 {
+		retried, executionErr = prepared.execution.Execute(ctx, trackerIDs)
+	}
+	retried = completeUploadExecutionResults(prepared.plan.Trackers, retried, executionErr, trackerIDs)
 	byTracker := make(map[api.TrackerID]api.UploadTrackerResult, len(retried))
 	for _, result := range retried {
 		byTracker[result.TrackerID] = result
@@ -8369,7 +9012,11 @@ func (m *Module) retryClientInjections(
 	command RetryClientInjectionsCommand,
 ) (CommandResult, error) {
 	prior, ok := state.UploadResults[command.Retry.Result.ID]
-	if !ok || prior.Revision != command.Retry.Result.Revision || !uploadResultMatchesCurrent(prior, state.Workflow) {
+	if !ok || prior.Revision != command.Retry.Result.Revision {
+		return CommandResult{}, fmt.Errorf("%w: prior upload result is stale", ErrInvalidTransition)
+	}
+	isCurrentResult, matches := clientInjectionResultMatchesCurrent(prior, *state)
+	if !matches {
 		return CommandResult{}, fmt.Errorf("%w: prior upload result is stale", ErrInvalidTransition)
 	}
 	retryable := make(map[api.TrackerID]struct{})
@@ -8395,6 +9042,13 @@ func (m *Module) retryClientInjections(
 	if len(targets) == 0 {
 		return CommandResult{}, fmt.Errorf("%w: client injection retry targets are required", ErrInvalidTransition)
 	}
+	if !isCurrentResult {
+		for _, trackerID := range targets {
+			if uploadResultTrackerSuperseded(*state, prior, trackerID) {
+				return CommandResult{}, fmt.Errorf("%w: prior upload result is stale", ErrInvalidTransition)
+			}
+		}
+	}
 	authority, ok := m.registeredArtifactAuthority(ownerID, state.Workflow.ID, prior.ID, now)
 	if !ok {
 		return CommandResult{}, api.NewOperationError(api.OperationFailure{
@@ -8413,6 +9067,7 @@ func (m *Module) retryClientInjections(
 		byTracker[result.TrackerID] = result
 	}
 	merged := append([]api.UploadTrackerResult(nil), prior.Results...)
+	detached := make([]api.UploadTrackerResult, 0, len(targets))
 	for index, result := range merged {
 		retryResult, exists := byTracker[result.TrackerID]
 		if !exists {
@@ -8422,12 +9077,13 @@ func (m *Module) retryClientInjections(
 		result.ClientInjectionMessage = retryResult.ClientInjectionMessage
 		result.ClientFailureCode = retryResult.ClientFailureCode
 		result.ClientInjected = retryResult.ClientInjected
-		result.Failures = slices.DeleteFunc(result.Failures, func(failure api.WorkflowFailure) bool {
+		result.Failures = slices.DeleteFunc(slices.Clone(result.Failures), func(failure api.WorkflowFailure) bool {
 			return failure.Failure.Operation == api.OperationKindClientInjection
 		})
 		result.Failures = append(result.Failures, retryResult.Failures...)
 		result.Status = result.DerivedStatus()
 		merged[index] = result
+		detached = append(detached, result)
 		delete(byTracker, result.TrackerID)
 	}
 	if len(byTracker) > 0 {
@@ -8436,6 +9092,17 @@ func (m *Module) retryClientInjections(
 	prepared, err := preparedUploadsForRetriedResult(state, prior)
 	if err != nil {
 		return CommandResult{}, err
+	}
+	if !isCurrentResult {
+		snapshot, err := m.recordUploadResultSnapshot(ctx, ownerID, state, nextRevision, now, prepared, detached, authority)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		if err := m.recordUnknownUploadOutcomes(state, nextRevision, now, retried); err != nil {
+			return CommandResult{}, err
+		}
+		blockOnPendingActions(&state.Workflow)
+		return CommandResult{UploadResult: &snapshot}, nil
 	}
 	return m.publishUploadResult(ctx, ownerID, state, nextRevision, now, prepared, merged, authority)
 }
@@ -8483,8 +9150,309 @@ func preparedUploadsForRetriedResult(state *State, result api.UploadResult) (pre
 }
 
 func uploadResultMatchesCurrent(result api.UploadResult, workflow api.ReleaseWorkflow) bool {
-	return workflow.TrackerProjections != nil && result.ProjectionSet == *workflow.TrackerProjections &&
-		workflow.Dupes != nil && result.Dupes == *workflow.Dupes &&
+	return workflow.UploadResult != nil &&
+		result.ID == workflow.UploadResult.ID &&
+		result.Revision == workflow.UploadResult.Revision &&
+		workflow.TrackerProjections != nil && result.ProjectionSet == *workflow.TrackerProjections &&
+		uploadResultDownstreamMatchesCurrent(result, workflow)
+}
+
+func uploadResultMatchesStaleProjection(result api.UploadResult, state State) bool {
+	if state.Workflow.TrackerProjections == nil || !uploadResultDownstreamMatchesCurrent(result, state.Workflow) ||
+		state.Workflow.UploadResult == nil ||
+		result.ID != state.Workflow.UploadResult.ID ||
+		result.Revision != state.Workflow.UploadResult.Revision {
+		return false
+	}
+	proj, ok := state.Projections[state.Workflow.TrackerProjections.ID]
+	return ok && proj.Revision == state.Workflow.TrackerProjections.Revision && proj.Status == api.StageStatusStale
+}
+
+func retryUploadResultProjectionSet(
+	result api.UploadResult,
+	state State,
+	targets []api.TrackerID,
+) (*api.TrackerReleaseProjectionSetRef, bool) {
+	if uploadResultMatchesCurrent(result, state.Workflow) {
+		return nil, true
+	}
+	if !uploadResultMatchesStaleProjection(result, state) {
+		return nil, false
+	}
+	currentProj := state.Projections[state.Workflow.TrackerProjections.ID]
+	priorProj, ok := state.Projections[result.ProjectionSet.ID]
+	if !ok || priorProj.Revision != result.ProjectionSet.Revision ||
+		currentProj.Release != priorProj.Release ||
+		currentProj.ReleaseRef != priorProj.ReleaseRef ||
+		currentProj.Selection != priorProj.Selection {
+		return nil, false
+	}
+	for _, target := range targets {
+		laneIdx := slices.IndexFunc(currentProj.Projections, func(lane api.TrackerReleaseProjection) bool {
+			return lane.TrackerID == target
+		})
+		if laneIdx < 0 {
+			return nil, false
+		}
+		lane := currentProj.Projections[laneIdx]
+		if lane.Readiness == api.ReadinessStatusStale ||
+			(!lane.UploadReady && (currentProj.ExecutionMode != api.WorkflowExecutionModeDebug || !lane.DiagnosticReady)) {
+			return nil, false
+		}
+	}
+	ref := result.ProjectionSet
+	return &ref, true
+}
+
+func uploadResultMatchesCurrentReleaseGeneration(state State, result api.UploadResult) bool {
+	release, err := currentReleaseSnapshot(&state)
+	if err != nil || release.Release.Source.SourcePath == "" || release.Release.Generation == 0 {
+		return false
+	}
+	proj, ok := state.Projections[result.ProjectionSet.ID]
+	return ok && proj.Revision == result.ProjectionSet.Revision &&
+		proj.ReleaseRef == (api.ReleaseRef{SourcePath: release.Release.Source.SourcePath, Generation: release.Release.Generation})
+}
+
+func uploadResultTrackerSuperseded(state State, prior api.UploadResult, trackerID api.TrackerID) bool {
+	for _, other := range state.UploadResults {
+		if other.Revision <= prior.Revision {
+			continue
+		}
+		if slices.ContainsFunc(other.Results, func(r api.UploadTrackerResult) bool {
+			return api.TrackerID(strings.ToUpper(strings.TrimSpace(string(r.TrackerID)))) == trackerID &&
+				(r.EffectiveSubmissionStatus() != api.StageStatusSkipped || r.EffectiveClientInjectionStatus() != api.StageStatusSkipped)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// uploadResultNeedsRegisteredArtifact reports whether a client-only retry,
+// uncertain injection, or receipt recovery can still need the registered torrent.
+func uploadResultNeedsRegisteredArtifact(result api.UploadTrackerResult) bool {
+	return result.EffectiveClientInjectionStatus() == api.StageStatusFailed ||
+		slices.ContainsFunc(result.Failures, func(failure api.WorkflowFailure) bool {
+			return failure.Failure.Code == api.OperationFailureReceiptRetention
+		})
+}
+
+// unresolvedClientInjectionResult finds the newest same-generation result that
+// still reports the action's client injection as unknown, including a result the
+// workflow no longer references after reprojection.
+func unresolvedClientInjectionResult(state State, action api.RequiredAction) (api.UploadResult, bool) {
+	if action.Kind != api.RequiredActionReconcileSubmission || action.EffectKind != api.WorkflowExternalEffectClientInjection {
+		return api.UploadResult{}, false
+	}
+	for _, result := range state.UploadResults {
+		if !uploadResultMatchesCurrentReleaseGeneration(state, result) {
+			continue
+		}
+		for _, tracker := range result.Results {
+			if slices.ContainsFunc(tracker.Failures, func(failure api.WorkflowFailure) bool {
+				return unknownClientInjection(failure, action.EffectScopeID)
+			}) && !uploadResultTrackerSuperseded(state, result, normalizeDownstreamTrackerID(tracker.TrackerID)) {
+				return result, true
+			}
+		}
+	}
+	return api.UploadResult{}, false
+}
+
+func unknownClientInjection(failure api.WorkflowFailure, scopeID string) bool {
+	return failure.Failure.Code == api.OperationFailureUnknownOutcome &&
+		failure.Failure.Operation == api.OperationKindClientInjection && failure.Resource == scopeID
+}
+
+// dryRunReportsUnknownInjection distinguishes the dry run an action came from
+// from a later review that resolving the action must preserve.
+func dryRunReportsUnknownInjection(state State, scopeID string) bool {
+	return state.Workflow.DryRun != nil &&
+		slices.ContainsFunc(state.DryRuns[state.Workflow.DryRun.ID].Reports, func(report api.TrackerDryRunReport) bool {
+			return slices.ContainsFunc(report.Failures, func(failure api.WorkflowFailure) bool {
+				return unknownClientInjection(failure, scopeID)
+			})
+		})
+}
+
+// clientInjectionResultForAction selects the result an upload client-injection
+// action reconciles, falling back to the workflow's current result.
+func clientInjectionResultForAction(state State, action api.RequiredAction) (api.UploadResult, bool) {
+	if result, ok := unresolvedClientInjectionResult(state, action); ok {
+		return result, true
+	}
+	ref := state.Workflow.UploadResult
+	if ref == nil || action.EffectKind != api.WorkflowExternalEffectClientInjection || !strings.HasPrefix(action.EffectScopeID, "upload:") {
+		return api.UploadResult{}, false
+	}
+	result, ok := state.UploadResults[ref.ID]
+	return result, ok && result.Revision == ref.Revision
+}
+
+func (m *Module) clientInjectionReconciliationUnresolved(
+	ctx context.Context,
+	ownerID string,
+	state State,
+	action api.RequiredAction,
+) (bool, error) {
+	if action.Kind != api.RequiredActionReconcileSubmission ||
+		action.EffectKind != api.WorkflowExternalEffectClientInjection {
+		return false, nil
+	}
+	if state.effectResolution != nil &&
+		state.effectResolution.Kind == action.EffectKind &&
+		state.effectResolution.ScopeID == action.EffectScopeID {
+		return false, nil
+	}
+	if _, unresolved := unresolvedClientInjectionResult(state, action); unresolved {
+		return true, nil
+	}
+	if m.durability == nil {
+		return false, nil
+	}
+	// An accepted upload supersedes only its own tracker's dry-run client injection.
+	if ref := state.Workflow.UploadResult; ref != nil &&
+		slices.ContainsFunc(state.UploadResults[ref.ID].Results, func(result api.UploadTrackerResult) bool {
+			return result.EffectiveSubmissionStatus() == api.StageStatusCompleted &&
+				"dry-run:"+string(result.TrackerID) == action.EffectScopeID
+		}) {
+		return false, nil
+	}
+	record, err := m.durability.LoadLatestEffect(ctx, ownerID, state.Workflow.ID, action.EffectKind, action.EffectScopeID, "")
+	if errors.Is(err, ErrWorkflowNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("release workflow check unresolved client injection effect: %w", err)
+	}
+	return record.Status == api.WorkflowEffectStatusStarted || record.Status == api.WorkflowEffectStatusUnknown, nil
+}
+
+// retainClientInjectionReconciliations keeps unresolved client injections
+// actionable when a later stage replaces the workflow's required actions.
+func (m *Module) retainClientInjectionReconciliations(
+	ctx context.Context,
+	ownerID string,
+	state *State,
+	prior []api.RequiredAction,
+	revision api.WorkflowRevision,
+) error {
+	if state.Workflow.Status == api.WorkflowStatusCanceled {
+		return nil
+	}
+	for _, action := range prior {
+		if action.Status != api.RequiredActionStatusPending ||
+			slices.ContainsFunc(state.Workflow.RequiredActions, func(current api.RequiredAction) bool {
+				return current.EffectKind == action.EffectKind && current.EffectScopeID == action.EffectScopeID
+			}) {
+			continue
+		}
+		unresolved, err := m.clientInjectionReconciliationUnresolved(ctx, ownerID, *state, action)
+		if err != nil {
+			return err
+		}
+		if !unresolved {
+			continue
+		}
+		action.WorkflowRevision = revision
+		state.Workflow.RequiredActions = append(state.Workflow.RequiredActions, action)
+		blockOnPendingActions(&state.Workflow)
+	}
+	return nil
+}
+
+// blockOnPendingActions preserves the already-uploaded terminal state, which is
+// the only record that no tracker remains to project.
+func blockOnPendingActions(workflow *api.ReleaseWorkflow) {
+	if hasPendingRequiredAction(workflow.RequiredActions) && !workflow.AllSelectedTrackersAlreadyUploaded() {
+		workflow.Status = api.WorkflowStatusBlocked
+	}
+}
+
+// unblockWithoutPendingActions completes a workflow that retains an upload
+// result, unless a stale projection still needs tracker assessment.
+func unblockWithoutPendingActions(state *State) {
+	workflow := &state.Workflow
+	if workflow.Status != api.WorkflowStatusBlocked || hasPendingRequiredAction(workflow.RequiredActions) {
+		return
+	}
+	workflow.Status = api.WorkflowStatusActive
+	if workflow.UploadResult != nil &&
+		(workflow.TrackerProjections == nil || state.Projections[workflow.TrackerProjections.ID].Status != api.StageStatusStale) {
+		workflow.Status = api.WorkflowStatusCompleted
+	}
+}
+
+func uploadResultHasUnsupersededClientRetry(state State, result api.UploadResult) bool {
+	return slices.ContainsFunc(result.Results, func(tracker api.UploadTrackerResult) bool {
+		return uploadResultNeedsRegisteredArtifact(tracker) &&
+			!uploadResultTrackerSuperseded(state, result, normalizeDownstreamTrackerID(tracker.TrackerID))
+	})
+}
+
+// detachedClientRetries projects all same-generation results that the workflow
+// no longer references whose exact registered torrents can still be injected,
+// ordered newest first. Other tracker outcomes are dropped so they cannot look current.
+func (m *Module) detachedClientRetries(ownerID string, state State) []api.UploadResult {
+	if state.Workflow.Status == api.WorkflowStatusCanceled {
+		return nil
+	}
+	now := m.clock.Now().UTC()
+	var results []api.UploadResult
+	for _, result := range state.UploadResults {
+		if ref := state.Workflow.UploadResult; (ref != nil && ref.ID == result.ID) ||
+			!uploadResultMatchesCurrentReleaseGeneration(state, result) {
+			continue
+		}
+		result.Results = slices.DeleteFunc(slices.Clone(result.Results), func(tracker api.UploadTrackerResult) bool {
+			trackerID := normalizeDownstreamTrackerID(tracker.TrackerID)
+			scopeID := "upload:" + string(trackerID)
+			return !tracker.ClientInjectionRetryable() ||
+				uploadResultTrackerSuperseded(state, result, trackerID) ||
+				slices.ContainsFunc(state.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+					return action.Kind == api.RequiredActionReconcileSubmission &&
+						action.Status == api.RequiredActionStatusPending &&
+						action.EffectKind == api.WorkflowExternalEffectClientInjection &&
+						action.EffectScopeID == scopeID
+				})
+		})
+		if len(result.Results) == 0 {
+			continue
+		}
+		if _, ok := m.registeredArtifactAuthority(ownerID, state.Workflow.ID, result.ID, now); !ok {
+			continue
+		}
+		result.Status = derivedUploadResultStatus(result.Results)
+		results = append(results, result)
+	}
+	slices.SortFunc(results, func(a, b api.UploadResult) int {
+		return cmp.Or(cmp.Compare(b.Revision, a.Revision), cmp.Compare(a.ID, b.ID))
+	})
+	return results
+}
+
+func retainedSameGenerationUploadResultCurrent(result *api.WorkflowOperationResult, state State) bool {
+	if result == nil || result.Kind != api.WorkflowOperationResultUpload ||
+		state.Workflow.Status == api.WorkflowStatusCanceled {
+		return false
+	}
+	snapshot, ok := state.UploadResults[api.UploadResultID(result.RefID)]
+	return ok && snapshot.Revision == result.RefRevision && uploadResultMatchesCurrentReleaseGeneration(state, snapshot)
+}
+
+func clientInjectionResultMatchesCurrent(result api.UploadResult, state State) (bool, bool) {
+	if state.Workflow.Status == api.WorkflowStatusCanceled {
+		return false, false
+	}
+	if uploadResultMatchesCurrent(result, state.Workflow) || uploadResultMatchesStaleProjection(result, state) {
+		return true, true
+	}
+	return false, uploadResultMatchesCurrentReleaseGeneration(state, result)
+}
+
+func uploadResultDownstreamMatchesCurrent(result api.UploadResult, workflow api.ReleaseWorkflow) bool {
+	return workflow.Dupes != nil && result.Dupes == *workflow.Dupes &&
 		trackerApprovalRefsEqual(result.TrackerApproval, workflow.TrackerApproval) &&
 		workflow.Media != nil && result.Media == *workflow.Media &&
 		workflow.Descriptions != nil && result.Descriptions == *workflow.Descriptions
@@ -8546,7 +9514,24 @@ func completeUploadExecutionResults(
 						TrackerID: tracker.TrackerID,
 					}},
 				})
-			case api.StageStatusPending, api.StageStatusQueued, api.StageStatusReady, api.StageStatusStale, api.StageStatusFailed,
+			case api.StageStatusFailed:
+				// Dry-run client injection failures belong to the dry run and its reconciliation.
+				if tracker.ClientInjectionStatus == api.StageStatusFailed && tracker.ClientFailureCode != "" {
+					continue
+				}
+				failures := slices.DeleteFunc(slices.Clone(tracker.Failures), func(failure api.WorkflowFailure) bool {
+					return failure.Failure.Operation == api.OperationKindClientInjection
+				})
+				if len(failures) > 0 {
+					completed = append(completed, api.UploadTrackerResult{
+						TrackerID:             tracker.TrackerID,
+						Status:                api.StageStatusFailed,
+						SubmissionStatus:      api.StageStatusFailed,
+						ClientInjectionStatus: api.StageStatusPending,
+						Failures:              failures,
+					})
+				}
+			case api.StageStatusPending, api.StageStatusQueued, api.StageStatusReady, api.StageStatusStale,
 				api.StageStatusPartial, api.StageStatusRunning, api.StageStatusCompleted, api.StageStatusExecuted, api.StageStatusInterrupted,
 				api.StageStatusCanceled, api.StageStatusUnavailable, "":
 			}
@@ -8592,6 +9577,13 @@ func validateUploadExecutionTrackerIDs(
 		}
 	}
 	if len(eligible) == 0 && (len(trackers) == 0 || len(skipped) != len(trackers)) {
+		for _, tracker := range trackers {
+			for _, failure := range tracker.Failures {
+				if failure.Failure.Code == api.OperationFailureConfirmationRequired {
+					return nil, api.NewOperationError(failure.Failure, ErrInvalidTransition)
+				}
+			}
+		}
 		return nil, fmt.Errorf("%w: retained upload plan has no eligible trackers", ErrInvalidTransition)
 	}
 	if len(requested) == 0 {
@@ -8610,6 +9602,9 @@ func validateUploadExecutionTrackerIDs(
 			continue
 		}
 		if _, exists := eligible[trackerID]; !exists {
+			if failure, ok := expiredRuleFailureForTracker(trackers, trackerID); ok {
+				return nil, api.NewOperationError(failure, ErrInvalidTransition)
+			}
 			return nil, fmt.Errorf("%w: tracker %s is not eligible in the retained upload plan", ErrInvalidTransition, trackerID)
 		}
 		if _, duplicate := selected[trackerID]; duplicate {
@@ -8626,7 +9621,7 @@ func validateUploadExecutionTrackerIDs(
 	return normalized, nil
 }
 
-func (m *Module) publishUploadResult(
+func (m *Module) recordUploadResultSnapshot(
 	ctx context.Context,
 	ownerID string,
 	state *State,
@@ -8635,10 +9630,10 @@ func (m *Module) publishUploadResult(
 	prepared preparedUploads,
 	results []api.UploadTrackerResult,
 	authority RegisteredArtifactAuthority,
-) (CommandResult, error) {
+) (api.UploadResult, error) {
 	id, err := m.newID("upload_result")
 	if err != nil {
-		return CommandResult{}, err
+		return api.UploadResult{}, err
 	}
 	status := derivedUploadResultStatus(results)
 	snapshot := api.UploadResult{
@@ -8656,14 +9651,9 @@ func (m *Module) publishUploadResult(
 		CreatedAt:        now,
 	}
 	if err := snapshot.Validate(); err != nil {
-		return CommandResult{}, fmt.Errorf("release workflow record upload result: %w", err)
+		return api.UploadResult{}, fmt.Errorf("release workflow record upload result: %w", err)
 	}
-	if len(authority.Torrents) > 0 && slices.ContainsFunc(results, func(result api.UploadTrackerResult) bool {
-		return result.EffectiveClientInjectionStatus() == api.StageStatusFailed ||
-			slices.ContainsFunc(result.Failures, func(failure api.WorkflowFailure) bool {
-				return failure.Failure.Code == api.OperationFailureReceiptRetention
-			})
-	}) {
+	if len(authority.Torrents) > 0 && slices.ContainsFunc(results, uploadResultNeedsRegisteredArtifact) {
 		if err := m.private.Put(
 			ownerID,
 			state.Workflow.ID,
@@ -8678,10 +9668,55 @@ func (m *Module) publishUploadResult(
 		}
 	}
 	state.UploadResults[snapshot.ID] = snapshot
+	return snapshot, nil
+}
+
+func (m *Module) publishUploadResult(
+	ctx context.Context,
+	ownerID string,
+	state *State,
+	nextRevision api.WorkflowRevision,
+	now time.Time,
+	prepared preparedUploads,
+	results []api.UploadTrackerResult,
+	authority RegisteredArtifactAuthority,
+) (CommandResult, error) {
+	snapshot, err := m.recordUploadResultSnapshot(ctx, ownerID, state, nextRevision, now, prepared, results, authority)
+	if err != nil {
+		return CommandResult{}, err
+	}
 	state.Workflow.UploadResult = &api.UploadResultRef{ID: snapshot.ID, Revision: snapshot.Revision}
 	state.Workflow.Status = api.WorkflowStatusCompleted
 	state.Workflow.RequiredActions = nil
 	state.Workflow.Failures = nil
+	if err := m.recordUnknownUploadOutcomes(state, nextRevision, now, results); err != nil {
+		return CommandResult{}, err
+	}
+	var expiredTrackers []api.TrackerID
+	var expiredFailures []api.WorkflowFailure
+	for _, result := range results {
+		expiredTrackers, expiredFailures = appendExpiredRuleFailures(expiredTrackers, expiredFailures, result.TrackerID, result.Failures)
+	}
+	var staleProjections *api.TrackerReleaseProjectionSet
+	if len(expiredTrackers) > 0 {
+		staleProjections = markStaleTrackerProjections(state, expiredTrackers, nextRevision, now, false)
+		state.Workflow.Failures = append(state.Workflow.Failures, expiredFailures...)
+		state.Workflow.Status = api.WorkflowStatusActive
+	}
+	if hasPendingRequiredAction(state.Workflow.RequiredActions) {
+		state.Workflow.Status = api.WorkflowStatusBlocked
+	}
+	return CommandResult{UploadResult: &snapshot, Projections: staleProjections}, nil
+}
+
+// recordUnknownUploadOutcomes adds each uncertain external effect to the
+// workflow with the action that reconciles it.
+func (m *Module) recordUnknownUploadOutcomes(
+	state *State,
+	nextRevision api.WorkflowRevision,
+	now time.Time,
+	results []api.UploadTrackerResult,
+) error {
 	for _, result := range results {
 		for _, failure := range result.Failures {
 			if failure.Failure.Code != api.OperationFailureUnknownOutcome {
@@ -8709,7 +9744,7 @@ func (m *Module) publishUploadResult(
 				prompt,
 			)
 			if actionErr != nil {
-				return CommandResult{}, actionErr
+				return actionErr
 			}
 			if effectKind == api.WorkflowExternalEffectTrackerSubmission {
 				action.EffectID = result.SubmissionReceiptID
@@ -8718,10 +9753,7 @@ func (m *Module) publishUploadResult(
 			state.Workflow.RequiredActions = append(state.Workflow.RequiredActions, action)
 		}
 	}
-	if hasPendingRequiredAction(state.Workflow.RequiredActions) {
-		state.Workflow.Status = api.WorkflowStatusBlocked
-	}
-	return CommandResult{UploadResult: &snapshot}, nil
+	return nil
 }
 
 func derivedUploadResultStatus(results []api.UploadTrackerResult) api.StageStatus {
@@ -8970,6 +10002,7 @@ func (m *Module) resolveAction(
 		return CommandResult{}, fmt.Errorf("%w: required action is stale or unknown", ErrInvalidTransition)
 	}
 	action := state.Workflow.RequiredActions[index]
+
 	if action.Kind == api.RequiredActionReprepare {
 		return CommandResult{}, fmt.Errorf("%w: reprepare action must be completed by preparing the release", ErrInvalidTransition)
 	}
@@ -9002,11 +10035,31 @@ func (m *Module) resolveAction(
 			Expected: expected,
 		}
 		if action.EffectKind == api.WorkflowExternalEffectImageHosting {
+			state.Workflow.RequiredActions = slices.Delete(state.Workflow.RequiredActions, index, index+1)
+			remainingActions := slices.Clone(state.Workflow.RequiredActions)
+			// Check deferred policy before publishing a revision of shared media.
+			if err := m.recheckReconciledTrackerPolicies(state, nextRevision, now); err != nil {
+				return CommandResult{}, err
+			}
 			result, err := m.resolveImageHostingAction(ctx, ownerID, state, nextRevision, now, action)
 			if err != nil {
 				return CommandResult{}, err
 			}
-			if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, now); err != nil {
+			// Recovery can retain uncertain effects only on the workflow, outside
+			// the media snapshot. Publication must not discard those actions.
+			for _, pending := range remainingActions {
+				if pending.Kind != api.RequiredActionReconcileSubmission || pending.Status != api.RequiredActionStatusPending {
+					continue
+				}
+				if !slices.ContainsFunc(state.Workflow.RequiredActions, func(current api.RequiredAction) bool { return current.ID == pending.ID }) {
+					pending.WorkflowRevision = nextRevision
+					state.Workflow.RequiredActions = append(state.Workflow.RequiredActions, pending)
+				}
+			}
+			if hasPendingRequiredAction(state.Workflow.RequiredActions) {
+				state.Workflow.Status = api.WorkflowStatusBlocked
+			}
+			if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, state.DryRuns, now); err != nil {
 				return CommandResult{}, fmt.Errorf("release workflow reconcile image-host private authority: %w", err)
 			}
 			if state.Workflow.Media == nil {
@@ -9014,14 +10067,14 @@ func (m *Module) resolveAction(
 			}
 			return result, nil
 		}
-		if action.EffectKind == api.WorkflowExternalEffectClientInjection &&
-			strings.HasPrefix(action.EffectScopeID, "upload:") && state.Workflow.UploadResult != nil {
-			reconciled, err := m.reconcileClientInjectionResult(ownerID, state, nextRevision, now, action)
+		if prior, ok := clientInjectionResultForAction(*state, action); ok {
+			reconciled, err := m.reconcileClientInjectionResult(ownerID, state, nextRevision, now, prior, action)
 			if err != nil {
 				return CommandResult{}, err
 			}
 			resolvedUploadResult = &reconciled
-		} else {
+		} else if action.EffectKind != api.WorkflowExternalEffectClientInjection ||
+			(state.Workflow.UploadResult == nil && dryRunReportsUnknownInjection(*state, action.EffectScopeID)) {
 			invalidateUploadPlan(&state.Workflow)
 		}
 		state.Workflow.Failures = slices.DeleteFunc(state.Workflow.Failures, func(failure api.WorkflowFailure) bool {
@@ -9036,17 +10089,14 @@ func (m *Module) resolveAction(
 	}
 	state.Workflow.RequiredActions = slices.Delete(state.Workflow.RequiredActions, index, index+1)
 	if action.Kind == api.RequiredActionReconcileSubmission {
-		if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, now); err != nil {
+		if err := m.recheckReconciledTrackerPolicies(state, nextRevision, now); err != nil {
+			return CommandResult{}, err
+		}
+		if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, state.DryRuns, now); err != nil {
 			return CommandResult{}, fmt.Errorf("release workflow reconcile private authority: %w", err)
 		}
 	}
-	if !hasPendingRequiredAction(state.Workflow.RequiredActions) && state.Workflow.Status == api.WorkflowStatusBlocked {
-		if state.Workflow.UploadResult != nil {
-			state.Workflow.Status = api.WorkflowStatusCompleted
-		} else {
-			state.Workflow.Status = api.WorkflowStatusActive
-		}
-	}
+	unblockWithoutPendingActions(state)
 	return CommandResult{UploadResult: resolvedUploadResult}, nil
 }
 
@@ -9055,37 +10105,26 @@ func (m *Module) reconcileClientInjectionResult(
 	state *State,
 	nextRevision api.WorkflowRevision,
 	now time.Time,
+	prior api.UploadResult,
 	action api.RequiredAction,
 ) (api.UploadResult, error) {
-	if state.Workflow.UploadResult == nil {
-		return api.UploadResult{}, fmt.Errorf("%w: reconciled upload result is unavailable", ErrInvalidTransition)
-	}
-	priorRef := *state.Workflow.UploadResult
-	prior, ok := state.UploadResults[priorRef.ID]
-	if !ok || prior.Revision != priorRef.Revision {
-		return api.UploadResult{}, fmt.Errorf("%w: reconciled upload result is stale", ErrInvalidTransition)
-	}
 	id, err := m.newID("upload_result")
 	if err != nil {
 		return api.UploadResult{}, err
 	}
 	authority, authorityAvailable := m.registeredArtifactAuthority(ownerID, state.Workflow.ID, prior.ID, now)
+	isCurrentResult := state.Workflow.UploadResult != nil && state.Workflow.UploadResult.ID == prior.ID
 	snapshot := prior
 	snapshot.ID = api.UploadResultID(id)
 	snapshot.Revision = nextRevision
 	snapshot.CreatedAt = now
 	snapshot.Results = append([]api.UploadTrackerResult(nil), prior.Results...)
-	updated := false
+	var detached []api.UploadTrackerResult
 	for index, result := range snapshot.Results {
-		if result.TrackerID != action.TrackerID {
-			continue
-		}
 		result.Failures = append([]api.WorkflowFailure(nil), result.Failures...)
 		failureUpdated := false
 		for failureIndex, failure := range result.Failures {
-			if failure.Failure.Code != api.OperationFailureUnknownOutcome ||
-				failure.Failure.Operation != api.OperationKindClientInjection ||
-				failure.Resource != action.EffectScopeID {
+			if !unknownClientInjection(failure, action.EffectScopeID) {
 				continue
 			}
 			failure.Failure.Code = api.OperationFailureClientInjection
@@ -9111,12 +10150,15 @@ func (m *Module) reconcileClientInjectionResult(
 		result.ClientInjectionStatus = api.StageStatusFailed
 		result.Status = result.DerivedStatus()
 		snapshot.Results[index] = result
-		updated = true
+		detached = append(detached, result)
 	}
-	if !updated {
+	if len(detached) == 0 {
 		// An interrupted retry can persist its effect before publishing a new
 		// aggregate. Its prior submitted result remains authoritative.
 		return prior, nil
+	}
+	if !isCurrentResult {
+		snapshot.Results = detached
 	}
 	snapshot.Status = derivedUploadResultStatus(snapshot.Results)
 	if err := snapshot.Validate(); err != nil {
@@ -9134,7 +10176,9 @@ func (m *Module) reconcileClientInjectionResult(
 		}
 	}
 	state.UploadResults[snapshot.ID] = snapshot
-	state.Workflow.UploadResult = &api.UploadResultRef{ID: snapshot.ID, Revision: snapshot.Revision}
+	if isCurrentResult {
+		state.Workflow.UploadResult = &api.UploadResultRef{ID: snapshot.ID, Revision: snapshot.Revision}
+	}
 	return snapshot, nil
 }
 
@@ -9158,6 +10202,10 @@ func (m *Module) resolveImageHostingAction(
 	if !ok || snapshot.Revision != mediaRef.Revision {
 		finishUnavailableImageHostingReconciliation(&state.Workflow, action)
 		return CommandResult{}, nil
+	}
+	snapshot, err := snapshot.Clone()
+	if err != nil {
+		return CommandResult{}, fmt.Errorf("release workflow clone reconciled media: %w", err)
 	}
 	value, err := m.private.Get(ownerID, state.Workflow.ID, mediaPrivateResourceID(mediaRef.ID), now)
 	if err != nil {

@@ -24,9 +24,11 @@ func Profile() unit3d.Profile {
 		ReleaseNamePolicy:       namePolicy(),
 		SourceOnlyImageReusable: sourceOnlyImageReusable,
 		Site: unit3d.SiteProfile{
-			AllowSeasonZeroEpisodes: true,
-			ApplyAdditionalPayload:  additionalPayload,
-			ProjectionQuestionnaire: languageQuestionnaire,
+			AllowSeasonZeroEpisodes:        true,
+			ApplyAdditionalPayload:         additionalPayload,
+			ProjectionQuestionnaire:        languageQuestionnaire,
+			DescriptionThumbnailSize:       350,
+			UnavailableDescriptionControls: []string{"ThumbnailSize"},
 		},
 		DupePolicy: duplicatePolicy(),
 		BannedPolicy: &trackers.BannedGroupPolicy{

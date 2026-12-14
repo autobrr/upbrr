@@ -17,17 +17,19 @@ func TestRetainedSubmissionRetryEligibility(t *testing.T) {
 		submission          StageStatus
 		client              StageStatus
 		code                OperationFailureCode
+		recovery            OperationRecovery
 		clientCode          OperationFailureCode
 		wantSubmissionRetry bool
 		wantClientRetry     bool
 		wantStatus          StageStatus
 	}{
-		{"rejected", StageStatusFailed, StageStatusPending, OperationFailureInternal, "", true, false, StageStatusFailed},
-		{"rejection receipt pending", StageStatusFailed, StageStatusPending, "receipt_retention", "", false, false, StageStatusFailed},
-		{"accepted receipt pending", StageStatusCompleted, StageStatusUnavailable, "receipt_retention", "", false, false, StageStatusPartial},
-		{"accepted receipt pending with no seed", StageStatusCompleted, StageStatusSkipped, "receipt_retention", "", false, false, StageStatusPartial},
-		{"unknown", StageStatusUnavailable, StageStatusPending, OperationFailureUnknownOutcome, "", false, false, StageStatusFailed},
-		{"client failure after accepted submission", StageStatusCompleted, StageStatusFailed, OperationFailureClientInjection, OperationFailureClientInjection, false, true, StageStatusPartial},
+		{"rejected", StageStatusFailed, StageStatusPending, OperationFailureInternal, OperationRecoveryNone, "", true, false, StageStatusFailed},
+		{"expired rule requires review", StageStatusFailed, StageStatusPending, OperationFailureConfirmationRequired, OperationRecoveryReviewAgain, "", false, false, StageStatusFailed},
+		{"rejection receipt pending", StageStatusFailed, StageStatusPending, "receipt_retention", OperationRecoveryNone, "", false, false, StageStatusFailed},
+		{"accepted receipt pending", StageStatusCompleted, StageStatusUnavailable, "receipt_retention", OperationRecoveryNone, "", false, false, StageStatusPartial},
+		{"accepted receipt pending with no seed", StageStatusCompleted, StageStatusSkipped, "receipt_retention", OperationRecoveryNone, "", false, false, StageStatusPartial},
+		{"unknown", StageStatusUnavailable, StageStatusPending, OperationFailureUnknownOutcome, OperationRecoveryNone, "", false, false, StageStatusFailed},
+		{"client failure after accepted submission", StageStatusCompleted, StageStatusFailed, OperationFailureClientInjection, OperationRecoveryNone, OperationFailureClientInjection, false, true, StageStatusPartial},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := UploadTrackerResult{
@@ -39,7 +41,7 @@ func TestRetainedSubmissionRetryEligibility(t *testing.T) {
 					Code:      test.code,
 					Operation: OperationKindUploadExecute,
 					Message:   "Synthetic result",
-					Recovery:  OperationRecoveryNone,
+					Recovery:  test.recovery,
 				}, Resource: "effect-example"}},
 			}
 			payload, err := json.Marshal(result)

@@ -116,6 +116,9 @@ func TestDiscoveryRetainsSingleFileForEffectiveFolderPolicy(t *testing.T) {
 			if err != nil || found.TorrentPath != "" || len(found.TorrentCandidates) != 1 {
 				t.Fatalf("single-file alternate was not retained: result=%+v err=%v", found, err)
 			}
+			if !found.TorrentCandidates[0].AlternativeLayout {
+				t.Fatal("single-file alternate was offered as a pin for the folder layout")
+			}
 			wantExports := int64(1)
 			if cached {
 				wantExports = 0
@@ -429,6 +432,9 @@ func TestDiscoveryRetainsSidecarTorrentForSingleFileExtraction(t *testing.T) {
 			found, err := NewService(cfg, api.NopLogger{}).SearchPathedTorrents(ctx, subject)
 			if err != nil || found.TorrentPath != "" || len(found.TorrentCandidates) != 1 || found.TorrentCandidates[0].InfoHash != hash || found.TorrentCandidates[0].ContentSHA256 == "" || work.Load() != 0 {
 				t.Fatalf("discovery lost extraction authority or hashed media: candidates=%d path=%q work=%d err=%v", len(found.TorrentCandidates), found.TorrentPath, work.Load(), err)
+			}
+			if !found.TorrentCandidates[0].NeedsTailHash || found.TorrentCandidates[0].AlternativeLayout {
+				t.Fatal("sidecar extraction requiring a partial-tail hash was offered as a strict pin")
 			}
 			if explicit && (exactLookups.Load() != 1 || ordinarySearches.Load() != 0 || found.InfoHash != hash) {
 				t.Fatalf("requested infohash was not selected directly: lookups=%d searches=%d matched=%t", exactLookups.Load(), ordinarySearches.Load(), found.InfoHash == hash)

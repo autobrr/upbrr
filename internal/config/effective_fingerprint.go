@@ -40,13 +40,6 @@ func WorkflowConfigForComparison(cfg Config) Config {
 	cfg.Metadata.PingUnit3D = false
 	cfg.Metadata.CheckPredb = false
 	cfg.ScreenshotHandling.CutoffScreens = 0
-	cfg.Description.MultiScreens = 0
-	cfg.Description.PackThumbSize = 0
-	cfg.Description.CharLimit = 0
-	cfg.Description.FileLimit = 0
-	cfg.Description.ProcessLimit = 0
-	cfg.ArrIntegration.EmbyDir = ""
-	cfg.ArrIntegration.EmbyTVDir = ""
 	cfg.TorrentCreation.MkbrrThreads = 0
 	cfg.PostUpload.ShowUploadDuration = false
 	cfg.PostUpload.PrintTrackerMessages = false
@@ -82,5 +75,21 @@ func TrackerConfigForComparison(cfg TrackerConfig) TrackerConfig {
 	cfg.LoginAnswer = ""
 	cfg.UserID = ""
 	cfg.Internal = false
+	if cfg.ScreenshotBlankLineEnabled() {
+		cfg.ScreenshotBlankLine = nil
+	}
 	return cfg
+}
+
+// WithoutScreenshotSpacing omits render-only spacing from comparisons that
+// track source compatibility or non-description tracker changes.
+func (t TrackersConfig) WithoutScreenshotSpacing() TrackersConfig {
+	t.Trackers = maps.Clone(t.Trackers)
+	for name, tracker := range t.Trackers {
+		if tracker.ScreenshotBlankLine != nil {
+			tracker.ScreenshotBlankLine = nil
+			t.Trackers[name] = tracker
+		}
+	}
+	return t
 }

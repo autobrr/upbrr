@@ -55,6 +55,7 @@ func TestDownstreamEligibleProjectionsAfterMediaExcludesOnlyFailedImageHostTrack
 			TrackerID:   "ALPHA",
 			Readiness:   api.ReadinessStatusReady,
 			UploadReady: true,
+			Artifacts:   api.TrackerArtifactRequirements{LocalScreenshotsOnly: true},
 		},
 		{
 			TrackerID:   "BETA",
@@ -95,6 +96,9 @@ func TestDownstreamEligibleProjectionsAfterMediaExcludesOnlyFailedImageHostTrack
 			TrackerID: "ALPHA",
 		},
 	}}
+	staleLocalFailure := media.Failures[0]
+	staleLocalFailure.TrackerID = "ALPHA"
+	media.Failures = append(media.Failures, staleLocalFailure)
 
 	eligible := DownstreamEligibleProjectionsAfterMedia(projections, dupes, media)
 	if len(eligible.Projections) != 1 || eligible.Projections[0].TrackerID != "ALPHA" {
@@ -113,6 +117,14 @@ func TestDownstreamEligibleProjectionsAfterMediaExcludesOnlyFailedImageHostTrack
 	eligible = DownstreamEligibleProjectionsAfterMedia(projections, dupes, media)
 	if len(eligible.Projections) != 1 || eligible.Projections[0].TrackerID != "ALPHA" {
 		t.Fatalf("skip cleared unresolved image-host effect: %#v", eligible.Projections)
+	}
+	media.ImageHostUploadSkipped = false
+	unknown := staleLocalFailure
+	unknown.Failure.Code = api.OperationFailureUnknownOutcome
+	media.Failures = append(media.Failures, unknown)
+	eligible = DownstreamEligibleProjectionsAfterMedia(projections, dupes, media)
+	if len(eligible.Projections) != 0 {
+		t.Fatalf("stale local failure masked a later unresolved image-host effect: %#v", eligible.Projections)
 	}
 
 	media.Failures = nil
@@ -342,5 +354,39 @@ func TestDownstreamTrackerSetEnforcesModeAndExactApproval(t *testing.T) {
 	state.Dupes[dupes.ID] = dupes
 	if _, err := resolveDownstreamTrackerSet(&state, nil, downstreamStageMedia, now); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("changed dupe input retained stale approval: %v", err)
+	}
+}
+
+func TestDiagnosticPreparationPreservesBlockedDecisions(t *testing.T) {
+	t.Parallel()
+	projection := api.TrackerReleaseProjection{
+		TrackerID:       "ALPHA",
+		Readiness:       api.ReadinessStatusBlocked,
+		DiagnosticReady: true,
+	}
+	for _, decision := range []api.DupeDecision{api.DupeDecisionAccepted, api.DupeDecisionIgnored} {
+		dupe := api.TrackerDupeAssessment{
+			TrackerID:          "ALPHA",
+			Decision:           decision,
+			Status:             api.StageStatusCompleted,
+			RequiresStaffToken: true,
+		}
+		if !ProjectionEligibleForPreparation(projection, dupe, true, api.WorkflowExecutionModeDebug) {
+			t.Fatalf("debug preparation blocked for decision %s", decision)
+		}
+		if ProjectionEligibleForDownstream(projection, dupe, true) {
+			t.Fatal("diagnostic preparation granted live upload authority")
+		}
+		dupe.Matches = []api.DupeMatchProjection{{Reason: "in_client"}}
+		if !ProjectionEligibleForPreparation(projection, dupe, true, api.WorkflowExecutionModeDebug) {
+			t.Fatal("in-client evidence blocked diagnostic preparation")
+		}
+		if ProjectionEligibleForDownstream(projection, dupe, true) {
+			t.Fatal("in-client evidence gained live upload authority")
+		}
+	}
+	projection.DiagnosticReady = false
+	if ProjectionEligibleForPreparation(projection, api.TrackerDupeAssessment{Decision: api.DupeDecisionNoMatch}, true, api.WorkflowExecutionModeDebug) {
+		t.Fatal("debug bypassed missing construction prerequisites")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,11 +75,17 @@ func TestRequestedInfoHashHydrationPreservesAnnounceOnlyTrackerMatch(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The size search lists every torrent; the exact lookup filters by hash.
+			var forwarded atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v2/torrents/info":
-					if r.URL.Query().Get("hashes") != hash {
-						t.Error("hydration did not forward the requested infohash")
+					switch hashes := r.URL.Query().Get("hashes"); hashes {
+					case hash:
+						forwarded.Store(true)
+					case "":
+					default:
+						t.Errorf("hydration requested another infohash: %s", hashes)
 					}
 					_ = json.NewEncoder(w).Encode([]qbittorrent.Torrent{{
 						Hash:        hash,
@@ -120,6 +127,9 @@ func TestRequestedInfoHashHydrationPreservesAnnounceOnlyTrackerMatch(t *testing.
 			}))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !forwarded.Load() {
+				t.Fatal("hydration did not forward the requested infohash")
 			}
 			if state.InfoHash != hash || (!policy.wrapped && state.DiscoveredTorrentPath == "") || state.ClientEvidence.Policy.InfoHash != hash ||
 				len(state.TrackerIDs) != 0 || !slices.Contains(state.MatchedEvidenceTrackers, "BLU") {
@@ -274,6 +284,33 @@ func TestHydrateClientEvidenceSearchesManifestFilesOnce(t *testing.T) {
 	if snapshot.Disposition != preparationstate.ClientEvidenceDispositionSearched || !snapshot.ForcedRecheck ||
 		snapshot.Result.InfoHash != "client-hash" || snapshot.Result.TorrentDataVerified {
 		t.Fatalf("hydrated snapshot = %#v", snapshot)
+	}
+}
+
+func TestHydrateClientEvidenceRetainsVideoOnlyInventory(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	video := filepath.Join(root, "release.mkv")
+	excluded := []string{filepath.Join(root, "sample.mkv"), filepath.Join(root, "release.nfo")}
+	for _, path := range append([]string{video}, excluded...) {
+		if err := os.WriteFile(path, []byte("synthetic"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := &metadataClientRecorder{}
+	service := &Service{clients: clientdiscovery.New(client, api.NopLogger{})}
+	_, err := service.HydrateClientEvidence(t.Context(), preparationstate.Request{
+		Manifest: api.SourceManifest{
+			SourcePath: root,
+			Entries: []api.SourceManifestEntry{
+				{Path: video, Type: api.SourceEntryTypeFile},
+				{Path: excluded[0], Type: api.SourceEntryTypeFile},
+				{Path: excluded[1], Type: api.SourceEntryTypeFile},
+			},
+		},
+	})
+	if err != nil || client.calls != 1 || !slices.Equal(client.input.FileList, []string{video}) || !client.input.CompareSourceSizes {
+		t.Fatalf("hydration searched %d times with files %v and size comparison %t: %v", client.calls, client.input.FileList, client.input.CompareSourceSizes, err)
 	}
 }
 

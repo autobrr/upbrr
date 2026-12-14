@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func TestWorkflowDescriptionReuseRejectsChangedDependencies(t *testing.T) {
 		{
 			name: "config",
 			mutate: func(fixture *workflowDescriptionReuseFixture) {
-				fixture.builder.config.Description.CustomSignature = "Changed signature"
+				fixture.builder.config.ScreenshotHandling.ToneMap = !fixture.builder.config.ScreenshotHandling.ToneMap
 			},
 		},
 		{
@@ -588,11 +589,42 @@ func reusableDescriptionPrivateMedia(t *testing.T, root, prefix string) workflow
 }
 
 func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *testing.T) {
-	for _, renderer := range []string{"", "description-renderer-v1", "description-renderer-v2", "description-renderer-v4"} {
+	for _, renderer := range []string{
+		"",
+		"description-renderer-v1",
+		"description-renderer-v2",
+		"description-renderer-v4",
+		"description-renderer-v5",
+		"description-renderer-v6-bhd-primary-bdinfo",
+		"description-renderer-v7-comparison-urls",
+		"description-renderer-v8-bhd-primary-bdinfo",
+		"description-renderer-v9-comparison-previews",
+		"description-renderer-v10-comparison-previews",
+		"description-renderer-v11-comparison-previews",
+		"description-renderer-v18-split-analysis",
+		"section layout change",
+		"legacy compatibility",
+		"logo language change",
+		"legacy logo language change",
+	} {
 		for _, mode := range []string{"generated", "mixed", "final"} {
 			t.Run(renderer+"/"+mode, func(t *testing.T) {
 				f := newWorkflowDescriptionReuseFixture(t)
-				for i, name := range []api.TrackerID{"AITHER", "STC"} {
+				names := []api.TrackerID{"AITHER", "STC"}
+				layoutChange := renderer == "section layout change"
+				if layoutChange {
+					names[1] = "BLU"
+					f.builder.config.Description.CustomDescriptionHeader = "Configured header"
+				}
+				if renderer == "logo language change" || renderer == "legacy logo language change" {
+					f.builder.config.Description.LogoLanguage = "en"
+					f.resolver.subject.ProviderMetadata.TMDB = &api.TMDBMetadata{
+						Logo:                   "https://images.example.invalid/fallback.png",
+						LogoLanguagePreference: "en",
+						LogoLookupAttempted:    true,
+					}
+				}
+				for i, name := range names {
 					f.projections.Projections[i].TrackerID = name
 					f.projections.Projections[i].DescriptionGroup = "unit3d"
 					f.snapshot.Descriptions[i].TrackerIDs = []api.TrackerID{name}
@@ -611,12 +643,12 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 					})
 				}
 				if mode == "final" {
-					f.snapshot.Descriptions[1].Source = "Final STC text"
-					f.snapshot.Descriptions[1].Rendered = "<p>Final STC text</p>"
+					f.snapshot.Descriptions[1].Source = "Final " + string(names[1]) + " text"
+					f.snapshot.Descriptions[1].Rendered = "<p>" + f.snapshot.Descriptions[1].Source + "</p>"
 					f.instructions.Overrides = append(f.instructions.Overrides, api.DescriptionOverrideInput{
-						GroupKey:   "unit3d|stc",
-						TrackerIDs: []api.TrackerID{"STC"},
-						Source:     "Final STC text",
+						GroupKey:   "unit3d|" + strings.ToLower(string(names[1])),
+						TrackerIDs: names[1:],
+						Source:     f.snapshot.Descriptions[1].Source,
 						Final:      true,
 					})
 				}
@@ -624,8 +656,42 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 					t.Fatal(err)
 				}
 				// Older output must rebuild without discarding final edits.
-				f.repository.value.RendererVersion = renderer
+				previousLogo := f.resolver.subject.ProviderMetadata.TMDB
+				switch renderer {
+				case "section layout change":
+					f.builder.config.Description.CustomDescriptionHeader = "Revised introduction"
+					f.builder.config.Description.TrackerSectionOrders = map[string]config.DescriptionSectionOrder{
+						"BLU": {"custom_header", "template"},
+					}
+				case "legacy compatibility", "legacy logo language change":
+					if renderer == "legacy compatibility" {
+						f.builder.config.Description.CustomSignature = "Previous signature"
+					}
+					_, _, legacy, available, err := f.builder.reusableDescriptionInputs(
+						t.Context(), f.oldRelease, f.projections, f.oldMedia, f.oldPrivate, f.instructions,
+					)
+					if err != nil || !available || len(legacy) == 0 {
+						t.Fatalf("legacy compatibility unavailable: %v", err)
+					}
+					f.repository.value.CompatibilityFingerprint = legacy[len(legacy)-1]
+					f.repository.value.RendererVersion = "description-renderer-v13-disc-report-sections"
+					f.builder.legacyDefaults = new(f.builder.config.Description)
+					if renderer == "legacy compatibility" {
+						f.builder.config.Description.CustomSignature = "New signature"
+					} else {
+						f.builder.config.Description.LogoLanguage = "pt"
+					}
+				case "logo language change":
+					f.builder.config.Description.LogoLanguage = "pt"
+				default:
+					f.repository.value.RendererVersion = renderer
+				}
 				f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+				if previousLogo != nil {
+					retained := *previousLogo
+					retained.LogoLanguagePreference = "pt"
+					f.resolver.subject.ProviderMetadata.TMDB = &retained
+				}
 				f.resolver.useInputGroups = true
 				f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
 				current := f.instructions
@@ -642,6 +708,12 @@ func TestWorkflowDescriptionReuseRefreshesLegacyRendererAndKeepsFinalEdits(t *te
 						}
 						if !final && (!strings.Contains(output.Source, "Template v1") || strings.Contains(output.Source, "saved beta source") || strings.Contains(output.Source, "saved alpha source")) {
 							t.Fatalf("generated text not refreshed: %+v", output)
+						}
+						if layoutChange && !final && tracker == "BLU" && !strings.HasPrefix(output.Source, "Revised introduction") {
+							t.Fatalf("generated text did not adopt the new layout: %+v", output)
+						}
+						if layoutChange && !final && tracker == "AITHER" && !strings.HasPrefix(output.Source, "Template v1") {
+							t.Fatalf("generated sibling text changed order: %+v", output)
 						}
 					}
 				}
@@ -860,14 +932,15 @@ func TestWorkflowDescriptionReuseMigratesExactLegacyFormatFingerprint(t *testing
 			if err := fixture.recordReusableDescriptions(t, fixture.oldRelease, fixture.oldMedia, fixture.oldPrivate, fixture.snapshot); err != nil {
 				t.Fatal(err)
 			}
-			_, currentFingerprint, legacyFingerprint, available, err := fixture.builder.reusableDescriptionInputs(
+			_, currentFingerprint, legacyFingerprints, available, err := fixture.builder.reusableDescriptionInputs(
 				t.Context(), fixture.oldRelease, fixture.projections, fixture.oldMedia, fixture.oldPrivate, fixture.instructions,
 			)
-			if err != nil || !available || currentFingerprint == legacyFingerprint || fixture.repository.value.CompatibilityFingerprint != currentFingerprint {
+			if err != nil || !available || len(legacyFingerprints) < 2 || slices.Contains(legacyFingerprints, currentFingerprint) ||
+				fixture.repository.value.CompatibilityFingerprint != currentFingerprint {
 				t.Fatalf("new record did not use format-independent compatibility: available=%v err=%v", available, err)
 			}
 			// Simulate a persisted pre-normalization record, retaining every other dependency.
-			fixture.repository.value.CompatibilityFingerprint = legacyFingerprint
+			fixture.repository.value.CompatibilityFingerprint = legacyFingerprints[0]
 			fixture.resolver.subject = reusableDescriptionSubjectForFixture(fixture.currentRelease, 2)
 			switch change {
 			case "truncated", "mixed", "conflicting labels":
@@ -918,6 +991,230 @@ func TestWorkflowDescriptionReuseMigratesExactLegacyFormatFingerprint(t *testing
 				fixture.projections, fixture.currentMedia, fixture.currentPrivate, instructions, restored)
 			if err != nil || record == nil || record.Description.CompatibilityFingerprint != currentFingerprint {
 				t.Fatalf("legacy record was not migrated to byte-bound compatibility: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestWorkflowDescriptionReuseRefreshesPTPScreenshotSpacingAndKeepsEdits(t *testing.T) {
+	for _, mode := range []string{"generated", "manual draft", "reviewed final"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkflowDescriptionReuseFixture(t)
+			for i, tracker := range []api.TrackerID{"PTP", "AITHER"} {
+				group := strings.ToLower(string(tracker))
+				f.projections.Projections[i].TrackerID = tracker
+				f.projections.Projections[i].DescriptionGroup = group
+				f.snapshot.Descriptions[i].TrackerIDs = []api.TrackerID{tracker}
+				f.snapshot.Descriptions[i].GroupKey = group
+				f.snapshot.TrackerResults[i].TrackerID = tracker
+			}
+			f.instructions.Overrides = []api.DescriptionOverrideInput{{
+				GroupKey:   "aither",
+				TrackerIDs: []api.TrackerID{"AITHER"},
+				Source:     "Final AITHER text",
+				Final:      true,
+			}}
+			const edit = "Manual PTP paragraph.\n\n\nSecond manual paragraph."
+			if mode != "generated" {
+				f.instructions.Overrides = append(f.instructions.Overrides, api.DescriptionOverrideInput{
+					GroupKey:   "ptp",
+					TrackerIDs: []api.TrackerID{"PTP"},
+					Source:     edit,
+					Final:      mode == "reviewed final",
+				})
+			}
+			report := filepath.Join(t.TempDir(), "mediainfo.txt")
+			if err := os.WriteFile(report, []byte("Synthetic MediaInfo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.resolver.subject.MediaInfoTextPath = report
+			f.builder.config.Trackers.Trackers = map[string]config.TrackerConfig{"PTP": {}}
+			if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			f.builder.config.Trackers.Trackers["PTP"] = config.TrackerConfig{ScreenshotBlankLine: new(false)}
+			f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+			f.resolver.subject.MediaInfoTextPath = report
+			f.resolver.useInputGroups = true
+			f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+			current := f.instructions
+			current.Overrides = nil
+			got, restored, err := f.builder.RestoreCompatibleDescriptions(t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current)
+			if err != nil || got.Status != api.StageStatusCompleted || !reflect.DeepEqual(restored.Overrides, f.instructions.Overrides) {
+				t.Fatalf("spacing change did not rebuild with saved overrides: result=%+v overrides=%+v error=%v", got, restored.Overrides, err)
+			}
+			sources := map[api.TrackerID]string{}
+			for _, output := range got.Descriptions {
+				for _, tracker := range output.TrackerIDs {
+					sources[tracker] = output.Source
+				}
+			}
+			if sources["AITHER"] != "Final AITHER text" {
+				t.Fatalf("other tracker final changed: %q", sources["AITHER"])
+			}
+			source := sources["PTP"]
+			if mode == "reviewed final" {
+				if source != edit {
+					t.Fatalf("reviewed PTP text changed: %q", source)
+				}
+			} else if !strings.Contains(source, "[mediainfo]Synthetic MediaInfo[/mediainfo]") || strings.Contains(source, "saved beta source") {
+				t.Fatalf("generated PTP description not rebuilt: %q", source)
+			}
+			if mode == "manual draft" && !strings.Contains(source, edit) {
+				t.Fatalf("manual PTP text lost during recomposition: %q", source)
+			}
+		})
+	}
+}
+
+func TestWorkflowDescriptionReusePreservesEditsFromDedicatedDPGroup(t *testing.T) {
+	t.Parallel()
+	f := newWorkflowDescriptionReuseFixture(t)
+	const dpEdit = "Saved DP final [img=800]https://img.example/dp.png[/img]"
+	const notes = "Shared Unit3D notes"
+	const azNote = "Saved AZ note"
+	f.projections.Projections[0].TrackerID = "AITHER"
+	f.projections.Projections[0].DescriptionGroup = ""
+	f.projections.Projections[1].TrackerID = "DP"
+	f.projections.Projections[1].DescriptionGroup = "dp"
+	f.snapshot.Descriptions[0].GroupKey = "unit3d|pixhost|global"
+	f.snapshot.Descriptions[0].TrackerIDs = []api.TrackerID{"AITHER"}
+	f.snapshot.TrackerResults[0].TrackerID = "AITHER"
+	f.snapshot.Descriptions[1].GroupKey = "dp|pixhost|global"
+	f.snapshot.Descriptions[1].TrackerIDs = []api.TrackerID{"DP"}
+	f.snapshot.TrackerResults[1].TrackerID = "DP"
+	f.projections.Projections = append(f.projections.Projections, api.TrackerReleaseProjection{
+		TrackerID:        "AZ",
+		DescriptionGroup: "azfamily",
+		Artifacts:        api.TrackerArtifactRequirements{Description: true},
+	})
+	f.snapshot.Descriptions = append(f.snapshot.Descriptions, api.RenderedDescription{
+		GroupKey:           "azfamily",
+		TrackerIDs:         []api.TrackerID{"AZ"},
+		Source:             azNote,
+		Rendered:           "<p>" + azNote + "</p>",
+		ContentFingerprint: workflowTestFingerprint(t, "az-description"),
+	})
+	f.snapshot.TrackerResults = append(f.snapshot.TrackerResults, api.DescriptionTrackerResult{TrackerID: "AZ", Status: api.StageStatusCompleted})
+	f.instructions.Overrides = []api.DescriptionOverrideInput{
+		{GroupKey: "unit3d", Source: notes},
+		{
+			GroupKey: "dp",
+			Source:   dpEdit,
+			Final:    true,
+		},
+		{
+			GroupKey:   "azfamily",
+			TrackerIDs: []api.TrackerID{"AZ"},
+			Source:     "Other AZ-family note",
+		},
+		{GroupKey: "az", Source: azNote},
+	}
+	if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+		t.Fatal(err)
+	}
+	f.repository.value.RendererVersion = "description-renderer-v20-comparison-urls"
+	f.projections.Projections[1].DescriptionGroup = ""
+	f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+	f.resolver.useInputGroups = true
+	f.builder.registry = trackerimpl.MustNewRegistry()
+	f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, f.builder.registry)
+
+	current := f.instructions
+	current.Overrides = nil
+	got, restored, err := f.builder.RestoreCompatibleDescriptions(
+		t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+	)
+	if err != nil || got.Status != api.StageStatusCompleted || len(got.Descriptions) != 3 {
+		t.Fatalf("restore with saved DP and shared edits = %+v, err=%v", got, err)
+	}
+	if len(restored.Overrides) != 3 || !slices.Equal(restored.Overrides[0].TrackerIDs, []api.TrackerID{"AITHER"}) ||
+		!slices.Equal(restored.Overrides[1].TrackerIDs, []api.TrackerID{"DP"}) ||
+		restored.Overrides[2].GroupKey != "az" || !slices.Equal(restored.Overrides[2].TrackerIDs, []api.TrackerID{"AZ"}) {
+		t.Fatalf("restored overrides mixed tracker memberships: %+v", restored.Overrides)
+	}
+	for _, output := range got.Descriptions {
+		switch {
+		case slices.Contains(output.TrackerIDs, "DP") && output.Source != dpEdit:
+			t.Errorf("DP final edit changed: %q", output.Source)
+		case slices.Contains(output.TrackerIDs, "AITHER") && !strings.Contains(output.Source, notes):
+			t.Errorf("AITHER lost the shared notes: %q", output.Source)
+		case slices.Contains(output.TrackerIDs, "AZ") && !strings.Contains(output.Source, azNote):
+			t.Errorf("AZ lost its selected note: %q", output.Source)
+		}
+	}
+}
+
+func TestWorkflowDescriptionReuseStripsPTPFontWrappersFromV21Record(t *testing.T) {
+	for _, mode := range []string{"generated", "reviewed final"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newWorkflowDescriptionReuseFixture(t)
+			for i, tracker := range []api.TrackerID{"PTP", "AITHER"} {
+				group := strings.ToLower(string(tracker))
+				f.projections.Projections[i].TrackerID = tracker
+				f.projections.Projections[i].DescriptionGroup = group
+				f.snapshot.Descriptions[i].TrackerIDs = []api.TrackerID{tracker}
+				f.snapshot.Descriptions[i].GroupKey = group
+				f.snapshot.TrackerResults[i].TrackerID = tracker
+			}
+			const aitherFinal = "[font=Arial]Final AITHER text[/font]"
+			f.snapshot.Descriptions[0].Source = "[font=Arial]Old cached PTP[/font]"
+			f.instructions.Overrides = []api.DescriptionOverrideInput{{
+				GroupKey:   "aither",
+				TrackerIDs: []api.TrackerID{"AITHER"},
+				Source:     aitherFinal,
+				Final:      true,
+			}}
+			if mode == "reviewed final" {
+				f.instructions.Overrides = append(f.instructions.Overrides, api.DescriptionOverrideInput{
+					GroupKey:   "ptp",
+					TrackerIDs: []api.TrackerID{"PTP"},
+					Source:     "[font=Arial]Saved PTP edit[/font]\n[code][font=Courier]literal[/font][/code]",
+					Final:      true,
+				})
+			}
+			report := filepath.Join(t.TempDir(), "mediainfo.txt")
+			if err := os.WriteFile(report, []byte("Synthetic MediaInfo"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.resolver.subject.MediaInfoTextPath = report
+			f.builder.config.Trackers.Trackers = map[string]config.TrackerConfig{"PTP": {}}
+			if err := f.recordReusableDescriptions(t, f.oldRelease, f.oldMedia, f.oldPrivate, f.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			settings, err := api.CanonicalWorkflowFingerprint(f.builder.config.Description)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.repository.value.RendererVersion = "description-renderer-v21-dp-thumbnails-" + string(settings)
+			f.resolver.subject = reusableDescriptionSubjectForFixture(f.currentRelease, 2)
+			f.resolver.subject.MediaInfoTextPath = report
+			f.resolver.useInputGroups = true
+			f.builder.trackers = trackers.NewServiceWithRegistry(f.builder.config, api.NopLogger{}, nil, trackerimpl.MustNewRegistry())
+			current := f.instructions
+			current.Overrides = nil
+			got, _, err := f.builder.RestoreCompatibleDescriptions(
+				t.Context(), f.currentRelease, f.projections, f.currentMedia, f.currentPrivate, current,
+			)
+			if err != nil || got.Status != api.StageStatusCompleted {
+				t.Fatalf("restore v21 record = %+v, err=%v", got, err)
+			}
+			sources := map[api.TrackerID]string{}
+			for _, output := range got.Descriptions {
+				for _, tracker := range output.TrackerIDs {
+					sources[tracker] = output.Source
+				}
+			}
+			if sources["AITHER"] != aitherFinal {
+				t.Fatalf("unaffected tracker changed: %q", sources["AITHER"])
+			}
+			if mode == "reviewed final" {
+				const want = "Saved PTP edit\n[code][font=Courier]literal[/font][/code]"
+				if sources["PTP"] != want {
+					t.Fatalf("PTP final edit = %q, want %q", sources["PTP"], want)
+				}
+			} else if !strings.Contains(sources["PTP"], "[mediainfo]Synthetic MediaInfo[/mediainfo]") || strings.Contains(sources["PTP"], "[font=") {
+				t.Fatalf("PTP generated description was not rebuilt without font wrappers: %q", sources["PTP"])
 			}
 		})
 	}

@@ -237,6 +237,12 @@ type TrackerDuplicateTarget struct {
 type TrackerArtifactRequirements struct {
 	// ScreenshotCount is the minimum number of selected normal screenshots.
 	ScreenshotCount int `json:"screenshotCount"`
+	// LocalScreenshotsOnly requires selected captures without hosted variants.
+	LocalScreenshotsOnly bool `json:"localScreenshotsOnly,omitempty"`
+	// DiscScreenshots adds fixed quotas for the remaining discs after the primary.
+	DiscScreenshots *DiscScreenshotRequirement `json:"discScreenshots,omitempty"`
+	// PackScreenshots requires distinct captures for each prepared media member.
+	PackScreenshots *PackScreenshotRequirement `json:"packScreenshots,omitempty"`
 	// DVDMenuCount is a tracker-declared minimum, not an automatic-capture cap.
 	DVDMenuCount          int      `json:"dvdMenuCount"`
 	MediaInfo             bool     `json:"mediaInfo"`
@@ -249,12 +255,27 @@ type TrackerArtifactRequirements struct {
 	Torrent               bool     `json:"torrent"`
 }
 
+// PackScreenshotRequirement pins the eligible video members and minimum per
+// member without exposing filesystem paths.
+type PackScreenshotRequirement struct {
+	MemberIDs      []string `json:"memberIds"`
+	CountPerMember int      `json:"countPerMember"`
+}
+
+// DiscScreenshotRequirement pins the prepared disc order and the count for each disc after the first.
+type DiscScreenshotRequirement struct {
+	DiscIDs         []string `json:"discIds"`
+	AdditionalCount int      `json:"additionalCount"`
+}
+
 // TrackerQuestionnaireRequirement describes one non-secret tracker input requirement.
 type TrackerQuestionnaireRequirement struct {
 	// HDRGradeComparison requests conditional guidance beside the HDR analysis controls.
 	HDRGradeComparison bool `json:"hdrGradeComparison,omitempty"`
 	// NeedsReview requests correction without making an optional value mandatory.
 	NeedsReview bool `json:"needsReview,omitempty"`
+	// DuplicateOverrideInput marks a confirmation or follow-up for an explicit duplicate override.
+	DuplicateOverrideInput bool `json:"duplicateOverrideInput,omitempty"`
 	// Kind identifies the renderer; multiselect values use comma-separated option labels.
 	Kind string `json:"kind,omitempty"`
 	// Value is the current answer or display default for this field; QuestionnaireAnswers owns exact answer intent.
@@ -344,10 +365,13 @@ type TrackerReleaseProjection struct {
 	CriteriaFingerprint          WorkflowFingerprint               `json:"criteriaFingerprint"`
 	PreparedResourceFingerprint  WorkflowFingerprint               `json:"preparedResourceFingerprint,omitempty"`
 	Readiness                    ReadinessStatus                   `json:"readiness"`
-	DupeReady                    bool                              `json:"dupeReady"`
-	UploadReady                  bool                              `json:"uploadReady"`
-	RequiredActions              []RequiredAction                  `json:"requiredActions,omitempty"`
-	Failures                     []WorkflowFailure                 `json:"failures,omitempty"`
+	// DiagnosticReady permits non-submitting preparation despite policy outcomes.
+	// It never grants upload or client-injection authority.
+	DiagnosticReady bool              `json:"diagnosticReady,omitempty"`
+	DupeReady       bool              `json:"dupeReady"`
+	UploadReady     bool              `json:"uploadReady"`
+	RequiredActions []RequiredAction  `json:"requiredActions,omitempty"`
+	Failures        []WorkflowFailure `json:"failures,omitempty"`
 }
 
 // TrackerReleaseProjectionSet is an immutable projection for every selected tracker.
@@ -555,6 +579,8 @@ const (
 	MediaArtifactDVDMenu MediaArtifactKind = "dvd_menu"
 	// MediaArtifactHostedImage identifies a hosted image result.
 	MediaArtifactHostedImage MediaArtifactKind = "hosted_image"
+	// MediaArtifactComparison is one identified cell in a reviewed comparison row.
+	MediaArtifactComparison MediaArtifactKind = "comparison"
 )
 
 // MediaArtifact is a safe opaque projection of one retained private artifact.
@@ -563,6 +589,10 @@ type MediaArtifact struct {
 	ID         PublicResourceID      `json:"id"`
 	// DiscID identifies the prepared disc that produced this artifact.
 	DiscID string `json:"discId,omitempty"`
+	// PackMemberID keeps pack images out of ordinary release-level slots.
+	PackMemberID string `json:"packMemberId,omitempty"`
+	// AdditionalDisc keeps tracker-required extra frames out of the shared screenshot set.
+	AdditionalDisc bool `json:"additionalDisc,omitempty"`
 	// DiscName is the safe page-facing label derived from prepared facts.
 	DiscName         string            `json:"discName,omitempty"`
 	Kind             MediaArtifactKind `json:"kind"`
@@ -577,8 +607,8 @@ type MediaArtifact struct {
 	SizeBytes        int64             `json:"sizeBytes,omitempty"`
 	Host             string            `json:"host,omitempty"`
 	URL              string            `json:"url,omitempty"`
-	// SourceUnavailable identifies a restored hosted link whose local image could
-	// not be verified. It remains removable without becoming an upload candidate.
+	// SourceUnavailable identifies missing local content on a restored screenshot
+	// or hosted link. Hosted links can still be reused without their local bytes.
 	SourceUnavailable bool `json:"sourceUnavailable,omitempty"`
 }
 
@@ -600,6 +630,7 @@ type MediaCaptureInstructions struct {
 
 // MediaArtifactSet retains generation- and projection-bound media results.
 type MediaArtifactSet struct {
+	Comparisons *ComparisonPlan `json:"comparisons,omitempty"`
 	// AutomaticScreenshotSelection records known automatic screenshot intent.
 	// False includes legacy/unknown and explicit selections; imported references must not expand those selections.
 	AutomaticScreenshotSelection bool                           `json:"automaticScreenshotSelection,omitempty"`
@@ -853,6 +884,10 @@ type ReleaseWorkflowCurrent struct {
 	Descriptions           *DescriptionSet                       `json:"descriptions,omitempty"`
 	DryRun                 *UploadDryRunResult                   `json:"dryRun,omitempty"`
 	UploadResult           *UploadResult                         `json:"uploadResult,omitempty"`
-	Operation              *WorkflowOperationStatus              `json:"operation,omitempty"`
-	Continuation           WorkflowContinuation                  `json:"continuation"`
+	// ClientRetryResults holds only the tracker outcomes of earlier uploads that
+	// still allow a client-only retry after the workflow moved on, newest first.
+	// They are not upload authority and never satisfy an upload goal.
+	ClientRetryResults []UploadResult           `json:"clientRetryResults,omitempty"`
+	Operation          *WorkflowOperationStatus `json:"operation,omitempty"`
+	Continuation       WorkflowContinuation     `json:"continuation"`
 }

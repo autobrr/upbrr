@@ -5,6 +5,7 @@ import { pageStyle } from "../components/ui/pageStyle";
 import { useEffect, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { Button } from "../components/ui/button";
+import { LogoLanguageSetting } from "./LogoLanguageSetting";
 import { PillCheckbox } from "../components/ui/checkbox";
 import { Select } from "../components/ui/select";
 import { Switch } from "../components/ui/switch";
@@ -283,6 +284,21 @@ export const createSettingsRenderers = (context: SettingsRenderContext) => {
     );
     const controlProps = { id: controlId, "aria-describedby": meta?.help ? helpId : undefined };
 
+    if (path[0] === "Description" && label === "LogoLanguage") {
+      return (
+        <div className={settingsStyle.field} key={path.join(".")}>
+          {heading}
+          <LogoLanguageSetting
+            id={controlId}
+            describedBy={controlProps["aria-describedby"]}
+            label={displayLabel}
+            value={String(value ?? "")}
+            onChange={(next) => updateConfigValue(path, next)}
+          />
+        </div>
+      );
+    }
+
     let connectionTest = null;
     if (path[0] === "MainSettings" && label === "TMDBAPI") {
       connectionTest = renderConnectionTest({ kind: "tmdb" }, "TMDB", value, [path]);
@@ -370,7 +386,9 @@ export const createSettingsRenderers = (context: SettingsRenderContext) => {
       );
     }
     if (typeHint === "number" || typeof value === "number") {
-      const numericValue = typeof value === "number" && Number.isFinite(value) ? value : 0;
+      const optionalDelay = path[0] === "Trackers" && label === "InjectDelay";
+      const numericValue =
+        typeof value === "number" && Number.isFinite(value) ? value : optionalDelay ? "" : 0;
       return (
         <div className={settingsStyle.field} key={path.join(".")}>
           {heading}
@@ -379,7 +397,13 @@ export const createSettingsRenderers = (context: SettingsRenderContext) => {
             className={settingsInputClass}
             type="number"
             value={numericValue}
-            onChange={(event) => updateConfigValue(path, Number(event.target.value))}
+            step={optionalDelay ? 0.1 : undefined}
+            onChange={(event) =>
+              updateConfigValue(
+                path,
+                optionalDelay && event.target.value === "" ? null : Number(event.target.value),
+              )
+            }
           />
         </div>
       );
@@ -423,6 +447,8 @@ export const createSettingsRenderers = (context: SettingsRenderContext) => {
         ) : (
           <input
             {...controlProps}
+            type={meta?.inputType}
+            autoComplete={meta?.inputType === "password" ? "new-password" : undefined}
             className={settingsInputClass}
             value={value === null ? "" : String(value ?? "")}
             onChange={(event) => updateConfigValue(path, event.target.value)}

@@ -192,6 +192,19 @@ func (c EpisodeCoverage) NamingPart(omitSeasonEpisode bool) string {
 	return part
 }
 
+// SeasonFinaleEvidence retains confirmed season-finale air evidence collected
+// from metadata providers without inferring finales or inventing air times.
+type SeasonFinaleEvidence struct {
+	Status  MetadataEvidenceStatus
+	Season  int
+	Episode int
+	AirDate string
+	// AiredAt is the exact provider-supplied RFC3339 UTC timestamp when confirmed.
+	AiredAt string
+	Source  string
+	Reason  string
+}
+
 // EpisodeFacts contains canonical reusable episodic identity and schedule
 // facts, independent of tracker policy.
 type EpisodeFacts struct {
@@ -213,6 +226,7 @@ type EpisodeFacts struct {
 	AirTimezone       string
 	AirTimezoneSource string
 	DateMatched       bool
+	SeasonFinale      SeasonFinaleEvidence
 }
 
 // SubtitleCoverage records explicitly supplied dialogue coverage; empty retains
@@ -321,6 +335,12 @@ type MediaFacts struct {
 	// use LanguageFacts, which preserves OriginalLanguage corrections and clears.
 	// These values never populate inspected soundtrack languages.
 	TitleLanguages []string `json:",omitempty"`
+	// EditionRuntimeSeconds is the measured runtime of one presentation, or zero if unavailable.
+	EditionRuntimeSeconds float64 `json:",omitempty"`
+	// EditionFrameRate is the measured fixed cadence for that presentation.
+	EditionFrameRate float64 `json:",omitempty"`
+	// EditionOriginalFrameRate is the original cadence when the source reports it.
+	EditionOriginalFrameRate float64 `json:",omitempty"`
 }
 
 // DiscFacts contains typed disc measurements that are safe to publish as
@@ -846,8 +866,20 @@ func (m SourceScopedMetadata) IsCurrentFor(sourcePath string, identity ExternalI
 // available TVDB data; an ID without usable metadata is not.
 func (m SourceScopedMetadata) TVDBNamingAvailable(source string, identity ExternalIdentity) bool {
 	return sourceScopedPathMatches(identity.SourcePath, source) && sourceScopedPathMatches(m.SourcePath, source) &&
-		m.TVDB != nil && identity.TVDBID > 0 && m.TVDB.TVDBID == identity.TVDBID &&
-		(strings.TrimSpace(m.TVDB.NameEnglish) != "" || strings.TrimSpace(m.TVDB.Name) != "")
+		m.TVDB != nil && identity.TVDBID > 0 && m.TVDB.TVDBID == identity.TVDBID && m.TVDB.DisplayName() != ""
+}
+
+// DisplayName falls back to an alias or English title when TVDB omits its primary name.
+func (m TVDBMetadata) DisplayName() string {
+	if name := strings.TrimSpace(m.Name); name != "" {
+		return name
+	}
+	for _, alias := range m.Aliases {
+		if name := strings.TrimSpace(alias); name != "" {
+			return name
+		}
+	}
+	return strings.TrimSpace(m.NameEnglish)
 }
 
 func sourceScopedPathMatches(scopedPath string, currentPath string) bool {
@@ -918,8 +950,11 @@ type ExternalIdentityCandidate struct {
 	Overview      string
 	PosterURL     string
 	Similarity    float64
-	Directors     []string
-	Cast          []string
+	// TentativeConfidence is the IMDb identity score of a weak suggestion.
+	// It excludes ranking-only bonuses; nil denotes an ordinary candidate.
+	TentativeConfidence *float64 `json:",omitempty"`
+	Directors           []string
+	Cast                []string
 	// CastSource identifies verified billing order or the provider's curated principal credits.
 	CastSource     string
 	RuntimeMinutes int

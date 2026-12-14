@@ -83,6 +83,34 @@ func TestContainerExceptionBoundaries(t *testing.T) {
 			source:    "WEB-DL",
 		},
 		{
+			name:      "3D profile 20 MP4",
+			container: "mp4",
+			source:    "WEB-DL",
+			mutate: func(s *api.TrackerValidationSubject) {
+				s.Is3D = "3D"
+				s.HDRFacts.DolbyVisionProfile = "20.1"
+				s.QuestionnaireAnswers[exceptionQuestionKey(*s)] = "3D DV Profile 20 WEB-DL exception."
+			},
+		},
+		{
+			name:      "2D profile 20 MP4",
+			container: "mp4",
+			source:    "WEB-DL",
+			mutate:    func(s *api.TrackerValidationSubject) { s.HDRFacts.DolbyVisionProfile = "20" },
+			rule:      "lst_container",
+		},
+		{
+			name:      "3D profile 20 encode MP4",
+			container: "mp4",
+			source:    "Blu-ray",
+			mutate: func(s *api.TrackerValidationSubject) {
+				s.Type = "ENCODE"
+				s.Is3D = "3D"
+				s.HDRFacts.DolbyVisionProfile = "20"
+			},
+			rule: "lst_container",
+		},
+		{
 			name:      "legacy AVI",
 			container: "avi",
 			encoder:   "XviD",
@@ -318,6 +346,19 @@ func TestLSTContainerPackEvidence(t *testing.T) {
 	if failures := blockingExceptionTestFailures(subject); len(failures) != 0 {
 		t.Fatalf("per-resource profile 5 = %#v", failures)
 	}
+	// Secondary resources cannot borrow primary 3D evidence for DV Profile 20 MP4.
+	subject.Is3D = "3D"
+	subject.MediaFileFacts.Files[1].HDRFacts = api.HDRFacts{
+		Status:             api.HDREvidenceComplete,
+		DolbyVisionProfile: "20",
+		Formats:            []api.HDRFormat{api.HDRFormatDolbyVision},
+	}
+	subject.QuestionnaireAnswers[exceptionQuestionKey(subject)] = "Profile 20 source evidence reviewed."
+	failures = blockingExceptionTestFailures(subject)
+	if len(failures) != 1 || failures[0].Rule != "lst_resource_container" || failures[0].EvidenceStatus != api.MetadataEvidenceStatusPartial {
+		t.Fatalf("secondary borrowed primary 3D for profile 20 = %#v", failures)
+	}
+	subject.Is3D = ""
 	subject.MediaFileFacts.Files[1] = api.MediaFileFact{Container: "mkv", VideoEncoder: "DivX"}
 	if !legacyContainerCandidate(subject) || containerException(subject) != "legacy" {
 		t.Fatal("secondary legacy source not identified")

@@ -62,6 +62,16 @@ type migrationExecutor interface {
 //     bridge mapping also changed historically.
 var migrationRegistry = []migrationStep{
 	{
+		id:        "2026_11_input_log_build",
+		dependsOn: []string{"2026_11_input_log_attempts"},
+		apply:     migrateInputLogBuild,
+	},
+	{
+		id:        "2026_11_input_log_attempts",
+		dependsOn: []string{baselineMigrationID},
+		apply:     migrateInputLogs,
+	},
+	{
 		id:        "2026_11_identity_candidates",
 		dependsOn: []string{"2026_07_add_canonical_release_generations"},
 		apply:     migrateIdentityCandidates,
@@ -152,6 +162,11 @@ var migrationRegistry = []migrationStep{
 		apply:     migrateAddMediaReuseAssociations,
 	},
 	{
+		id:        "2026_11_add_reusable_media_screenshot_lanes",
+		dependsOn: []string{"2026_09_add_media_reuse_associations"},
+		apply:     migrateAddReusableMediaScreenshotLanes,
+	},
+	{
 		id:        "2026_09_add_reusable_media_commits",
 		dependsOn: []string{"2026_09_add_media_reuse_associations"},
 		apply:     migrateAddReusableMediaCommits,
@@ -170,6 +185,11 @@ var migrationRegistry = []migrationStep{
 		id:        "2026_09_add_reusable_descriptions",
 		dependsOn: []string{"2026_09_add_active_input"},
 		apply:     migrateAddReusableDescriptions,
+	},
+	{
+		id:        "2026_11_snapshot_legacy_description_defaults",
+		dependsOn: []string{"2026_09_add_reusable_descriptions"},
+		apply:     migrateSnapshotLegacyDescriptionDefaults,
 	},
 	{
 		id:        "2026_04_add_dvd_mediainfo",

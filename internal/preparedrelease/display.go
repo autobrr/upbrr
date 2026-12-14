@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/description"
+	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -27,7 +28,14 @@ func (m *Module) ResolveDisplay(ctx context.Context, ref api.ReleaseRef) (api.Pr
 		return api.PreparedReleaseDisplay{}, err
 	}
 	resources := owned.resources
+	for _, disc := range resources.discs {
+		if disc.BluRayISO {
+			display.ComparisonSourceCapabilities.ProgrammeSelectionRequired = false
+			break
+		}
+	}
 	display.CanKeepFolder = canKeepSourceFolder(owned)
+	display.ClientTorrents = clientTorrentDisplay(resources.clientEvidence)
 	for _, target := range hdrTargetSubjects(owned) {
 		display.HDRTargets = append(display.HDRTargets, target.Target)
 	}
@@ -44,6 +52,23 @@ func (m *Module) ResolveDisplay(ctx context.Context, ref api.ReleaseRef) (api.Pr
 	return display, nil
 }
 
+// clientTorrentDisplay lists compared client torrents by declared sizes and
+// marks the pinned torrent that preparation carries to upload.
+func clientTorrentDisplay(evidence preparationstate.ClientEvidenceSnapshot) *api.ClientTorrentSources {
+	if evidence.Disposition != preparationstate.ClientEvidenceDispositionSearched ||
+		(len(evidence.Result.TorrentSourceSizes) == 0 && !evidence.Result.SourceSizeSearchIncomplete) {
+		return nil
+	}
+	client, hash := "", ""
+	if evidence.Policy.InfoHash != "" && len(evidence.Result.TorrentCandidates) == 1 {
+		client, hash = evidence.Result.TorrentCandidates[0].Client, evidence.Result.TorrentCandidates[0].InfoHash
+	}
+	sources := api.GroupClientTorrents(
+		evidence.Result.TorrentSourceSizes, evidence.Result.TorrentCandidates, client, hash, evidence.Result.SourceSizeSearchIncomplete,
+	)
+	return &sources
+}
+
 // ProjectDisplay builds the canonical provider presentation from stored prepared facts.
 func ProjectDisplay(release api.PreparedRelease) (api.PreparedReleaseDisplay, error) {
 	if reason := providerIdentityMismatch(release); reason != "" {
@@ -54,7 +79,13 @@ func ProjectDisplay(release api.PreparedRelease) (api.PreparedReleaseDisplay, er
 		return api.PreparedReleaseDisplay{}, fmt.Errorf("prepared release: clone display source: %w", err)
 	}
 	release = detached
+	hdr := release.Media.HDRFacts
+	inspectedHDR := hdr.Origin == api.HDREvidenceMediaInfo || hdr.Origin == api.HDREvidenceBDInfo
 	display := api.PreparedReleaseDisplay{
+		ComparisonSourceCapabilities: &api.ComparisonSourceCapabilities{
+			ProgrammeSelectionRequired: firstNonEmpty(release.Disc.Type, release.Source.Classification.DiscType) != "",
+			ToneMappingAvailable:       inspectedHDR && hdr.SupportsToneMapping(),
+		},
 		TVDBNamingAvailable: release.Identity.Category == api.CanonicalCategoryTV &&
 			release.ProviderMetadata.TVDBNamingAvailable(release.Source.SourcePath, release.Identity),
 		ReleaseName: release.Naming.ReleaseName,
@@ -66,7 +97,7 @@ func ProjectDisplay(release api.PreparedRelease) (api.PreparedReleaseDisplay, er
 	if value := metadata.TMDB; value != nil {
 		summary := api.ProviderDisplaySummary{
 			Title:            firstNonEmpty(value.Title, release.Naming.ReleaseName),
-			OriginalTitle:    value.OriginalTitle,
+			OriginalTitle:    firstNonEmpty(value.OriginalTitle, value.Title),
 			Year:             value.Year,
 			Overview:         value.Overview,
 			PosterURL:        value.Poster,
@@ -117,7 +148,7 @@ func ProjectDisplay(release api.PreparedRelease) (api.PreparedReleaseDisplay, er
 	}
 	if value := metadata.TVDB; value != nil {
 		summary := api.ProviderDisplaySummary{
-			Title:            firstNonEmpty(value.Name, release.Naming.ReleaseName),
+			Title:            firstNonEmpty(value.DisplayName(), release.Naming.ReleaseName),
 			Year:             value.Year,
 			Overview:         value.Overview,
 			PosterURL:        value.Poster,

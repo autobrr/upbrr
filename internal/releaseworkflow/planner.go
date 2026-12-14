@@ -14,6 +14,7 @@ import (
 
 	"github.com/autobrr/upbrr/internal/metadata"
 	"github.com/autobrr/upbrr/internal/preparedrelease"
+	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -280,13 +281,14 @@ func (m *Module) Continue(
 		}
 		return m.Current(ctx, ownerID, result.Workflow.ID)
 	}
-	if !duplicateSearchModeChanged(current.Dupes, request.Intent.SkipRemoteDuplicates) &&
+	assessmentsCurrent := continuationAssessmentGoalCurrent(current, request.Goal, m.clock.Now().UTC())
+	if assessmentsCurrent && !duplicateSearchModeChanged(current.Dupes, request.Intent.SkipRemoteDuplicates) &&
 		slices.ContainsFunc(current.Continuation.RequiredActions, func(action api.RequiredAction) bool {
 			return action.Kind == api.RequiredActionApproveTrackers && action.Status == api.RequiredActionStatusPending
 		}) {
 		return current, nil
 	}
-	if continuationGoalReached(current, request) {
+	if assessmentsCurrent && continuationGoalReached(current, request) {
 		return current, nil
 	}
 	if refreshed, handled, _, refreshErr := m.recoverPersistedMediaForContinuation(
@@ -575,7 +577,12 @@ func (m *Module) resolveContinuationAnswer(
 	for _, answer := range request.Answers {
 		_, nameReview := releaseNameConfirmationAction(current.Projections, answer.ActionID)
 		_, ruleAction, ruleReview := projectionRuleAuthorizationAction(current.Projections, answer.ActionID)
-		if !nameReview && (!ruleReview || ruleAction.Status != api.RequiredActionStatusResolved) {
+		// A client reconciliation is independent of another tracker's unanswered decision.
+		clientReconciliation := slices.ContainsFunc(current.Workflow.RequiredActions, func(action api.RequiredAction) bool {
+			return action.ID == answer.ActionID && action.Kind == api.RequiredActionReconcileSubmission &&
+				action.EffectKind == api.WorkflowExternalEffectClientInjection && action.Status == api.RequiredActionStatusPending
+		})
+		if !nameReview && !clientReconciliation && (!ruleReview || ruleAction.Status != api.RequiredActionStatusResolved) {
 			continue
 		}
 		result, err := m.Execute(ctx, ownerID, ResolveActionCommand{
@@ -596,6 +603,11 @@ func (m *Module) resolveContinuationAnswer(
 	}
 	for _, action := range current.Workflow.RequiredActions {
 		if action.Status != api.RequiredActionStatusPending {
+			continue
+		}
+		if workflowGoalRank(request.Goal) <= workflowGoalRank(api.WorkflowGoalDuplicatesDecided) &&
+			(action.Kind == api.RequiredActionReviewComparisons || isMediaPreparationAction(current.Media, action)) {
+			// Earlier stages can refresh their evidence while media still needs work.
 			continue
 		}
 		if action.Kind == api.RequiredActionReviewDuplicates && duplicateSearchModeChanged(current.Dupes, request.Intent.SkipRemoteDuplicates) {
@@ -670,8 +682,7 @@ func (m *Module) resolveContinuationAnswer(
 func trackerDupeReady(projections *api.TrackerReleaseProjectionSet, trackerID api.TrackerID) bool {
 	return projections != nil && slices.ContainsFunc(projections.Projections, func(projection api.TrackerReleaseProjection) bool {
 		return projection.TrackerID == trackerID &&
-			projection.Readiness == api.ReadinessStatusReady &&
-			projection.DupeReady
+			projectionReadyForChecks(projection, projections.ExecutionMode)
 	})
 }
 
@@ -696,10 +707,8 @@ func continuationIntentResolvesAction(intent api.WorkflowIntent, current Command
 		if len(intent.TrackerInputAnswers[action.TrackerID]) > 0 {
 			return true
 		}
-		if action.TrackerID == "" && intent.Media != nil && current.Media != nil {
-			return slices.ContainsFunc(current.Media.RequiredActions, func(mediaAction api.RequiredAction) bool {
-				return mediaAction.ID == action.ID
-			})
+		if intent.Media != nil && isMediaPreparationAction(current.Media, action) {
+			return true
 		}
 		_, ok := intent.ProjectionInstructions[action.TrackerID]
 		return ok
@@ -711,6 +720,7 @@ func continuationIntentResolvesAction(intent api.WorkflowIntent, current Command
 		legacyTrackerAuthActionKind, legacyTrackerTwoFactorActionKind, api.RequiredActionAuthorizeRules,
 		api.RequiredActionResolveTrackerPreparation,
 		api.RequiredActionApproveTrackers,
+		api.RequiredActionReviewComparisons,
 		api.RequiredActionApproveUpload, //nolint:staticcheck // Retained v1 actions cannot be satisfied by desired intent.
 		api.RequiredActionReprepare,
 		api.RequiredActionReconcileSubmission:
@@ -950,7 +960,7 @@ func planContinuationCommandWithReadiness(
 		}
 		return nil, ""
 	}
-	if current.Projections == nil || !trackerIntentMatches(request.Intent, current) ||
+	if current.Projections == nil || current.Projections.Status == api.StageStatusStale || !trackerIntentMatches(request.Intent, current) ||
 		(request.Goal == api.WorkflowGoalTrackersProjected && !trackerProjectionGoalSatisfied(current)) {
 		instructions := request.Intent.ProjectionInstructions
 		// Omission retains saved choices; an explicit empty map clears them.
@@ -988,7 +998,7 @@ func planContinuationCommandWithReadiness(
 		return nil, ""
 	}
 	if !slices.ContainsFunc(current.Projections.Projections, func(projection api.TrackerReleaseProjection) bool {
-		return projection.Readiness == api.ReadinessStatusReady && projection.DupeReady
+		return projectionReadyForChecks(projection, current.Projections.ExecutionMode)
 	}) {
 		return nil, "no-eligible-trackers"
 	}
@@ -1036,6 +1046,16 @@ func planContinuationCommandWithReadiness(
 	}
 	if !dupesAllowContinuation(current.Projections, current.Dupes) {
 		return nil, ""
+	}
+	if current.Media == nil && current.Continuation.ComparisonRestorePending {
+		return RestoreComparisonsCommand{
+			WorkflowID:       workflowID,
+			ExpectedRevision: revision,
+			IdempotencyKey:   key("restore-comparisons"),
+		}, "restore-comparisons"
+	}
+	if current.Media != nil && !ComparisonMediaReviewSatisfied(*current.Media) {
+		return nil, "comparison-review-required"
 	}
 	if current.Media == nil || !continuationMediaCaptureSatisfied(current, request.Intent.Media) {
 		if request.Intent.Media == nil {
@@ -1149,6 +1169,40 @@ func continuationPreflightCurrent(current CommandResult, now time.Time) bool {
 		current.Preflight.ProjectionSet.Revision == current.Projections.Revision
 }
 
+// continuationAssessmentGoalCurrent lets explicit check requests reach the
+// refresh planner instead of treating expired completed assessments as success.
+// Later submission goals keep their separate exact-authority validation.
+func continuationAssessmentGoalCurrent(current CommandResult, goal api.WorkflowGoal, now time.Time) bool {
+	if goal != api.WorkflowGoalTrackersAssessed && goal != api.WorkflowGoalDuplicatesDecided {
+		return true
+	}
+	if !continuationPreflightCurrent(current, now) {
+		return false
+	}
+	return goal != api.WorkflowGoalDuplicatesDecided || current.Dupes != nil &&
+		current.Dupes.ProjectionSet.ID == current.Projections.ID && current.Dupes.ProjectionSet.Revision == current.Projections.Revision &&
+		current.Dupes.ExpiresAt.After(now)
+}
+
+// continuationMediaProjections applies the same duplicate and approval scope as
+// the capture command when checking whether retained media is sufficient.
+func continuationMediaProjections(current CommandResult) []api.TrackerReleaseProjection {
+	projections := *current.Projections
+	if current.Dupes == nil {
+		return projections.Projections
+	}
+	eligible := DownstreamEligibleProjections(projections, *current.Dupes)
+	if approval := current.TrackerApproval; approval != nil && current.Workflow.TrackerApproval != nil &&
+		approval.ID == current.Workflow.TrackerApproval.ID && approval.Revision == current.Workflow.TrackerApproval.Revision &&
+		approval.ProjectionSet == current.Dupes.ProjectionSet && approval.Dupes.ID == current.Dupes.ID &&
+		approval.Dupes.Revision == current.Dupes.Revision {
+		eligible.Projections = slices.DeleteFunc(eligible.Projections, func(p api.TrackerReleaseProjection) bool {
+			return !slices.Contains(approval.ApprovedTrackerIDs, p.TrackerID)
+		})
+	}
+	return eligible.Projections
+}
+
 // continuationMediaCaptureSatisfied recognizes retained capture results and
 // completed imports. Overall media readiness is checked separately by the planner.
 func continuationMediaCaptureSatisfied(current CommandResult, desired *api.MediaCaptureInstructions) bool {
@@ -1193,14 +1247,39 @@ func continuationMediaCaptureSatisfied(current CommandResult, desired *api.Media
 		return stageSucceeded(current.Media.Status) && err == nil && current.Media.CaptureFingerprint == expected
 	}
 	if (desired.Purpose == "" || desired.Purpose == api.ScreenshotPurposeFinal) && desired.Selections != nil {
-		retained := make(map[int]struct{}, len(current.Media.Artifacts))
+		if !LocalScreenshotSourceRequirementsMet(current.Media.Artifacts, continuationMediaProjections(current)) {
+			return false
+		}
+		type discFrame struct {
+			disc  string
+			index int
+		}
+		retained := make(map[discFrame]struct{}, len(current.Media.Artifacts))
 		for _, artifact := range current.Media.Artifacts {
-			if artifact.Kind == api.MediaArtifactScreenshot && artifact.Source != "tracker" {
-				retained[artifact.Index] = struct{}{}
+			if artifact.Kind == api.MediaArtifactScreenshot && artifact.PackMemberID == "" && artifact.Source != "tracker" {
+				retained[discFrame{artifact.DiscID, artifact.Index}] = struct{}{}
+				retained[discFrame{index: artifact.Index}] = struct{}{}
 			}
 		}
+		var discs *api.DiscScreenshotRequirement
+		for _, projection := range continuationMediaProjections(current) {
+			if projection.Artifacts.DiscScreenshots != nil {
+				discs = projection.Artifacts.DiscScreenshots
+				break
+			}
+		}
+		perDisc := make(map[string]int)
+		seen := make(map[discFrame]bool)
 		for _, selection := range desired.Selections {
-			if _, ok := retained[selection.Index]; !ok {
+			key := discFrame{selection.DiscID, selection.Index}
+			if discs != nil && len(discs.DiscIDs) > 1 && slices.Contains(discs.DiscIDs[1:], selection.DiscID) {
+				if seen[key] || perDisc[key.disc] >= discs.AdditionalCount {
+					continue
+				}
+				seen[key] = true
+				perDisc[key.disc]++
+			}
+			if _, ok := retained[key]; !ok {
 				return false
 			}
 		}
@@ -1210,13 +1289,20 @@ func continuationMediaCaptureSatisfied(current CommandResult, desired *api.Media
 		return true
 	}
 	var screenshots, automaticMenus int
+	comparisonScreenshots := ComparisonMainScreenshotIDs(current.Media.Comparisons)
 	for _, artifact := range current.Media.Artifacts {
 		if !artifact.Selected {
 			continue
 		}
 		switch artifact.Kind {
 		case api.MediaArtifactScreenshot:
-			screenshots++
+			if artifact.PackMemberID == "" {
+				screenshots++
+			}
+		case api.MediaArtifactComparison:
+			if _, reused := comparisonScreenshots[artifact.ID]; reused {
+				screenshots++
+			}
 		case api.MediaArtifactDVDMenu:
 			if artifact.Source == api.ScreenshotSelectionSourceDVDMenu {
 				automaticMenus++
@@ -1231,6 +1317,9 @@ func continuationMediaCaptureSatisfied(current CommandResult, desired *api.Media
 		}
 		return automaticMenus > 0 && stageSucceeded(current.Media.Status)
 	case "", api.ScreenshotPurposeFinal:
+		if !LocalScreenshotSourceRequirementsMet(current.Media.Artifacts, continuationMediaProjections(current)) {
+			return false
+		}
 		required := desired.ScreenshotCount
 		if desired.Selections != nil {
 			required = len(desired.Selections)
@@ -1241,7 +1330,7 @@ func continuationMediaCaptureSatisfied(current CommandResult, desired *api.Media
 		return stageSucceeded(current.Media.Status)
 	case api.ScreenshotPurposePreview:
 		return false
-	case api.ScreenshotPurposeAudioAnalysis, api.ScreenshotPurposeHDRAnalysis:
+	case api.ScreenshotPurposeAudioAnalysis, api.ScreenshotPurposeHDRAnalysis, api.ScreenshotPurposeComparison:
 		return false
 	}
 	return false
@@ -1363,6 +1452,7 @@ func continuationUnattendedSkipsTrackerAction(intent api.WorkflowIntent, action 
 		api.RequiredActionConfirmRescan,
 		api.RequiredActionConfirmCorrections,
 		api.RequiredActionReviewDuplicates,
+		api.RequiredActionReviewComparisons,
 		api.RequiredActionApproveTrackers,
 		api.RequiredActionApproveUpload, //nolint:staticcheck // Retained v1 action remains a global blocker.
 		api.RequiredActionReprepare,
@@ -1405,6 +1495,10 @@ func normalizeContinuationTrackerIDs(values []api.TrackerID) []api.TrackerID {
 // continuationGoalReached checks retained results against the requested intent.
 // Goals after media capture also require preparation for the requested hosting mode.
 func continuationGoalReached(current CommandResult, request api.ContinueReleaseWorkflowRequest) bool {
+	if workflowGoalRank(request.Goal) > workflowGoalRank(api.WorkflowGoalMediaReady) && current.Media != nil &&
+		!ComparisonMediaReviewSatisfied(*current.Media) {
+		return false
+	}
 	if request.Intent.HDRAnalysis != nil && workflowGoalRank(request.Goal) > workflowGoalRank(api.WorkflowGoalMediaReady) {
 		instructions, err := requestedHDRInstructions(current, request.Intent.HDRAnalysis)
 		if err != nil || !requestedHDRMatches(current, instructions) || !requestedHDRUsable(current.HDRAnalysis) ||
@@ -1424,7 +1518,8 @@ func continuationGoalReached(current CommandResult, request api.ContinueReleaseW
 		return false
 	}
 
-	if workflowGoalRank(request.Goal) >= workflowGoalRank(api.WorkflowGoalTrackersProjected) && !trackerIntentMatches(request.Intent, current) {
+	if workflowGoalRank(request.Goal) >= workflowGoalRank(api.WorkflowGoalTrackersProjected) &&
+		(current.Projections != nil && current.Projections.Status == api.StageStatusStale || !trackerIntentMatches(request.Intent, current)) {
 		return false
 	}
 	if workflowGoalRank(request.Goal) >= workflowGoalRank(api.WorkflowGoalDuplicatesDecided) &&
@@ -1540,6 +1635,10 @@ func preparationLineageFingerprint(input api.PrepareInput) (api.WorkflowFingerpr
 	input.Controls.ConfirmBDMVRescan = false
 	input.Controls.ForceRecheck = nil
 	input.Controls.CaptureHDRMetadata = false
+	input.Instructions.SourceLookup = strings.TrimSpace(input.Instructions.SourceLookup)
+	if hash, ok := providerid.ParseInfoHash(input.Instructions.SourceLookup); ok {
+		input.Instructions.SourceLookup = hash
+	}
 	if len(input.Instructions.TrackerIDs) == 0 {
 		input.Instructions.TrackerIDs = nil
 	}
@@ -1631,7 +1730,8 @@ func mediaRequirementsPreparedForIntent(media *api.MediaArtifactSet, skipImageHo
 // need image preparation; hosted variants do not count.
 func mediaHasSelectedLocalImages(media *api.MediaArtifactSet) bool {
 	return media != nil && slices.ContainsFunc(media.Artifacts, func(artifact api.MediaArtifact) bool {
-		return artifact.Selected && (artifact.Kind == api.MediaArtifactScreenshot || artifact.Kind == api.MediaArtifactDVDMenu)
+		return artifact.Selected &&
+			(artifact.Kind == api.MediaArtifactScreenshot || artifact.Kind == api.MediaArtifactDVDMenu || artifact.Kind == api.MediaArtifactComparison)
 	})
 }
 

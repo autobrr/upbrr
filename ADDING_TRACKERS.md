@@ -181,6 +181,7 @@ Each `api.ReleaseNameComponent` has a unique semantic `Role`. The complete suppo
 | Multi-edition set label                          | `api.NameRoleEditionSet`     |
 | Cut (for example, Director’s Cut)                | `api.NameRoleCut`            |
 | Edition                                          | `api.NameRoleEdition`        |
+| Display-only edition wording                     | `api.NameRoleEditionDisplay` |
 | Presentation (IMAX / Open Matte)                 | `api.NameRolePresentation`   |
 | Hybrid marker                                    | `api.NameRoleHybrid`         |
 | Repack marker                                    | `api.NameRoleRepack`         |
@@ -431,8 +432,10 @@ owns status/import/validate/login/2FA/delete coordination across CLI, API, and W
 - `internal/cookies` remains the only encrypted cookie persistence owner.
 - Requirement results contain facts only, never credentials, cookies, OTP secrets, auth keys,
   announce URLs, or clients.
-- Tracker auth never prompts. It returns typed actions/errors. `--unattended` skips the affected
-  lane without prompting; `--unattended_confirm` may let the CLI present required manual actions.
+- Tracker auth returns typed outcomes. Upload preflight can validate and recover sessions
+  automatically, including supported credential login and configured TOTP. Unresolved auth blocks
+  the lane in every interaction mode, including `--unattended_confirm`. Dedicated Tracker Auth owns
+  explicit login and manual 2FA.
 - Hybrid modes must be explicit. For example, API-upload and cookie-form upload can resolve to
   different requirement alternatives without tracker-name branches in generic code.
 
@@ -483,18 +486,24 @@ A standalone addition normally changes:
 `trackers.UploadContentMode` tells generic preparation which tracker-scoped content object the
 adapter consumes. Choose by protocol behavior, not tracker identity:
 
-| Mode          | Use when                                                                        | Adapter input                                                    | Failure scope                                                                  |
-| ------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `none`        | The adapter builds its payload without shared descriptions or selected images   | `PreparationInput.Assets` is `nil`                               | Shared content cannot block the tracker                                        |
-| `screenshots` | The adapter consumes selected screenshots/menu images but no shared description | Ready screenshot assets, which may be empty                      | A failed screenshot object blocks only that tracker                            |
-| `description` | The adapter consumes the full shared description plus its image assets          | Ready aggregate description assets, which may contain empty text | A failed description object or required image substep blocks only that tracker |
+| Mode                   | Use when                                                                        | Adapter input                                                    | Failure scope                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `none`                 | The adapter builds its payload without shared descriptions or selected images   | `PreparationInput.Assets` is `nil`                               | Shared content cannot block the tracker                                        |
+| `screenshots`          | The adapter consumes selected screenshots/menu images but no shared description | Ready screenshot assets, which may be empty                      | A failed screenshot object blocks only that tracker                            |
+| `description`          | The adapter requires the shared description and consumes its image assets       | Ready aggregate description assets with nonempty text            | A failed description object or required image substep blocks only that tracker |
+| `optional_description` | The adapter consumes shared description and image assets and accepts empty text | Ready aggregate description assets, which may contain empty text | A failed description object or required image substep blocks only that tracker |
 
-Ready-empty content is valid and differs from failed content. Generic coordinators never infer a
-failure from empty text or zero selected images.
+Empty screenshot selections are valid when screenshot preparation succeeds. Empty description text
+is valid for `optional_description` when all required preparation succeeds.
+
+Shared description assets also retain explicitly reviewed, complete comparison rows and source
+columns. Preserve their owned block when replacing ordinary screenshots; main-column screenshot
+reuse shares the same image/upload identity and never flattens the other columns into screenshots.
 
 All Unit3D and AvistaZ-family definitions currently declare `description` once at family level.
-Standalone profiles must set `UploadContentMode` explicitly. Current protocol examples are BTN
-for `none`, RTF for `screenshots`, and ANT and most other standalone trackers for `description`.
+Standalone profiles must set `UploadContentMode` explicitly. BTN and ANT TV use `none`, RTF uses
+`screenshots`, ANT movies use `optional_description`, and most other standalone trackers use
+`description`.
 Changing a standalone tracker's workflow later should require only its profile and tracker-local
 adapter implementation; do not add tracker-name branches to core or tracker orchestration.
 
@@ -829,8 +838,8 @@ Do not infer specials from a release name or relax other sites' season requireme
 Choose dispositions deliberately:
 
 - `advisory` records a decision but never blocks;
-- `waivable` records an upload warning; exact user approval permits that tracker, while no response leaves only that tracker excluded; debug mode bypasses it automatically;
-- `strict` blocks normal uploads and cannot be acknowledged. An explicitly marked `RuleFailure.DebugBypass` may preserve a tracker eligibility bypass in debug mode; unrelated strict constructibility checks still block.
+- `waivable` records an upload warning; exact user approval permits that tracker, while no response leaves only that tracker excluded; debug records the same outcome but permits non-submitting diagnostic preparation;
+- `strict` blocks normal uploads and cannot be acknowledged. An explicitly marked `RuleFailure.DebugBypass` permits diagnostic preparation in debug mode without changing the blocked policy outcome; unrelated strict constructibility checks still block.
 
 The workflow emits one tracker-scoped override for the exact current tracker warning set.
 The shared heuristic `modified_release` warning is separate: one generation-bound release
@@ -1092,10 +1101,10 @@ func New() *standalone.Definition { return standalone.MustNew(Profile()) }
 
 `standalone.Definition` normalizes and defensively copies the profile, reports
 `trackers.FamilyStandalone`, and exposes declared capabilities. Required fields are name, base URL,
-upload-content mode, upload preparer, and duplicate factory. `PrepareDescription` is required only
-for `description`; omit it for `none` and `screenshots`. Omit `ValidationPolicy` only when the
-tracker has no extra constructibility or custom policy; `standalone.Definition` then supplies an
-explicit versioned no-extra-validation binding.
+upload-content mode, upload preparer, and duplicate factory. Both `description` and
+`optional_description` require `PrepareDescription`. Omit it for `none` and `screenshots`.
+Omit `ValidationPolicy` only when the tracker has no extra constructibility or custom policy.
+`standalone.Definition` then supplies an explicit versioned no-extra-validation binding.
 
 Keep rules, validation, and banned groups in their tracker-local responsibility files and pass
 their package functions into the profile. Fold unrelated one-method static policy files into
@@ -1105,7 +1114,7 @@ parser, description, data, and claim behavior in focused tracker-local files.
 
 ### 3. Prepare one immutable upload operation
 
-For `description`, implement two preparation callbacks:
+For `description` and `optional_description`, implement two preparation callbacks:
 
 - `prepareDescription`: build or pass through the description and return its group.
 - `prepareUpload`: build canonical payload/artifact state once and return a
@@ -1190,6 +1199,8 @@ A registered-artifact download or persistence failure must
 use `trackers.LogRegisteredTorrentUnavailable` and leave the successful remote upload successful.
 Client injection consumes this registered authority; never substitute the pre-upload prepared
 torrent as if it were tracker-registered.
+When confirmed success is followed by a registered torrent download, capture
+`UploadSummary.AcceptedAt` at confirmation so the download counts toward any injection delay.
 
 A successful draft may retain registered authority before publication. BHD returns
 `PendingPublication: true` with an `UploadedTorrents` entry and reconstructs the personalized
@@ -1262,7 +1273,9 @@ behavior changes; never introduce tracker-name dispatch into the evaluator.
 For tracker-native slots, `TargetSlot` projects the proposed upload's resolved facts and
 `CompareSlots` compares them with the adapter's `DupeEntry.TrackerSlot` evidence. Keep both
 callbacks tracker-local and advance the duplicate policy version when their behavior changes.
-Do not infer equality or coexistence from missing facts, and preserve contradictory-evidence review.
+With contradictory evidence, use the independently proved resolution, media-class or declared-type differences
+in `DupeSlotEvidence` only if they establish distinct native slots. Otherwise retain manual review.
+Never infer equality or coexistence from a missing distinction.
 
 `StaffTokenOverride` requires explicit possession confirmation before overriding remote
 duplicates or incomplete search evidence. The confirmation is bound to the current assessment;
@@ -1462,7 +1475,7 @@ use `WithEnglishLanguageFallback`. BLU and PHD opt into this maintainer-selected
 it is not a claim about verified site rules. It reuses `EnglishLanguagePolicy`, the common
 AITHER original-audio, extra-dub and English-accessibility predicates, without AITHER's
 questionnaire, compatibility or music-video extensions. Known failures remain strict in normal
-execution; full-disc exemptions, source-level corrections and the non-submitting debug bypass
+execution; full-disc exemptions, source-level corrections and non-submitting diagnostic preparation
 remain shared. Keep a verified tracker-specific policy in preference to this fallback, and do
 not infer English orientation from membership in a tracker family.
 
@@ -1652,21 +1665,19 @@ Start narrow, then run the shared tracker checks because registry and config cha
 trackers:
 
 ```powershell
-go test -race -v -timeout 20m ./internal/trackers/impl/unit3d/... ./internal/trackers/impl ./internal/trackers ./internal/config
+go test -timeout 20m ./internal/trackers/impl/unit3d/... ./internal/trackers/impl ./internal/trackers ./internal/config
 ```
 
 For a standalone tracker, replace the Unit3D package with its package:
 
 ```powershell
-go test -race -v -timeout 20m ./internal/trackers/impl/standalone/example ./internal/trackers/impl ./internal/trackers ./internal/config
+go test -timeout 20m ./internal/trackers/impl/standalone/example ./internal/trackers/impl ./internal/trackers ./internal/config
 ```
 
-Then run the repo-required checks appropriate to the change:
+Select the checks appropriate to the change (see the backend guidance); format changed Go files with `gofmt -w <files>`:
 
 ```powershell
-make fmt-go
 make gofix-check-changed
-make architecturepolicy
 make lint
 make logpolicy
 make pathpolicy
@@ -1674,8 +1685,7 @@ make backend
 git diff --check
 ```
 
-Run `make test-go` when shared Unit3D behavior, tracker orchestration, auth, config persistence, or
-other broad contracts changed. When a new config field changes the WebUI surface, also run:
+Consider `make test-go` when shared Unit3D behavior, tracker orchestration, auth, config persistence, or other broad contracts warrant a full sweep. When a new config field changes the WebUI surface, also run:
 
 ```powershell
 pnpm --dir webui run lint
@@ -1685,5 +1695,5 @@ pnpm --dir webui run test:unit
 pnpm --dir webui run format:check
 ```
 
-Do not commit generated frontend assets, local binaries, Playwright output, or populated
+Do not commit generated frontend assets, local binaries, integration test output, or populated
 `internal/webserver/assets`.

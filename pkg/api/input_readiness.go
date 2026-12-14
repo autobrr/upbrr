@@ -14,6 +14,9 @@ import (
 // MetadataRequirementField identifies one tracker-declared metadata fact.
 type MetadataRequirementField string
 
+// MetadataRequirementFieldTMDBPTBRSeasons identifies localized TMDB season summaries.
+const MetadataRequirementFieldTMDBPTBRSeasons = "tmdb_pt_br_seasons"
+
 // CorrectionConfirmation explains which retained facts need confirmation after
 // source identity changes. Revision binds the correction patch to this record.
 type CorrectionConfirmation struct {

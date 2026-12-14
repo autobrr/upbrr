@@ -31,17 +31,30 @@ import type {
   MediaTrackFacts,
   WorkflowGoal,
   WorkflowIntent,
+  ComparisonInstructions,
+  ComparisonSource,
+  ComparisonPlan,
+  FramePreview,
+  UploadResultRef,
+  WorkflowResourceRef,
 } from "../api/generated/release-workflow";
 import type { ReleaseSessionPorts } from "./ports";
 import { productionReleaseSessionPorts } from "./production";
 import { useProviderSearch } from "./providerSearch";
 import {
+  hasDifferentSourceDraft,
   initialSessionState,
   pendingCorrectionReview,
+  sameScreenshotPlanAuthority,
   sessionReducer,
   type SessionState,
 } from "./reducer";
-import { canExecuteUpload, canRetrySubmission, canRetryClientInjection } from "./uploadEligibility";
+import {
+  canExecuteUpload,
+  canRetrySubmission,
+  canRetryClientInjection,
+  clientRetrySources,
+} from "./uploadEligibility";
 import { routeAccess, type TrackerWorkflowRequirements } from "./navigation";
 import {
   cloneIntent,
@@ -59,7 +72,7 @@ import {
   preparationWithoutFactCorrections,
   sameNames,
   workflowDescriptionImageHostOverrides,
-  workflowDescriptionScreenshotCount,
+  workflowDescriptionScreenshotLimit,
   workflowFactInstructions,
   workflowPreparationIntent,
   workflowPrepareInput,
@@ -76,9 +89,37 @@ import type {
   ReleaseSession,
   RouteAccess,
   UploadRunOptions,
+  ScreenshotAction,
 } from "./types";
 
 const SessionContext = createContext<ReleaseSession | null>(null);
+const comparisonPreviewRendering = (
+  source: ComparisonSource,
+  plan: ComparisonPlan | null | undefined,
+) => {
+  const reference = plan?.sources.find((candidate) => candidate.id === plan.mainSourceId);
+  const mixedResolution =
+    new Set(
+      plan?.sources
+        .filter((candidate) => !candidate.imported)
+        .map((candidate) => `${candidate.width}x${candidate.height}`),
+    ).size > 1;
+  return JSON.stringify([
+    source.label,
+    source.toneMap,
+    plan?.mainSourceId || "",
+    "main-canvas-v1",
+    plan?.screenshotSizing || "fit",
+    plan?.preferences.scanMode || "fast",
+    plan?.preferences.selectionWindow,
+    plan?.resizeLargerOnly || false,
+    plan?.resizeSmaller || false,
+    mixedResolution,
+    reference?.fingerprint,
+    reference?.width,
+    reference?.height,
+  ]);
+};
 
 type WorkflowFacet = "screenshots" | "menuImages" | "uploadedImages" | "descriptions";
 type ControllerKey =
@@ -117,6 +158,16 @@ type ActiveSlotAuthority = Readonly<{
 
 const errorText = (error: unknown) =>
   error instanceof Error && error.message ? error.message : String(error);
+
+const selectedTrackerInputAnswers = (
+  answers: PendingInputUpdate["trackerInputAnswers"],
+  trackers: readonly string[],
+) =>
+  Object.fromEntries(
+    Object.entries(answers).filter(
+      ([tracker, fields]) => trackers.includes(tracker) && Object.keys(fields).length > 0,
+    ),
+  );
 
 const operationFailureFromError = (error: unknown): OperationFailure | null => {
   if (!error || typeof error !== "object" || !("failure" in error)) return null;
@@ -280,12 +331,14 @@ export function ReleaseSessionProvider({
     operationSequence: number;
     message: string;
   }> | null>(null);
+  const [screenshotLocalAction, setScreenshotLocalAction] = useState<ScreenshotAction | null>(null);
   const [screenshotCommand, setScreenshotCommand] = useState<Readonly<{
     workflowID: string;
     workflowRevision: number;
     commandID: string;
     operationID: string;
     operationSequence: number;
+    action: ScreenshotAction;
     status: "running" | "error";
     message: string;
   }> | null>(null);
@@ -293,6 +346,46 @@ export function ReleaseSessionProvider({
     workflowID: string;
     operationID: string;
   }> | null>(null);
+  const [comparisonPreviews, setComparisonPreviews] = useState<
+    Readonly<
+      Record<
+        string,
+        Readonly<{
+          workflowID: string;
+          fingerprint: string;
+          rendering: string;
+          preview: FramePreview;
+          expired?: boolean;
+        }>
+      >
+    >
+  >({});
+  useEffect(() => {
+    const expiry = Math.min(
+      ...Object.values(comparisonPreviews).flatMap(({ preview, expired }) => {
+        const expires = Date.parse(preview.expiresAt);
+        return !expired && preview.observedIdentity && Number.isFinite(expires) ? [expires] : [];
+      }),
+    );
+    if (!Number.isFinite(expiry)) return;
+    const timer = window.setTimeout(
+      () => {
+        const now = Date.now();
+        setComparisonPreviews((previous) =>
+          Object.fromEntries(
+            Object.entries(previous).map(([id, retained]) => [
+              id,
+              retained.preview.observedIdentity && Date.parse(retained.preview.expiresAt) <= now
+                ? { ...retained, expired: true }
+                : retained,
+            ]),
+          ),
+        );
+      },
+      Math.max(0, expiry - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [comparisonPreviews]);
   const [questionnaireRefresh, setQuestionnaireRefresh] = useState<Readonly<{
     key: string;
     status: "running" | "ready" | "error";
@@ -1231,7 +1324,11 @@ export function ReleaseSessionProvider({
       trackerInputAnswers: state.trackerInputAnswers,
       selectedTrackers: state.selectedTrackers,
     },
-    attempt?: Readonly<{ correlationID: string; controller: AbortController }>,
+    attempt?: Readonly<{
+      correlationID: string;
+      controller: AbortController;
+      reuseVerifiedSource?: boolean;
+    }>,
   ): Promise<ReleaseWorkflowCurrent | null> => {
     if (activeAuthority.current.state === "recovering" && !hasOpaqueRecoveringInput()) return null;
     if (controllers.current.workflow) return null;
@@ -1263,6 +1360,7 @@ export function ReleaseSessionProvider({
       const snapshot = await activePorts.activeInput.open(
         {
           expectedRevision,
+          ...(correctionPatch && attempt?.reuseVerifiedSource ? { reuseVerifiedSource: true } : {}),
           request: {
             goal: "input_ready",
             intent,
@@ -1330,6 +1428,7 @@ export function ReleaseSessionProvider({
       current: ReleaseWorkflowCurrent,
       commandID: string,
       signal: AbortSignal,
+      updateAuthority: (current: ReleaseWorkflowCurrent) => void,
     ) => Promise<ReleaseWorkflowCurrent>,
     callbacks: WorkflowCommandCallbacks = {},
     previousController?: AbortController,
@@ -1348,7 +1447,15 @@ export function ReleaseSessionProvider({
     };
     callbacks.onStart?.(commandAuthority);
     try {
-      const initial = await execute(workflowView.current, commandID, controller.signal);
+      const initial = await execute(
+        workflowView.current,
+        commandID,
+        controller.signal,
+        (current) => {
+          // Intermediate preparation can advance authority before a later request fails.
+          commandAuthority = backendCommandAuthority(commandID, current);
+        },
+      );
       commandAuthority = backendCommandAuthority(commandID, initial);
       const current = await awaitWorkflowCommand(initial, controller.signal);
       releaseWorkflowController(controller);
@@ -2045,7 +2152,11 @@ export function ReleaseSessionProvider({
           controller.signal,
         );
       } else {
-        current = await startBackendWorkflow(input, update, { correlationID, controller });
+        current = await startBackendWorkflow(input, update, {
+          correlationID,
+          controller,
+          reuseVerifiedSource: !controls.acceptPendingInput,
+        });
       }
       if (!current) {
         throw (
@@ -2068,16 +2179,12 @@ export function ReleaseSessionProvider({
         );
         return Boolean(controls.acceptPendingInput && accepted && !controller.signal.aborted);
       }
-      const trackerInputAnswers = Object.fromEntries(
-        Object.entries(update.trackerInputAnswers).filter(([tracker]) =>
-          update.selectedTrackers.includes(tracker),
-        ),
-      );
-      const hasTrackerInputAnswers = Object.values(trackerInputAnswers).some(
-        (answers) => Object.keys(answers).length > 0,
+      const trackerInputAnswers = selectedTrackerInputAnswers(
+        update.trackerInputAnswers,
+        update.selectedTrackers,
       );
       let trackerInputsAccepted = false;
-      if (hasTrackerInputAnswers) {
+      if (Object.keys(trackerInputAnswers).length > 0) {
         if (!current.inputReadiness || !current.release) {
           throw new Error(
             "Fact corrections were saved, but tracker Input answers need refreshed readiness.",
@@ -2226,10 +2333,9 @@ export function ReleaseSessionProvider({
 
   const runPreparation = (operation: "prepare" | "reset") => {
     const sourcePath = state.sourceDraft.trim() || state.selectedSource;
-    const intent =
-      state.selectedSource && sourcePath !== state.selectedSource
-        ? emptyPreparationIntent()
-        : state.preparationIntent;
+    const intent = hasDifferentSourceDraft(state)
+      ? { ...emptyPreparationIntent(), sourceLookupURL: state.draftSourceLookup }
+      : state.preparationIntent;
     return runPreparationFor(operation, sourcePath, intent);
   };
 
@@ -2382,7 +2488,10 @@ export function ReleaseSessionProvider({
     if (controllers.current[facet] === command.controller) delete controllers.current[facet];
   };
 
-  const screenshotCommandCallbacks = (expectsMediaOperation = false): WorkflowCommandCallbacks => ({
+  const screenshotCommandCallbacks = (
+    expectsMediaOperation = false,
+    action: ScreenshotAction = "edit",
+  ): WorkflowCommandCallbacks => ({
     onAbort: (authority) =>
       setScreenshotCommand((command) =>
         command?.commandID === authority.commandID ? null : command,
@@ -2390,6 +2499,7 @@ export function ReleaseSessionProvider({
     onError: (error, authority) =>
       setScreenshotCommand({
         ...authority,
+        action,
         status: "error",
         message:
           operationFailureFromError(error)?.Message ||
@@ -2399,6 +2509,7 @@ export function ReleaseSessionProvider({
       dispatch({ type: "screenshot_command_started" });
       setScreenshotCommand({
         ...authority,
+        action,
         status: "running",
         message: "",
       });
@@ -2412,6 +2523,7 @@ export function ReleaseSessionProvider({
       ) {
         setScreenshotCommand({
           ...authority,
+          action,
           operationID: operation.id,
           operationSequence: operation.sequence,
           workflowID: current.workflow.id,
@@ -2432,22 +2544,61 @@ export function ReleaseSessionProvider({
     // Authority invalidation can replace a plan request without accepting a new operation.
     const previousController = controllers.current.screenshots;
     if (state.screenshots.status !== "running") abortController("screenshots");
+    let current = workflowView.current;
+    if (!current) return false;
+    if (current.continuation.comparisonRestorePending) {
+      if (controllers.current.screenshots) return false;
+      const restored = await runBackendWorkflow(
+        async (value, commandID, signal) => {
+          current = await continueBackendGoal(value, "media_ready", {}, commandID, signal);
+          return current;
+        },
+        screenshotCommandCallbacks(false, "comparison"),
+        previousController,
+      );
+      if (!restored) return false;
+    }
     setScreenshotCommand(null);
-    const command = beginWorkflow("screenshots", access.screenshots.reason, previousController);
-    if (!command || !workflowView.current) return false;
+    const command = beginWorkflow("screenshots", ordinaryMediaReason, previousController);
+    if (!command) return false;
+    setScreenshotLocalAction("plan");
     try {
       const workflowPlan = await activePorts.workflow.mediaPlan(
-        workflowView.current.workflow.id,
+        current.workflow.id,
         command.controller.signal,
       );
-      if (command.controller.signal.aborted) return false;
-      const selectedArtifactIDs = (workflowView.current.media?.artifacts || [])
+      const latest = stateRef.current.workflowView.current;
+      if (command.controller.signal.aborted || latest?.workflow.id !== current.workflow.id)
+        return false;
+      const applicable = latest.workflow.revision > current.workflow.revision ? latest : current;
+      if (!sameScreenshotPlanAuthority(current, applicable)) return false;
+      if (
+        workflowPlan.workflowId !== applicable.workflow.id ||
+        workflowPlan.revision > applicable.workflow.revision ||
+        workflowPlan.release.id !== applicable.workflow.release?.id ||
+        workflowPlan.release.revision !== applicable.workflow.release?.revision ||
+        workflowPlan.projectionSet.id !== applicable.workflow.trackerProjections?.id ||
+        workflowPlan.projectionSet.revision !== applicable.workflow.trackerProjections?.revision
+      ) {
+        dispatch({
+          type: "workflow_failed",
+          facet: "screenshots",
+          sessionRevision: command.sessionRevision,
+          revision: command.revision,
+          error: "The prepared release or eligible trackers changed. Load suggestions again.",
+        });
+        return false;
+      }
+      const selectedArtifactIDs = (applicable.media?.artifacts || [])
         .filter((artifact) => artifact.kind === "screenshot" && artifact.selected)
         .sort((left, right) => (left.order || 0) - (right.order || 0))
         .map((artifact) => artifact.id);
       const plan: ScreenshotPlan = {
-        SourcePath: workflowView.current.release?.release.Source.SourcePath || "",
+        SourcePath: applicable.release?.release.Source.SourcePath || "",
         SavedImagePlanID: workflowPlan.id,
+        AutomaticPackScreenshots: workflowPlan.requirements?.some(
+          (requirement) => requirement.automaticPackScreenshots,
+        ),
         DiscType: workflowPlan.discType || "",
         Discs: (workflowPlan.discs || []).map((disc) => ({
           DiscID: disc.discId,
@@ -2486,7 +2637,7 @@ export function ReleaseSessionProvider({
       if (
         workflowPlan.autoAdoptSavedImages &&
         workflowPlan.savedTrackerImages?.length &&
-        workflowView.current.media?.savedImagePlanId !== workflowPlan.id
+        applicable.media?.savedImagePlanId !== workflowPlan.id
       ) {
         // Another facet can acquire the workflow while the plan request is pending.
         if (controllers.current.workflow) {
@@ -2501,9 +2652,10 @@ export function ReleaseSessionProvider({
           return false;
         }
         return await runBackendWorkflow(
-          (current, commandID, signal) =>
-            continueBackendGoal(
-              current,
+          (_current, commandID, signal, updateAuthority) => {
+            updateAuthority(applicable);
+            return continueBackendGoal(
+              applicable,
               "media_ready",
               {
                 media: {
@@ -2517,8 +2669,9 @@ export function ReleaseSessionProvider({
               },
               commandID,
               signal,
-            ),
-          screenshotCommandCallbacks(true),
+            );
+          },
+          screenshotCommandCallbacks(true, "plan"),
           command.controller,
         );
       }
@@ -2527,6 +2680,7 @@ export function ReleaseSessionProvider({
       failWorkflow("screenshots", command, error);
       return false;
     } finally {
+      if (controllers.current.screenshots === command.controller) setScreenshotLocalAction(null);
       finishWorkflow("screenshots", command);
     }
   };
@@ -2565,7 +2719,7 @@ export function ReleaseSessionProvider({
             commandID,
             signal,
           ),
-        screenshotCommandCallbacks(true),
+        screenshotCommandCallbacks(true, selections?.length ? "preview_capture" : "capture"),
       );
     }
     return false;
@@ -2608,8 +2762,9 @@ export function ReleaseSessionProvider({
     timestampSeconds: number,
   ): Promise<boolean> => {
     setScreenshotCommand(null);
-    const command = beginWorkflow("screenshots", access.screenshots.reason);
+    const command = beginWorkflow("screenshots", ordinaryMediaReason);
     if (!command || !workflowView.current) return false;
+    setScreenshotLocalAction("preview");
     try {
       const preview = await activePorts.workflow.previewFrame(
         workflowView.current,
@@ -2632,9 +2787,121 @@ export function ReleaseSessionProvider({
       failWorkflow("screenshots", command, error);
       return false;
     } finally {
+      if (controllers.current.screenshots === command.controller) setScreenshotLocalAction(null);
       finishWorkflow("screenshots", command);
     }
   };
+
+  const previewComparisonFrame = async (
+    sourceID: string,
+    timestampSeconds: number,
+    stepDirection?: -1 | 0 | 1,
+    startingPreviewID?: string,
+  ): Promise<FramePreview | null> => {
+    const current = workflowView.current;
+    const source = current?.media?.comparisons?.sources.find(
+      (candidate) => candidate.id === sourceID,
+    );
+    if (!current || !source || source.imported) return null;
+    setScreenshotCommand(null);
+    const command = beginWorkflow("screenshots", access.screenshots.reason);
+    if (!command) return null;
+    setScreenshotLocalAction("comparison");
+    try {
+      const key = `comparison-preview-${current.workflow.id}-${current.workflow.revision}-${sourceID}-${timestampSeconds}`;
+      const preview = await activePorts.workflow.previewFrame(
+        current,
+        "",
+        timestampSeconds,
+        stepDirection ? key + "-" + stepDirection + "-" + (startingPreviewID ?? "") : key,
+        command.controller.signal,
+        sourceID,
+        stepDirection,
+        startingPreviewID,
+      );
+      if (command.controller.signal.aborted) return null;
+      if (preview.comparisonSourceId !== sourceID)
+        throw new Error("The preview source changed. Retry the preview.");
+      setComparisonPreviews((previous) => ({
+        ...previous,
+        [sourceID]: {
+          workflowID: current.workflow.id,
+          fingerprint: source.fingerprint || "",
+          rendering: comparisonPreviewRendering(source, current.media?.comparisons),
+          preview,
+        },
+      }));
+      dispatch({
+        type: "comparison_previewed",
+        sessionRevision: command.sessionRevision,
+        revision: command.revision,
+      });
+      return preview;
+    } catch (error) {
+      failWorkflow("screenshots", command, error);
+      return null;
+    } finally {
+      if (controllers.current.screenshots === command.controller) setScreenshotLocalAction(null);
+      finishWorkflow("screenshots", command);
+    }
+  };
+
+  const comparisonContext = async (
+    current: ReleaseWorkflowCurrent,
+    commandID: string,
+    signal: AbortSignal,
+  ): Promise<ReleaseWorkflowCurrent> => {
+    if (current.projections || current.media) return current;
+    if (!state.selectedTrackers.length)
+      throw new Error("Select at least one tracker before comparison setup.");
+    return continueBackendGoal(
+      current,
+      "trackers_projected",
+      { trackerIds: [...state.selectedTrackers] },
+      `${commandID}-projection`,
+      signal,
+    );
+  };
+
+  const discoverComparisonSource = async (sourceID: string, path: string) => {
+    const current = workflowView.current;
+    if (!current) return null;
+    const command = beginWorkflow("screenshots", access.screenshots.reason);
+    if (!command) return null;
+    setScreenshotLocalAction("comparison");
+    try {
+      const discovery = await activePorts.workflow.discoverComparisonSource(
+        current,
+        sourceID,
+        path,
+        `comparison-discovery-${current.workflow.id}-${current.workflow.revision}-${sourceID}`,
+        command.controller.signal,
+      );
+      if (command.controller.signal.aborted || discovery.sourceId !== sourceID) return null;
+      dispatch({
+        type: "comparison_discovered",
+        sessionRevision: command.sessionRevision,
+        revision: command.revision,
+      });
+      return discovery;
+    } catch (error) {
+      failWorkflow("screenshots", command, error);
+      return null;
+    } finally {
+      if (controllers.current.screenshots === command.controller) setScreenshotLocalAction(null);
+      finishWorkflow("screenshots", command);
+    }
+  };
+
+  const editComparisons = (instructions: ComparisonInstructions): Promise<boolean> =>
+    runBackendWorkflow(
+      async (current, commandID, signal, updateAuthority) => {
+        const projected = await comparisonContext(current, commandID, signal);
+        updateAuthority(projected);
+        return activePorts.workflow.editComparisons(projected, instructions, commandID, signal);
+      },
+      screenshotCommandCallbacks(false, "comparison"),
+    );
 
   const loadMenuImages = async (): Promise<boolean> => {
     const command = beginWorkflow("menuImages", access.menuImages.reason);
@@ -2685,7 +2952,10 @@ export function ReleaseSessionProvider({
       const candidates = (media?.artifacts || [])
         .filter(
           (artifact) =>
-            artifact.selected && (artifact.kind === "screenshot" || artifact.kind === "dvd_menu"),
+            artifact.selected &&
+            (artifact.kind === "screenshot" ||
+              artifact.kind === "dvd_menu" ||
+              artifact.kind === "comparison"),
         )
         .map((artifact, index) => ({
           image: {
@@ -2731,7 +3001,7 @@ export function ReleaseSessionProvider({
     questionnaireAnswers: state.questionnaireAnswers,
     options: {
       RunLogLevel: state.uploadOptions.runLogLevel,
-      Screens: workflowDescriptionScreenshotCount(current),
+      Screens: workflowDescriptionScreenshotLimit(current),
       NoSeed: uploadOptions.noSeed,
       AudioAnalysis: false,
       AudioTracks: "primary",
@@ -2750,7 +3020,7 @@ export function ReleaseSessionProvider({
   const loadDescriptions = async (): Promise<boolean> => {
     if (!workflowView.current?.media) return false;
     if (workflowView.current.descriptions) return true;
-    const completed = await runBackendWorkflow((current, commandID, signal) =>
+    return runBackendWorkflow((current, commandID, signal) =>
       continueBackendGoal(
         current,
         "descriptions_ready",
@@ -2759,27 +3029,45 @@ export function ReleaseSessionProvider({
         signal,
       ),
     );
-    if (completed) dispatch({ type: "description_dirty_cleared" });
-    return completed;
   };
 
-  // Unedited groups have no local raw entry; they keep the backend artifact source.
-  const descriptionSource = (key: string): string =>
-    state.descriptions.rawByGroup[key] ??
-    workflowView.current?.descriptions?.descriptions.find((group) => group.groupKey === key)
-      ?.source ??
-    "";
+  const descriptionSet = workflowView.current?.descriptions;
+  const descriptionEditors = new Map(
+    descriptionSet?.descriptions?.map((group) => [
+      group.groupKey,
+      {
+        group,
+        // Backend group keys can be reused with different tracker memberships.
+        draftKey: group.trackerIds?.length
+          ? JSON.stringify([...group.trackerIds].sort())
+          : group.groupKey,
+      },
+    ]),
+  );
+  const unmatchedDrafts = { ...state.descriptions.drafts };
+  const rawByGroup: Record<string, string> = {};
+  const renderedByGroup: Record<string, string> = {};
+  for (const [groupKey, { draftKey }] of descriptionEditors) {
+    const draft = unmatchedDrafts[draftKey];
+    if (draft) {
+      rawByGroup[groupKey] = draft.raw;
+      delete unmatchedDrafts[draftKey];
+    }
+    const rendered = state.descriptions.renderedByGroup[draftKey];
+    if (rendered !== undefined) renderedByGroup[groupKey] = rendered;
+  }
 
   const renderDescription = async (groupKey: string): Promise<boolean> => {
+    const key = groupKey.trim();
+    const editor = descriptionEditors.get(key);
+    if (!editor) return false;
     const command = beginWorkflow("descriptions", access.descriptions.reason);
     if (!command) return false;
-    const key = groupKey.trim();
     const inputRevision = state.descriptions.inputRevision;
     try {
       const html = await activePorts.descriptions.render(
-        descriptionSource(key),
-        workflowView.current?.descriptions?.descriptions.find((group) => group.groupKey === key)
-          ?.imagePreviews ?? {},
+        rawByGroup[key] ?? editor.group.source,
+        editor.group.imagePreviews ?? {},
         command.controller.signal,
       );
       if (command.controller.signal.aborted) return false;
@@ -2788,7 +3076,7 @@ export function ReleaseSessionProvider({
         sessionRevision: command.sessionRevision,
         revision: command.revision,
         inputRevision,
-        groupKey: key,
+        draftKey: editor.draftKey,
         html,
       });
       return !command.controller.signal.aborted;
@@ -2802,22 +3090,25 @@ export function ReleaseSessionProvider({
 
   const saveDescription = async (groupKey: string, reset: boolean): Promise<boolean> => {
     const key = groupKey.trim();
-    if (!key || !workflowView.current?.descriptions) return false;
+    const editor = descriptionEditors.get(key);
+    if (!editor) return false;
+    const draft = state.descriptions.drafts[editor.draftKey] ?? null;
     const completed = await runBackendWorkflow((current, commandID, signal) =>
       reset
         ? activePorts.workflow.resetDescriptionOverride(current, key, commandID, signal)
         : activePorts.workflow.saveDescriptionOverride(
             current,
             key,
-            descriptionSource(key),
+            draft?.raw ?? editor.group.source,
             commandID,
             signal,
           ),
     );
     if (completed) {
       dispatch({
-        type: "description_dirty_cleared",
-        groupKey: key,
+        type: "description_draft_cleared",
+        draftKey: editor.draftKey,
+        expectedDraft: draft,
         notice: reset ? "Description reset." : "Description saved.",
       });
     }
@@ -2864,8 +3155,41 @@ export function ReleaseSessionProvider({
     );
   });
 
+  const uploadReviewGoal = workflowView.current?.continuation?.availableGoals.find(
+    (goal) => goal.goal === "upload_reviewed",
+  );
+  // A client retry can open Upload before another submission may be prepared.
+  const uploadBlockedReason =
+    workflowView.current?.dryRun || uploadReviewGoal?.available
+      ? ""
+      : uploadReviewGoal?.reason || "Workflow state is not ready yet.";
+
+  const retryClientInjections = async (resultRef?: UploadResultRef): Promise<boolean> => {
+    if (!mutationsAllowed) return false;
+    const sources = clientRetrySources(workflowView.current);
+    const result = resultRef
+      ? sources.find((item) => item.id === resultRef.id && item.revision === resultRef.revision)
+      : sources[0];
+    if (!result) return false;
+    const trackerIDs = result.results.filter(canRetryClientInjection).map((item) => item.trackerId);
+    return runBackendWorkflow((current, commandID, signal) =>
+      activePorts.workflow.retryClientInjections(
+        current,
+        { id: result.id, revision: result.revision },
+        trackerIDs,
+        commandID,
+        signal,
+      ),
+    );
+  };
+
   const runDryRun = async (): Promise<boolean> => {
-    if (!workflowView.current || questionnaireDirty || !hasDryRunCandidate(workflowView.current))
+    if (
+      !workflowView.current ||
+      questionnaireDirty ||
+      uploadBlockedReason ||
+      !hasDryRunCandidate(workflowView.current)
+    )
       return false;
     return runBackendWorkflow((current, commandID, signal) =>
       continueBackendGoal(
@@ -2879,7 +3203,7 @@ export function ReleaseSessionProvider({
   };
 
   const executeExactUpload = async (): Promise<boolean> => {
-    if (!mutationsAllowed || questionnaireDirty) return false;
+    if (!mutationsAllowed || questionnaireDirty || uploadBlockedReason) return false;
     if (
       !workflowView.current ||
       controllers.current.workflow ||
@@ -3017,7 +3341,14 @@ export function ReleaseSessionProvider({
           ),
           Boolean(workflowView.current?.release?.display.hdrTargets?.length),
           workflowView.current?.release?.release ?? null,
+          clientRetrySources(workflowView.current).length > 0,
         );
+  const ordinaryMediaGoal = workflowView.current?.continuation.availableGoals.find(
+    (goal) => goal.goal === "media_ready",
+  );
+  const ordinaryMediaReason = ordinaryMediaGoal?.available
+    ? ""
+    : ordinaryMediaGoal?.reason || "Run duplicate checking before ordinary screenshot work.";
   const workflowMedia = workflowView.current?.media;
   const workflowMediaURL = (artifactID: string) =>
     workflowView.current ? activePorts.workflow.mediaURL(workflowView.current, artifactID) : "";
@@ -3047,7 +3378,10 @@ export function ReleaseSessionProvider({
     return (current?.media?.artifacts || [])
       .filter(
         (artifact) =>
-          artifact.selected && (artifact.kind === "screenshot" || artifact.kind === "dvd_menu"),
+          artifact.selected &&
+          (artifact.kind === "screenshot" ||
+            artifact.kind === "dvd_menu" ||
+            artifact.kind === "comparison"),
       )
       .map((artifact, index) => ({
         image: {
@@ -3438,6 +3772,20 @@ export function ReleaseSessionProvider({
     return cancelAcceptedCandidate(attempt, attempt.operation.workflowID, attempt.operation.status);
   };
 
+  const currentComparisonPreviews = Object.entries(comparisonPreviews).flatMap(
+    ([sourceID, retained]) => {
+      const source = workflowView.current?.media?.comparisons?.sources.find(
+        (candidate) => candidate.id === sourceID,
+      );
+      if (
+        retained.workflowID !== workflowView.current?.workflow.id ||
+        !source ||
+        (source.fingerprint || "") !== retained.fingerprint
+      )
+        return [];
+      return [{ sourceID, source, retained }];
+    },
+  );
   const session: ReleaseSession = {
     workflow: {
       view: workflowView,
@@ -3566,24 +3914,7 @@ export function ReleaseSessionProvider({
           ),
         );
       },
-      retryClientInjections: () => {
-        if (!mutationsAllowed) return Promise.resolve(false);
-        const result = workflowView.current?.uploadResult;
-        if (!result) return Promise.resolve(false);
-        const trackerIDs = result.results
-          .filter(canRetryClientInjection)
-          .map((item) => item.trackerId);
-        if (trackerIDs.length === 0) return Promise.resolve(false);
-        return runBackendWorkflow((current, commandID, signal) =>
-          activePorts.workflow.retryClientInjections(
-            current,
-            { id: result.id, revision: result.revision },
-            trackerIDs,
-            commandID,
-            signal,
-          ),
-        );
-      },
+      retryClientInjections,
       invalidateTrackers: (trackerIDs, reason) =>
         runBackendWorkflow((current, commandID, signal) =>
           activePorts.workflow.invalidateTrackers(current, trackerIDs, reason, commandID, signal),
@@ -3601,6 +3932,9 @@ export function ReleaseSessionProvider({
     input: {
       view: {
         sourceDraft: state.sourceDraft,
+        sourceLookupURL: hasDifferentSourceDraft(state)
+          ? state.draftSourceLookup
+          : state.preparationIntent.sourceLookupURL,
         selectedSource: state.selectedSource,
         status: state.preparation.status,
         error: state.preparation.error || workflowView.error,
@@ -3938,7 +4272,10 @@ export function ReleaseSessionProvider({
                 [normalizedTracker]: ignored ? "ignored" : "accepted",
               },
               staffTokenConfirmations:
-                ignored && result.requiresStaffToken && workflowDupeAssessment
+                ignored &&
+                current.projections?.executionMode !== "debug" &&
+                result.requiresStaffToken &&
+                workflowDupeAssessment
                   ? { [normalizedTracker]: workflowDupeAssessment.id }
                   : undefined,
             },
@@ -4089,10 +4426,114 @@ export function ReleaseSessionProvider({
           : "",
     },
     screenshots: {
+      comparisons: {
+        view: {
+          workflowID: workflowView.current?.workflow.id || "",
+          restorePending: workflowView.current?.continuation.comparisonRestorePending,
+          mainSourceCapabilities:
+            workflowView.current?.release?.display.comparisonSourceCapabilities ?? undefined,
+          plan: workflowView.current?.media?.comparisons || null,
+          artifacts: workflowView.current?.media
+            ? {
+                ...workflowView.current.media,
+                artifacts: workflowView.current.media.artifacts.map((artifact) => ({
+                  ...artifact,
+                  url:
+                    artifact.kind === "hosted_image" ? artifact.url : workflowMediaURL(artifact.id),
+                })),
+              }
+            : null,
+          previews: Object.fromEntries(
+            currentComparisonPreviews
+              .filter(
+                ({ source, retained }) =>
+                  !retained.expired &&
+                  (!retained.preview.observedIdentity ||
+                    (retained.preview.workflowRevision ===
+                      workflowView.current?.workflow.revision &&
+                      retained.preview.media?.id === workflowView.current?.media?.id &&
+                      retained.preview.media?.revision === workflowView.current?.media?.revision &&
+                      Number.isFinite(Date.parse(retained.preview.expiresAt)))) &&
+                  comparisonPreviewRendering(source, workflowView.current?.media?.comparisons) ===
+                    retained.rendering,
+              )
+              .map(({ sourceID, retained }) => [sourceID, retained.preview]),
+          ),
+          previewPositions: Object.fromEntries(
+            currentComparisonPreviews.map(({ sourceID, retained }) => [
+              sourceID,
+              retained.preview.timestampSeconds,
+            ]),
+          ),
+          busy: screenshotStatus === "running" || workflowView.status === "running",
+          blockedReason: screenshotMutationBlockedReason || access.screenshots.reason,
+          error: screenshotError,
+        },
+        edit: editComparisons,
+        discover: discoverComparisonSource,
+        preview: previewComparisonFrame,
+        importImages: (files, plan, replacement) =>
+          runBackendWorkflow(
+            async (initial, commandID, signal, updateAuthority) => {
+              const current = await comparisonContext(initial, commandID, signal);
+              updateAuthority(current);
+              const resources: WorkflowResourceRef[] = [];
+              for (const file of files) {
+                resources.push(await activePorts.workflow.stageMedia(current, file, signal));
+                if (cancellation.current?.controller.signal === signal)
+                  await awaitWorkflowCommand(current, signal);
+              }
+              const edited =
+                replacement && resources[0]
+                  ? {
+                      ...plan,
+                      rows: plan.rows.map((row) =>
+                        row.id === replacement.rowID
+                          ? {
+                              ...row,
+                              cells: [
+                                ...row.cells.filter((cell) =>
+                                  replacement.artifactID
+                                    ? cell.artifactId !== replacement.artifactID
+                                    : cell.sourceId !== replacement.sourceID ||
+                                      Boolean(cell.artifactId),
+                                ),
+                                { sourceId: replacement.sourceID, artifactId: resources[0]!.id },
+                              ],
+                            }
+                          : row,
+                      ),
+                    }
+                  : plan;
+              return activePorts.workflow.editComparisons(
+                current,
+                {
+                  action: "configure",
+                  plan: edited,
+                  attachments: resources.map((resource, order) => ({
+                    resource,
+                    kind: "comparison",
+                    purpose: "comparison",
+                    order,
+                  })),
+                },
+                commandID,
+                signal,
+              );
+            },
+            screenshotCommandCallbacks(false, "comparison"),
+          ),
+      },
       view: {
         revision: state.screenshots.revision,
         status: screenshotStatus,
-        plan: state.screenshots.value,
+        activeAction:
+          screenshotStatus === "running"
+            ? currentScreenshotCommand?.action || screenshotLocalAction
+            : null,
+        plan: workflowView.current?.continuation.comparisonRestorePending
+          ? null
+          : state.screenshots.value,
         artifacts: workflowView.current?.media
           ? {
               ...workflowView.current.media,
@@ -4104,13 +4545,17 @@ export function ReleaseSessionProvider({
             }
           : null,
         workflowMode: Boolean(workflowView.current),
+        autoLoadPlan:
+          ordinaryMediaGoal?.available === true &&
+          (requirements.needsImages ||
+            Boolean(workflowView.current?.continuation.comparisonRestorePending)),
         selections: state.screenshots.selections,
         finalSelectionArtifactIDs: selectedScreenshotIDs,
         previewImage: state.screenshots.previewImage,
         previewProcessing: state.screenshots.previewProcessing,
         previewTimestampSeconds: state.screenshots.previewTimestampSeconds,
         staleReason: state.screenshots.staleReason,
-        mutationBlockedReason: screenshotMutationBlockedReason,
+        mutationBlockedReason: screenshotMutationBlockedReason || ordinaryMediaReason,
         error: screenshotError,
       },
       load: loadScreenshotPlan,
@@ -4251,16 +4696,26 @@ export function ReleaseSessionProvider({
       view: {
         revision: state.descriptions.revision,
         status: workflowView.status,
-        artifact: workflowView.current?.descriptions || null,
-        rawByGroup: state.descriptions.rawByGroup,
-        renderedByGroup: state.descriptions.renderedByGroup,
-        dirtyGroups: state.descriptions.dirtyGroups,
+        artifact: descriptionSet || null,
+        rawByGroup,
+        renderedByGroup,
+        unmatchedDrafts,
         staleReason: state.descriptions.staleReason,
         notice: state.descriptions.notice,
         error: workflowView.failure?.Message || state.descriptions.error,
       },
       load: loadDescriptions,
-      edit: (groupKey, raw) => dispatch({ type: "description_edited", groupKey, raw }),
+      edit: (groupKey, raw) => {
+        const editor = descriptionEditors.get(groupKey.trim());
+        if (editor) {
+          dispatch({
+            type: "description_edited",
+            draftKey: editor.draftKey,
+            draft: { groupKey, trackerIds: editor.group.trackerIds || [], raw },
+          });
+        }
+      },
+      discardDraft: (draftKey) => dispatch({ type: "description_draft_cleared", draftKey }),
       render: renderDescription,
       save: (groupKey) => saveDescription(groupKey, false),
       reset: (groupKey) => saveDescription(groupKey, true),
@@ -4271,6 +4726,7 @@ export function ReleaseSessionProvider({
         selectedTrackers: state.selectedTrackers,
         projections: workflowView.current?.projections || null,
         questionnaireDirty,
+        uploadBlockedReason,
         workflowBusy: Boolean(controllers.current.workflow),
         options: uploadOptions,
         liveTest,
@@ -4279,6 +4735,7 @@ export function ReleaseSessionProvider({
         uploadStatus: workflowUploadStatus,
         dryRunResult: workflowView.current?.dryRun || null,
         result: workflowView.current?.uploadResult || null,
+        clientRetryResults: workflowView.current?.clientRetryResults || [],
         trackerOutcomes: workflowView.current?.continuation?.trackerOutcomes || [],
         submissionExclusions: workflowView.current?.workflow.submissionExclusions || [],
         error: workflowView.failure?.Message || workflowView.error || state.uploadError || "",
@@ -4333,23 +4790,7 @@ export function ReleaseSessionProvider({
           ),
         );
       },
-      retryClientInjection: async () => {
-        if (!mutationsAllowed) return false;
-        const result = workflowView.current?.uploadResult;
-        const trackerIDs = (result?.results || [])
-          .filter(canRetryClientInjection)
-          .map((item) => item.trackerId);
-        if (!result || trackerIDs.length === 0) return false;
-        return runBackendWorkflow((current, commandID, signal) =>
-          activePorts.workflow.retryClientInjections(
-            current,
-            { id: result.id, revision: result.revision },
-            trackerIDs,
-            commandID,
-            signal,
-          ),
-        );
-      },
+      retryClientInjection: retryClientInjections,
     },
   };
 

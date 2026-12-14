@@ -66,69 +66,71 @@ func descriptorPolicyFingerprint(descriptor Descriptor) (api.WorkflowFingerprint
 	rules := safeRuleFingerprint(descriptor.Rules)
 	authPolicy := safeAuthPolicyFingerprint(descriptor.AuthPolicy)
 	fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
-		Name              string
-		Family            Family
-		ProjectorVersion  string
-		SearchContract    string
-		TitleSearchPolicy string
-		ReleaseNamePolicy string
-		NameConfirmation  ReleaseNameConfirmationMode
-		MovieYearProvider api.IdentityProvider
-		TitleProvider     api.IdentityProvider
-		UploadContentMode UploadContentMode
-		CategoryPolicies  map[api.CanonicalCategory]CategoryPolicy
-		WorkflowMedia     *WorkflowMediaRequirements
-		Rules             *ruleFingerprint
-		ValidationPolicy  string
-		RuleContract      string
-		Artifact          *ArtifactPolicy
-		DataPolicy        *DataLookupPolicy
-		BannedGroups      []string
-		BannedPolicy      *BannedGroupPolicy
-		Metadata          *TrackerMetadataPolicy
-		UploadArtifact    *UploadArtifactPolicy
-		DupePolicy        *DupePolicy
-		AudioPolicy       *AudioPolicy
-		ImageHost         *ImageHostPolicy
-		TorrentIdentity   *TorrentIdentityPolicy
-		ClaimPolicy       *ClaimPolicy
-		AuthCapability    *api.TrackerAuthCapability
-		AuthPolicy        *authPolicyFingerprint
-		HasAPIKeyResolver bool
-		MetadataLocale    string
-		DescriptionGroup  string
+		Name                string
+		Family              Family
+		ProjectorVersion    string
+		SearchContract      string
+		TitleSearchPolicy   string
+		ReleaseNameContract string
+		ReleaseNamePolicy   string
+		NameConfirmation    ReleaseNameConfirmationMode
+		MovieYearProvider   api.IdentityProvider
+		TitleProvider       api.IdentityProvider
+		UploadContentMode   UploadContentMode
+		CategoryPolicies    map[api.CanonicalCategory]CategoryPolicy
+		WorkflowMedia       *WorkflowMediaRequirements
+		Rules               *ruleFingerprint
+		ValidationPolicy    string
+		RuleContract        string
+		Artifact            *ArtifactPolicy
+		DataPolicy          *DataLookupPolicy
+		BannedGroups        []string
+		BannedPolicy        *BannedGroupPolicy
+		Metadata            *TrackerMetadataPolicy
+		UploadArtifact      *UploadArtifactPolicy
+		DupePolicy          *DupePolicy
+		AudioPolicy         *AudioPolicy
+		ImageHost           *ImageHostPolicy
+		TorrentIdentity     *TorrentIdentityPolicy
+		ClaimPolicy         *ClaimPolicy
+		AuthCapability      *api.TrackerAuthCapability
+		AuthPolicy          *authPolicyFingerprint
+		HasAPIKeyResolver   bool
+		MetadataLocale      string
+		DescriptionGroup    string
 	}{
-		Name:              descriptor.Name,
-		Family:            descriptor.Family,
-		ProjectorVersion:  descriptor.ProjectorVersion,
-		SearchContract:    DuplicateSearchContractID,
-		TitleSearchPolicy: titleSearchID,
-		ReleaseNamePolicy: descriptor.ReleaseNamePolicy.ID,
-		NameConfirmation:  descriptor.ReleaseNamePolicy.Confirmation,
-		MovieYearProvider: descriptor.ReleaseNamePolicy.MovieYearProvider,
-		TitleProvider:     descriptor.ReleaseNamePolicy.TitleProvider,
-		UploadContentMode: descriptor.UploadContentMode,
-		CategoryPolicies:  descriptor.CategoryPolicies,
-		WorkflowMedia:     descriptor.WorkflowMedia,
-		Rules:             rules,
-		ValidationPolicy:  descriptor.Validation.ID,
-		RuleContract:      ValidationContractID,
-		Artifact:          descriptor.Artifact,
-		DataPolicy:        descriptor.DataPolicy,
-		BannedGroups:      slices.Clone(descriptor.BannedGroups),
-		BannedPolicy:      descriptor.BannedPolicy,
-		Metadata:          descriptor.Metadata,
-		UploadArtifact:    descriptor.UploadArtifact,
-		DupePolicy:        descriptor.DupePolicy,
-		AudioPolicy:       descriptor.AudioPolicy,
-		ImageHost:         descriptor.ImageHost,
-		TorrentIdentity:   descriptor.TorrentIdentity,
-		ClaimPolicy:       descriptor.ClaimPolicy,
-		AuthCapability:    descriptor.AuthCapability,
-		AuthPolicy:        authPolicy,
-		HasAPIKeyResolver: descriptor.AuthPolicy != nil && descriptor.AuthPolicy.ResolveAPIKey != nil,
-		MetadataLocale:    descriptor.MetadataLocale,
-		DescriptionGroup:  descriptor.DescriptionGroup,
+		Name:                descriptor.Name,
+		Family:              descriptor.Family,
+		ProjectorVersion:    descriptor.ProjectorVersion,
+		SearchContract:      DuplicateSearchContractID,
+		TitleSearchPolicy:   titleSearchID,
+		ReleaseNameContract: ReleaseNameContractID,
+		ReleaseNamePolicy:   descriptor.ReleaseNamePolicy.ID,
+		NameConfirmation:    descriptor.ReleaseNamePolicy.Confirmation,
+		MovieYearProvider:   descriptor.ReleaseNamePolicy.MovieYearProvider,
+		TitleProvider:       descriptor.ReleaseNamePolicy.TitleProvider,
+		UploadContentMode:   descriptor.UploadContentMode,
+		CategoryPolicies:    descriptor.CategoryPolicies,
+		WorkflowMedia:       descriptor.WorkflowMedia,
+		Rules:               rules,
+		ValidationPolicy:    descriptor.Validation.ID,
+		RuleContract:        ValidationContractID,
+		Artifact:            descriptor.Artifact,
+		DataPolicy:          descriptor.DataPolicy,
+		BannedGroups:        slices.Clone(descriptor.BannedGroups),
+		BannedPolicy:        descriptor.BannedPolicy,
+		Metadata:            descriptor.Metadata,
+		UploadArtifact:      descriptor.UploadArtifact,
+		DupePolicy:          descriptor.DupePolicy,
+		AudioPolicy:         descriptor.AudioPolicy,
+		ImageHost:           descriptor.ImageHost,
+		TorrentIdentity:     descriptor.TorrentIdentity,
+		ClaimPolicy:         descriptor.ClaimPolicy,
+		AuthCapability:      descriptor.AuthCapability,
+		AuthPolicy:          authPolicy,
+		HasAPIKeyResolver:   descriptor.AuthPolicy != nil && descriptor.AuthPolicy.ResolveAPIKey != nil,
+		MetadataLocale:      descriptor.MetadataLocale,
+		DescriptionGroup:    descriptor.DescriptionGroup,
 	})
 	if err != nil {
 		return "", fmt.Errorf("tracker policy fingerprint: %w", err)
@@ -156,6 +158,8 @@ type ruleFingerprint struct {
 	BlockGroups              []string
 	BlockGroupUnlessType     map[string][]string
 	RequireSceneNFO          bool
+	BlockPostFinaleEpisodes  bool
+	RequirePackAtFinale      bool
 }
 
 func safeRuleFingerprint(rules *RuleSet) *ruleFingerprint {
@@ -182,6 +186,8 @@ func safeRuleFingerprint(rules *RuleSet) *ruleFingerprint {
 		BlockGroups:              slices.Clone(rules.BlockGroups),
 		BlockGroupUnlessType:     rules.BlockGroupUnlessType,
 		RequireSceneNFO:          rules.RequireSceneNFO,
+		BlockPostFinaleEpisodes:  rules.BlockPostFinaleEpisodes,
+		RequirePackAtFinale:      rules.RequirePackAtFinale,
 	}
 }
 

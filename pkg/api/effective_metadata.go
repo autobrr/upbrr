@@ -156,6 +156,10 @@ type MediaTrackFacts struct {
 	BitDepth int `json:",omitempty"`
 	// ChannelsKnown distinguishes an exact positive count from a partial channel value.
 	ChannelsKnown bool `json:",omitempty"`
+	// MediaInfoTagsInspected separates an absent native tag from unavailable evidence.
+	MediaInfoTagsInspected bool   `json:",omitempty"`
+	MediaInfoLanguageTag   string `json:",omitempty"`
+	ForcedKnown            bool   `json:",omitempty"`
 }
 
 // ManualLanguageFacts contains the resolved manual lists used in generated descriptions.

@@ -4,6 +4,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -16,6 +17,46 @@ import (
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
 	"github.com/autobrr/upbrr/pkg/api"
 )
+
+func TestDescriptionReuseUpgradeCapturesDefaultsBeforeNextSave(t *testing.T) {
+	t.Parallel()
+	rawDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rawDB.Close() })
+	ctx := t.Context()
+	prior := slices.DeleteFunc(slices.Clone(migrationRegistry), func(step migrationStep) bool {
+		return !slices.Contains([]string{baselineMigrationID, "2026_09_add_active_input", "2026_09_add_reusable_descriptions"}, step.id)
+	})
+	if err := migrateContextWithRegistry(ctx, rawDB, prior); err != nil {
+		t.Fatal(err)
+	}
+	repo := &SQLiteRepository{db: rawDB}
+	if err := repo.SaveConfigSection(ctx, "Description", map[string]string{"CustomSignature": "Previous signature"}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(reusableDescriptionForTest("a", "Saved text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO description_reusable VALUES ('sample.mkv', ?)`, string(record)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(rawDB); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SaveConfigSection(ctx, "Description", map[string]string{"CustomSignature": "New signature"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(rawDB); err != nil {
+		t.Fatal(err)
+	}
+	old, err := repo.LoadLegacyDescriptionDefaults(ctx)
+	if err != nil || string(old) != `{"CustomSignature":"Previous signature"}` {
+		t.Fatalf("legacy description settings = %s, err=%v", old, err)
+	}
+}
 
 func TestReusableDescriptionWorkflowStateSaveReplacesSourceRecord(t *testing.T) {
 	t.Parallel()

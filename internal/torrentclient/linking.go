@@ -99,6 +99,7 @@ func (s *Service) prepareLinkStaging(
 	client config.TorrentClientConfig,
 	meta api.ClientSubject,
 	torrent api.TorrentResult,
+	payload []byte,
 ) (linkStagingResult, error) {
 	logger := logging.FromContext(ctx, s.logger)
 	mode := client.LinkingMode()
@@ -128,7 +129,7 @@ func (s *Service) prepareLinkStaging(
 	var torrentPlan torrentLinkPlan
 	if torrentPath := strings.TrimSpace(torrent.Path); torrentPath != "" {
 		logger.Debugf("clients: inspecting injected torrent layout client=%s tracker=%s mode=%s", clientName, tracker, mode)
-		plan, err := buildTorrentLinkPlan(ctx, torrentPath, meta)
+		plan, err := buildTorrentLinkPlan(ctx, torrentPath, meta, payload)
 		if err != nil {
 			if ctx.Err() != nil {
 				return linkStagingResult{}, fmt.Errorf("clients: %s plan %s staging from injected torrent: %w", clientName, mode, err)
@@ -273,14 +274,13 @@ func (s *Service) prepareLinkStaging(
 			Cleanup:         cleanup,
 		}
 		logger.Debugf(
-			"clients: linked torrent staging ready client=%s tracker=%s mode=%s files=%d layout_validated=%t path_mapping=%s save_path=%s",
+			"clients: linked torrent staging ready client=%s tracker=%s mode=%s files=%d layout_validated=%t path_mapping=%s save_path=[REDACTED]",
 			clientName,
 			tracker,
 			mode,
 			result.FileCount,
 			result.LayoutValidated,
 			mappingState,
-			result.SavePath,
 		)
 		return result, nil
 	}
@@ -798,6 +798,84 @@ func qbitSavePathForSource[S ~[]string](meta api.ClientSubject, localPaths S, re
 		return qbitSavePath(filepath.Dir(source)), false, nil
 	}
 	return qbitSavePath(filepath.Dir(mappedSource)), true, nil
+}
+
+// SavePathAuthority binds an unchanged display path to the client that reported it.
+// The fingerprint is private workflow evidence and is omitted from responses.
+func SavePathAuthority(client config.TorrentClientConfig, value string) api.WorkflowFingerprint {
+	proof, _ := api.CanonicalWorkflowFingerprint(struct {
+		Type       string
+		Endpoint   string
+		UsesProxy  bool
+		Username   string
+		LocalPath  config.StringList
+		RemotePath config.StringList
+		SavePath   string
+	}{
+		Type:       strings.ToLower(client.ClientType()),
+		Endpoint:   client.QbitHost(),
+		UsesProxy:  client.UsesQuiProxy(),
+		Username:   strings.TrimSpace(client.QbitUsername()),
+		LocalPath:  client.LocalPath,
+		RemotePath: client.RemotePath,
+		SavePath:   value,
+	})
+	return proof
+}
+
+// HostContentPath maps a client-reported content or save path to this host through the
+// most specific configured remote_path, or keeps it when it is already a local
+// absolute path. Other paths are not reachable here and report false.
+func HostContentPath[S ~[]string](value string, localPaths S, remotePaths S) (string, bool) {
+	remote := normalizeClientContentPath(value)
+	if remote == "" {
+		return "", false
+	}
+	bestSpecificity := -1
+	bestMapped := ""
+	for _, pair := range pathMappingPairs(localPaths, remotePaths) {
+		root := normalizeClientContentPath(pair.remote)
+		if root == "" || len(root) <= bestSpecificity {
+			continue
+		}
+		rel, ok := clientPathBelow(root, remote)
+		if !ok {
+			continue
+		}
+		bestSpecificity = len(root)
+		bestMapped = filepath.Join(pair.local, filepath.FromSlash(rel))
+	}
+	if bestSpecificity >= 0 {
+		return bestMapped, true
+	}
+	local := filepath.FromSlash(remote)
+	// Slash-path cleaning drops the separator from a Windows drive root.
+	if len(local) == 2 && local[1] == ':' && filepath.IsAbs(strings.TrimSpace(value)) {
+		local += string(filepath.Separator)
+	}
+	return local, filepath.IsAbs(local)
+}
+
+// clientPathBelow returns target's slash-relative path under root. Both are
+// cleaned client paths, so the result never contains "..". Windows-style client
+// paths compare without case.
+func clientPathBelow(root string, target string) (string, bool) {
+	if clientContentPathsEqual(root, target) {
+		return ".", true
+	}
+	if root == "/" {
+		rel, ok := strings.CutPrefix(target, "/")
+		return rel, ok && !windowsClientPath(target)
+	}
+	if len(target) <= len(root)+1 || target[len(root)] != '/' {
+		return "", false
+	}
+	head := target[:len(root)]
+	windows := windowsClientPath(root) || windowsClientPath(target)
+	if head != root && (!windows || !strings.EqualFold(head, root)) {
+		return "", false
+	}
+	return target[len(root)+1:], true
 }
 
 // pathMappingPair is one trimmed local_path/remote_path mapping that kept its

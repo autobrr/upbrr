@@ -7,6 +7,7 @@ import {
   act,
   cleanup,
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
@@ -17,11 +18,13 @@ import type { ApplicationInfo, MetadataPreview, PrepareInput } from "../types";
 import { emptyExternalIdentity } from "../utils/canonicalIdentity";
 import type {
   ActiveInputSnapshot,
+  ComparisonInstructions,
   ContinueReleaseWorkflowRequest,
   DescriptionInstructions,
   HDRAnalysisInstructions,
   DupeDecision,
   MediaCaptureInstructions,
+  OpenActiveInputRequest,
   Operation as WorkflowOperationStatus,
   ReleaseWorkflowCurrent,
   TrackerProjectionInstructions,
@@ -36,9 +39,11 @@ import DupeCheckPage from "../pages/dupe_check";
 import TrackerUploadPage from "../pages/tracker_upload";
 import HDRAnalysisPage from "../pages/hdr_analysis";
 import BlurayCandidatesPage from "../pages/bluray_candidates";
+import InputPage from "../pages/input";
 import type { ReleaseSessionPorts } from "./ports";
 import { setAppRequestHandlerForTests } from "../api/client";
 import { productionReleaseSessionPorts } from "./production";
+import { workflowDescriptionScreenshotLimit } from "./projections";
 
 afterEach(() => window.sessionStorage.removeItem("upbrr.cancellingReleaseOperation"));
 
@@ -283,6 +288,8 @@ type WorkflowStageFixtures = Readonly<{
 }>;
 
 type TestWorkflowPorts = ReleaseSessionPorts["workflow"] & WorkflowStageFixtures;
+
+const unboundMediaPlanRevision = -1;
 
 const workflowPorts = (overrides: Partial<TestWorkflowPorts> = {}): TestWorkflowPorts => {
   const currentByWorkflow = new Map<string, ReleaseWorkflowCurrent>();
@@ -602,8 +609,8 @@ const workflowPorts = (overrides: Partial<TestWorkflowPorts> = {}): TestWorkflow
         id: `${workflowID}-media-plan`,
         workflowId: workflowID,
         revision: 1,
-        release: { id: `${workflowID}-release`, revision: 1 },
-        projectionSet: { id: `${workflowID}-projections`, revision: 1 },
+        release: { id: `${workflowID}-release`, revision: unboundMediaPlanRevision },
+        projectionSet: { id: `${workflowID}-projections`, revision: unboundMediaPlanRevision },
         durationSeconds: 120,
         frameRate: 24,
         suggestedSelections: [],
@@ -627,6 +634,12 @@ const workflowPorts = (overrides: Partial<TestWorkflowPorts> = {}): TestWorkflow
       sizeBytes: file.size,
     }),
     attachMedia: async (current) => current,
+    editComparisons: async (current) => current,
+    discoverComparisonSource: async (_current, sourceID) => ({
+      sourceId: sourceID,
+      fingerprint: "discovery",
+      candidates: [],
+    }),
     uploadImages: async (current) => current,
     retryImageHost: async (current) => current,
     removeHostedImages: async (current) => current,
@@ -647,6 +660,21 @@ const workflowPorts = (overrides: Partial<TestWorkflowPorts> = {}): TestWorkflow
     continue: overrides.continue || continueWorkflow,
     create: async (...args) => remember(await configured.create(...args)),
     current: async (...args) => remember(await configured.current(...args)),
+    mediaPlan: async (workflowID, signal) => {
+      const authority = currentByWorkflow.get(workflowID)?.workflow;
+      const plan = await configured.mediaPlan(workflowID, signal);
+      return {
+        ...plan,
+        release:
+          plan.release.revision === unboundMediaPlanRevision && authority?.release
+            ? authority.release
+            : plan.release,
+        projectionSet:
+          plan.projectionSet.revision === unboundMediaPlanRevision && authority?.trackerProjections
+            ? authority.trackerProjections
+            : plan.projectionSet,
+      };
+    },
     prepare: async (...args) => remember(await configured.prepare(...args)),
     selectCandidate: async (...args) => remember(await configured.selectCandidate(...args)),
     replaceFacts: async (...args) => remember(await configured.replaceFacts(...args)),
@@ -654,6 +682,7 @@ const workflowPorts = (overrides: Partial<TestWorkflowPorts> = {}): TestWorkflow
     reorderMedia: async (...args) => remember(await configured.reorderMedia(...args)),
     deleteMedia: async (...args) => remember(await configured.deleteMedia(...args)),
     attachMedia: async (...args) => remember(await configured.attachMedia(...args)),
+    editComparisons: async (...args) => remember(await configured.editComparisons(...args)),
     analyzeHDR: async (...args) => remember(await configured.analyzeHDR(...args)),
     selectHDRComparison: async (...args) => remember(await configured.selectHDRComparison(...args)),
     setHDRAnalysisEnabled: async (...args) =>
@@ -889,6 +918,21 @@ describe("tracker workflow capabilities", () => {
     expect(access.upload.available).toBe(false);
     expect(access.screenshots.available).toBe(false);
     expect(access.descriptions.available).toBe(false);
+    const local = routeAccess(
+      {
+        ...continuation,
+        availableGoals: [
+          ...continuation.availableGoals,
+          { goal: "trackers_projected", available: true },
+        ],
+      },
+      false,
+      { needsImages: true, needsDescriptions: true },
+    );
+    expect(local.screenshots.available).toBe(true);
+    expect(local.menuImages.available).toBe(false);
+    expect(local.uploadedImages.available).toBe(false);
+    expect(local.descriptions.available).toBe(false);
   });
 
   it("opens only applicable pages and keeps tracker-scoped content failures local", () => {
@@ -907,7 +951,8 @@ describe("tracker workflow capabilities", () => {
       })),
     });
     const none = routeAccess(available(), false, { needsImages: false, needsDescriptions: false });
-    expect(none.screenshots.available).toBe(false);
+    expect(none.screenshots.available).toBe(true);
+    expect(none.uploadedImages.available).toBe(false);
     expect(none.descriptions.available).toBe(false);
     expect(none.upload.available).toBe(true);
 
@@ -954,7 +999,7 @@ describe("tracker workflow capabilities", () => {
     expect(noLongerApplicable.duplicates.reasonCode).toBe("operation_active");
     expect(noLongerApplicable.trackerData.reasonCode).toBeUndefined();
     expect(noLongerApplicable.trackerData.reason).toBe("No tracker data is available.");
-    expect(noLongerApplicable.screenshots.reasonCode).toBeUndefined();
+    expect(noLongerApplicable.screenshots.reasonCode).toBe("operation_active");
     expect(noLongerApplicable.uploadedImages.reasonCode).toBeUndefined();
     expect(noLongerApplicable.descriptions.reasonCode).toBeUndefined();
   });
@@ -1914,8 +1959,8 @@ describe("useReleaseSession", () => {
       id: `${workflowID}-media-plan`,
       workflowId: workflowID,
       revision: 1,
-      release: { id: `${workflowID}-release`, revision: 1 },
-      projectionSet: { id: `${workflowID}-projections`, revision: 1 },
+      release: { id: `${workflowID}-release`, revision: unboundMediaPlanRevision },
+      projectionSet: { id: `${workflowID}-projections`, revision: unboundMediaPlanRevision },
       durationSeconds: 120,
       frameRate: 24,
       suggestedSelections: [],
@@ -2146,6 +2191,70 @@ describe("useReleaseSession", () => {
     },
   );
 
+  it.each([false, true])(
+    "excludes expired review_again trackers from failed upload retries, with transient sibling=%s",
+    async (withTransient) => {
+      const workflowID = "workflow-expired-retry";
+      const retained = {
+        ...workflowCurrent(workflowID, 7),
+        uploadResult: {
+          id: "expired-result",
+          revision: 1,
+          results: [
+            {
+              trackerId: "ALPHA",
+              status: "failed",
+              submissionStatus: "failed",
+              failures: [
+                {
+                  failure: {
+                    Code: "confirmation_required",
+                    Operation: "upload_execute",
+                    Recovery: "review_again",
+                  },
+                },
+              ],
+            },
+            ...(withTransient
+              ? [{ trackerId: "TL", status: "failed", submissionStatus: "failed" }]
+              : []),
+          ],
+        },
+      } as unknown as ReleaseWorkflowCurrent;
+      const retryFailedUploads = vi.fn(async () => retained);
+      const { result, unmount } = renderHook(useReleaseSession, {
+        wrapper: wrapperFor(
+          portsFor({
+            resumeWorkflowID: workflowID,
+            workflow: workflowPorts({ current: async () => retained, retryFailedUploads }),
+          }),
+        ),
+      });
+      await waitFor(() => expect(result.current.workflow.view.status).toBe("ready"));
+      await act(async () => {
+        expect(await result.current.upload.retry()).toBe(withTransient);
+        expect(await result.current.workflow.retryFailedUploads()).toBe(withTransient);
+      });
+      if (withTransient) {
+        expect(retryFailedUploads).toHaveBeenCalledTimes(2);
+        for (const call of [1, 2]) {
+          expect(retryFailedUploads).toHaveBeenNthCalledWith(
+            call,
+            expect.anything(),
+            { id: "expired-result", revision: 1 },
+            ["TL"],
+            expect.any(Boolean),
+            expect.any(String),
+            expect.any(AbortSignal),
+          );
+        }
+      } else {
+        expect(retryFailedUploads).not.toHaveBeenCalled();
+      }
+      unmount();
+    },
+  );
+
   it.each([true, false])("blocks retained mutation actions with liveTest=%s", async (liveTest) => {
     const workflowID = "workflow-live-test";
     window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);
@@ -2208,7 +2317,7 @@ describe("useReleaseSession", () => {
           descriptions: {
             questionnaireAnswers: {},
             options: {
-              RunLogLevel: "info",
+              RunLogLevel: "",
               Screens: 0,
               NoSeed: liveTest,
               AudioAnalysis: false,
@@ -3817,7 +3926,7 @@ describe("useReleaseSession", () => {
 
     act(() => result.current.input.changeMetadata({ Title: "Edited title" }));
     expect(result.current.input.view.valueFields).toEqual([{ field: "metadata.title" }]);
-    act(() => result.current.input.changeSourceLookupURL("https://example.invalid/source"));
+    act(() => result.current.input.changeSourceLookupURL("  https://example.invalid/source  "));
     act(() => result.current.input.changeTrackerSourceID("PTP", "123"));
     act(() =>
       result.current.input.changePreparationPolicy({
@@ -4996,7 +5105,6 @@ describe("useReleaseSession", () => {
           await reload();
         });
         expect(editor).toHaveValue("unsaved description");
-        expect(result.current.descriptions.view.dirtyGroups).toEqual(["unit3d"]);
       }
       fireEvent.change(editor, { target: { value: "" } });
       await act(async () => {
@@ -5016,20 +5124,35 @@ describe("useReleaseSession", () => {
     const saveDescriptionOverride = vi
       .fn()
       .mockResolvedValueOnce(withDescription(8, "edited source"));
-    const resetDescriptionOverride = vi
-      .fn()
-      .mockResolvedValueOnce(withDescription(9, "regenerated source"));
+    const regenerated = withDescription(9, "regenerated source");
+    const resetDescriptionOverride = vi.fn().mockResolvedValueOnce({
+      ...regenerated,
+      descriptions: {
+        ...regenerated.descriptions!,
+        descriptions: [
+          { ...regenerated.descriptions!.descriptions[0], trackerIds: ["AITHER", "BLU"] },
+        ],
+      },
+    });
     window.sessionStorage.setItem("upbrr.activeReleaseWorkflow", workflowID);
+    const ports = portsFor({
+      resumeWorkflowID: workflowID,
+      workflow: workflowPorts({
+        current: async () => withDescription(7, "generated source"),
+        saveDescriptionOverride,
+        resetDescriptionOverride,
+      }),
+    });
+    function DescriptionEditor() {
+      const session = useReleaseSession();
+      return <DescriptionBuilderPage facet={session.descriptions} sourcePath="Example.mkv" />;
+    }
     const { result, unmount } = renderHook(useReleaseSession, {
-      wrapper: wrapperFor(
-        portsFor({
-          resumeWorkflowID: workflowID,
-          workflow: workflowPorts({
-            current: async () => withDescription(7, "generated source"),
-            saveDescriptionOverride,
-            resetDescriptionOverride,
-          }),
-        }),
+      wrapper: ({ children }) => (
+        <ReleaseSessionProvider ports={ports}>
+          {children}
+          <DescriptionEditor />
+        </ReleaseSessionProvider>
       ),
     });
 
@@ -5049,8 +5172,16 @@ describe("useReleaseSession", () => {
       "standalone source",
     );
     expect(result.current.descriptions.view.notice).toBe("Description saved.");
+    expect(result.current.descriptions.view.rawByGroup.unit3d).toBeUndefined();
 
-    await act(() => result.current.descriptions.reset("unit3d"));
+    fireEvent.click(screen.getByRole("button", { name: "Expand BLU" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Raw description for BLU" }), {
+      target: { value: "unsaved BLU draft" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Expand AITHER" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reset group AITHER" }));
+    });
 
     expect(resetDescriptionOverride).toHaveBeenCalledWith(
       expect.anything(),
@@ -5063,10 +5194,60 @@ describe("useReleaseSession", () => {
       "regenerated source",
     );
     expect(result.current.descriptions.view.notice).toBe("Description reset.");
+    expect(screen.getByRole("textbox", { name: "Raw description for AITHER, BLU" })).toHaveValue(
+      "regenerated source",
+    );
+    expect(screen.getByRole("textbox", { name: "Unsaved draft for BLU" })).toHaveValue(
+      "unsaved BLU draft",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft for BLU" }));
+    expect(
+      screen.queryByRole("textbox", { name: "Unsaved draft for BLU" }),
+    ).not.toBeInTheDocument();
 
     unmount();
     window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
   });
+
+  it.each(["save", "reset"] as const)(
+    "preserves a newer draft while %s is pending",
+    async (operation) => {
+      const workflowID = "workflow-editing-description";
+      const current = workflowCurrentWithDescriptions(workflowID, 7, "generated source");
+      const pending = createDeferred<ReleaseWorkflowCurrent>();
+      const mutate = vi.fn(() => pending.promise);
+      const { result } = renderHook(useReleaseSession, {
+        wrapper: wrapperFor(
+          portsFor({
+            resumeWorkflowID: workflowID,
+            workflow: workflowPorts({
+              current: async () => current,
+              saveDescriptionOverride: mutate,
+              resetDescriptionOverride: mutate,
+            }),
+          }),
+        ),
+      });
+
+      await waitFor(() => expect(result.current.descriptions.view.artifact?.revision).toBe(7));
+      act(() => result.current.descriptions.edit("unit3d", "first draft"));
+      let completion!: Promise<boolean>;
+      act(() => {
+        completion = result.current.descriptions[operation]("unit3d");
+      });
+      await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+      act(() => result.current.descriptions.edit("unit3d", "newer draft"));
+      await act(async () => {
+        pending.resolve(workflowCurrentWithDescriptions(workflowID, 8, "accepted source"));
+        await completion;
+      });
+
+      expect(result.current.descriptions.view.artifact?.descriptions[0]?.source).toBe(
+        "accepted source",
+      );
+      expect(result.current.descriptions.view.rawByGroup.unit3d).toBe("newer draft");
+    },
+  );
 
   it("renders and saves an unedited description group from its generated source", async () => {
     const workflowID = "workflow-descriptions";
@@ -5231,7 +5412,7 @@ describe("useReleaseSession", () => {
       expect(result.current.descriptions.view.artifact?.descriptions[0]?.source).toBe(
         "edited source",
       );
-      expect(result.current.descriptions.view.dirtyGroups).toEqual([]);
+      expect(result.current.descriptions.view.rawByGroup).toEqual({});
     } finally {
       unmount();
       window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
@@ -5301,7 +5482,7 @@ describe("useReleaseSession", () => {
     window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
   });
 
-  it("reopens and re-verifies the same source for explicit refresh and reset", async () => {
+  it("requests verification reuse only for active metadata corrections", async () => {
     const sourcePath = "C:\\media\\Refresh.Release.2026.mkv";
     let slotRevision = 1;
     let workflowRevision = 2;
@@ -5314,7 +5495,7 @@ describe("useReleaseSession", () => {
       current: async () => serverCurrent,
       continue: continueWorkflow,
     });
-    const open = vi.fn(async (_request) => {
+    const open = vi.fn(async (_request: OpenActiveInputRequest) => {
       slotRevision += 1;
       workflowRevision += 1;
       serverCurrent = workflowCurrentFromPreview(
@@ -5383,6 +5564,24 @@ describe("useReleaseSession", () => {
         }),
       }),
     );
+    expect(open.mock.calls.map(([request]) => request.reuseVerifiedSource)).toEqual([
+      undefined,
+      undefined,
+    ]);
+
+    act(() => result.current.input.changeMetadata({ OriginalLanguage: "fr" }));
+    await act(() => result.current.input.prepare());
+    expect(open.mock.calls[2]?.[0]).toMatchObject({
+      reuseVerifiedSource: true,
+      request: { intent: { correctionPatch: expect.anything() } },
+    });
+
+    act(() => result.current.input.changeMetadata({ OriginalLanguage: "ja" }));
+    await act(() => result.current.input.openSource(sourcePath));
+    expect(open.mock.calls[3]?.[0]).toMatchObject({
+      request: { intent: { correctionPatch: expect.anything() } },
+    });
+    expect(open.mock.calls[3]?.[0].reuseVerifiedSource).toBeUndefined();
     unmount();
   });
 
@@ -5916,6 +6115,54 @@ describe("useReleaseSession", () => {
       expect(await result.current.uploadedImages.upload()).toBe(true);
     });
     expect(uploadImages).toHaveBeenCalledOnce();
+    const hosted = result.current.workflow.view.current!;
+    expect(
+      workflowDescriptionScreenshotLimit({
+        ...hosted,
+        media: {
+          ...hosted.media!,
+          artifacts: [
+            ...hosted.media!.artifacts,
+            {
+              id: "main-image",
+              kind: "comparison",
+              purpose: "comparison",
+              selected: true,
+              order: 4,
+            },
+            {
+              id: "other-image",
+              kind: "comparison",
+              purpose: "comparison",
+              selected: true,
+              order: 5,
+            },
+          ],
+          comparisons: {
+            imported: true,
+            fingerprint: "7".repeat(64),
+            approvedFingerprint: "7".repeat(64),
+            mainSourceId: "main",
+            reuseMainScreenshots: true,
+            preferences: { count: 1, motionPercent: 0, darkPercent: 0 },
+            sources: [
+              { id: "main", label: "Main", imported: true, overlay: false },
+              { id: "other", label: "Other", imported: true, overlay: false },
+            ],
+            rows: [
+              {
+                id: "row",
+                excluded: false,
+                cells: [
+                  { sourceId: "main", artifactId: "main-image" },
+                  { sourceId: "other", artifactId: "other-image" },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+    ).toBe(0);
     await act(() => result.current.descriptions.load());
     await act(() => result.current.upload.start());
 
@@ -6046,6 +6293,84 @@ describe("useReleaseSession", () => {
 
     unmount();
     window.sessionStorage.removeItem("upbrr.activeReleaseWorkflow");
+  });
+
+  it("submits the override entered for the newly typed source path", async () => {
+    const firstPath = "C:\\media\\First.mkv";
+    const nextPath = "C:\\media\\Next.mkv";
+    const firstHash = "0123456789abcdef0123456789abcdef01234567";
+    const nextHash = "fedcba9876543210fedcba9876543210fedcba98";
+    const base = workflowCurrent("workflow-first", 2);
+    const facts = base.factInstructions!;
+    const current = workflowCurrentFromPreview(
+      {
+        ...base,
+        factInstructions: {
+          ...facts,
+          instructions: { ...facts.instructions, SourceLookup: firstHash },
+        },
+      },
+      preview(firstPath, 1),
+    );
+    const ports = portsFor({
+      activeInput: {
+        get: async () => ({
+          state: "active",
+          revision: 1,
+          inputId: "input-first",
+          sourceVersion: "source-first",
+          current,
+        }),
+      },
+    });
+    const open = vi.spyOn(ports.activeInput, "open");
+
+    function Input() {
+      return (
+        <InputPage
+          facet={useReleaseSession().input}
+          sourcePathHistory={[]}
+          handleBrowseFile={vi.fn()}
+          handleBrowseFolder={vi.fn()}
+          trackerUploadItems={[]}
+          showExternalIDInputUI={false}
+          setLightboxImage={vi.fn()}
+          setLightboxAlt={vi.fn()}
+          trackerIconSrcByName={{}}
+        />
+      );
+    }
+
+    render(<Input />, { wrapper: wrapperFor(ports) });
+    const lookup = screen.getByLabelText(/Site URL override/);
+    const path = screen.getByLabelText("Source path");
+    await waitFor(() => expect(lookup).toHaveValue(firstHash));
+
+    fireEvent.change(path, { target: { value: nextPath } });
+    expect(lookup).toHaveValue("");
+    fireEvent.change(lookup, { target: { value: nextHash } });
+    fireEvent.change(path, { target: { value: firstPath } });
+    expect(lookup).toHaveValue(firstHash);
+    fireEvent.change(path, { target: { value: nextPath } });
+    expect(lookup).toHaveValue("");
+    fireEvent.change(lookup, { target: { value: nextHash } });
+    fireEvent.click(screen.getByRole("button", { name: "Fetch metadata" }));
+
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: expect.objectContaining({
+            intent: expect.objectContaining({
+              preparation: expect.objectContaining({
+                SourcePath: nextPath,
+                Instructions: expect.objectContaining({ SourceLookup: nextHash }),
+              }),
+            }),
+          }),
+        }),
+        expect.any(AbortSignal),
+      ),
+    );
   });
 
   it("keeps manual path typing as an unselected draft", () => {
@@ -7888,7 +8213,7 @@ describe("useReleaseSession", () => {
     await act(() => result.current.input.prepare());
     expect(result.current.upload.view.selectedTrackers).toEqual([]);
     expect(result.current.upload.view.options.noSeed).toBe(false);
-    expect(result.current.upload.view.options.runLogLevel).toBe("info");
+    expect(result.current.upload.view.options.runLogLevel).toBe("");
     expect(result.current.duplicates.view.questionnaireAnswers).toEqual({});
   });
 
@@ -8083,6 +8408,103 @@ describe("useReleaseSession", () => {
       expect.any(AbortSignal),
     );
     expect(result.current.screenshots.view.error).toBe("");
+  });
+
+  it.each([
+    ["uses an adoption for the same tracker projection", "media"],
+    ["ignores a plan for an older tracker projection", "browser"],
+    ["ignores a plan for an older duplicate decision", "duplicates"],
+    ["ignores a plan for a newer projection the browser hasn't received", "server"],
+    ["ignores a plan for a newer workflow revision the browser hasn't received", "server revision"],
+  ])("%s when authority advances during the plan request", async (_, change) => {
+    const projectionChanged = change === "browser";
+    const serverChanged = change.startsWith("server");
+    const sourcePath = "C:\\media\\Example";
+    const plan = {
+      ...(await workflowPorts().mediaPlan("workflow-new", new AbortController().signal)),
+      autoAdoptSavedImages: true,
+      savedTrackerImages: [
+        { trackerId: "AITHER", host: "imgbb", url: "https://images.example.invalid/saved.png" },
+      ],
+    };
+    const pending = createDeferred<typeof plan>();
+    const captureMedia = vi.fn(async (current: ReleaseWorkflowCurrent) => current);
+    const analyzeAudio = async (
+      current: ReleaseWorkflowCurrent,
+    ): Promise<ReleaseWorkflowCurrent> => {
+      const revision = current.workflow.revision + 1;
+      const media = { id: "adopted-media", revision };
+      const projectionSet = projectionChanged
+        ? { id: "new-projections", revision }
+        : current.workflow.trackerProjections!;
+      return {
+        ...current,
+        workflow: {
+          ...current.workflow,
+          revision,
+          media,
+          trackerProjections: projectionSet,
+          ...(change === "duplicates" && { dupes: { id: "new-dupes", revision } }),
+        },
+        media: {
+          ...media,
+          savedImagePlanId: change === "media" ? plan.id : undefined,
+          workflowId: current.workflow.id,
+          release: current.workflow.release!,
+          releaseRef: { SourcePath: sourcePath, Generation: 1 },
+          projectionSet,
+          captureFingerprint: "5".repeat(64),
+          requirementsFingerprint: "6".repeat(64),
+          imageRequirementsPrepared: false,
+          artifacts: [],
+          status: "completed",
+          createdAt: plan.createdAt,
+        },
+      };
+    };
+    const { result } = renderHook(useReleaseSession, {
+      wrapper: wrapperFor(
+        portsFor({
+          workflow: workflowPorts({ mediaPlan: () => pending.promise, analyzeAudio, captureMedia }),
+        }),
+      ),
+    });
+    await selectAndPrepare(result, sourcePath);
+    const browserRevision = result.current.workflow.view.current!.workflow.revision;
+    let load!: Promise<boolean>;
+    act(() => {
+      load = result.current.screenshots.load();
+    });
+    if (!serverChanged) {
+      await act(() =>
+        result.current.audioAnalysis.generate({
+          resourceID: "resource-one",
+          selection: "primary",
+          trackIDs: ["audio-main"],
+          variants: ["waveform"],
+        }),
+      );
+    }
+    expect(result.current.workflow.view.current?.media?.savedImagePlanId).toBe(
+      change === "media" ? plan.id : undefined,
+    );
+    pending.resolve({
+      ...plan,
+      revision: change === "server revision" ? browserRevision + 1 : browserRevision,
+      ...(change === "server" && {
+        projectionSet: { id: "server-new-projections", revision: browserRevision },
+      }),
+    });
+    await act(async () => expect(await load).toBe(change === "media"));
+    expect(captureMedia).not.toHaveBeenCalled();
+    expect(result.current.screenshots.view.plan?.SavedImagePlanID).toBe(
+      change === "media" ? plan.id : undefined,
+    );
+    expect(result.current.screenshots.view.error).toBe(
+      serverChanged
+        ? "The prepared release or eligible trackers changed. Load suggestions again."
+        : "",
+    );
   });
 
   it.each(["initial", "externally observed", "newer cancellation"])(
@@ -8537,8 +8959,8 @@ describe("useReleaseSession", () => {
               id: "media-plan-1",
               workflowId: workflowID,
               revision: 4,
-              release: { id: "release-1", revision: 1 },
-              projectionSet: { id: "projections-1", revision: 1 },
+              release: { id: "release-1", revision: unboundMediaPlanRevision },
+              projectionSet: { id: "projections-1", revision: unboundMediaPlanRevision },
               durationSeconds: 60,
               frameRate: 24,
               discType: "BDMV",
@@ -9337,94 +9759,104 @@ describe("useReleaseSession", () => {
     },
   );
 
-  it("binds explicit staff-token confirmation to the current duplicate assessment", async () => {
-    const fixture = workflowPorts();
-    const checkDuplicates = vi.fn(
-      async (
-        current: ReleaseWorkflowCurrent,
-        skipRemote: boolean,
-        idempotencyKey: string,
-        signal: AbortSignal,
-      ) => {
-        const checked = await fixture.checkDuplicates(current, skipRemote, idempotencyKey, signal);
-        return {
-          ...checked,
-          dupes: {
-            ...checked.dupes!,
-            status: "blocked",
-            id: "token-assessment",
-            results: [
-              {
-                trackerId: "AITHER",
-                requiresStaffToken: true,
-                uploadReleaseName: "Example.Release.2026.1080p-GRP",
-                matches: [],
-                search: {
-                  complete: false,
-                  pages: 2,
-                  candidateCount: 0,
-                  scope: "work_identity",
-                  warnings: ["Search pagination is incomplete."],
+  it.each(["normal", "debug"] as const)(
+    "binds staff-token authority only for live decisions (%s)",
+    async (executionMode) => {
+      const fixture = workflowPorts();
+      const checkDuplicates = vi.fn(
+        async (
+          current: ReleaseWorkflowCurrent,
+          skipRemote: boolean,
+          idempotencyKey: string,
+          signal: AbortSignal,
+        ) => {
+          const checked = await fixture.checkDuplicates(
+            current,
+            skipRemote,
+            idempotencyKey,
+            signal,
+          );
+          return {
+            ...checked,
+            projections: { ...checked.projections!, executionMode },
+            dupes: {
+              ...checked.dupes!,
+              status: "blocked",
+              id: "token-assessment",
+              results: [
+                {
+                  trackerId: "AITHER",
+                  requiresStaffToken: true,
+                  uploadReleaseName: "Example.Release.2026.1080p-GRP",
+                  matches: [],
+                  search: {
+                    complete: false,
+                    pages: 2,
+                    candidateCount: 0,
+                    scope: "work_identity",
+                    warnings: ["Search pagination is incomplete."],
+                  },
+                  decision: "pending",
+                  status: "blocked",
                 },
-                decision: "pending",
-                status: "blocked",
-              },
-            ],
-          } as unknown as NonNullable<ReleaseWorkflowCurrent["dupes"]>,
-        };
-      },
-    );
-    const decideDuplicates = vi.fn(
-      async (current: ReleaseWorkflowCurrent): Promise<ReleaseWorkflowCurrent> => ({
-        ...current,
-        dupes: {
-          ...current.dupes!,
-          status: "completed",
-          results: current.dupes!.results.map((result) => ({
-            ...result,
-            decision: "ignored",
-            status: "completed",
-          })),
+              ],
+            } as unknown as NonNullable<ReleaseWorkflowCurrent["dupes"]>,
+          };
         },
-      }),
-    );
-    const workflow = workflowPorts({ checkDuplicates, decideDuplicates });
-    const continueRequest = vi.spyOn(workflow, "continue");
-    const { result } = renderHook(useReleaseSession, {
-      wrapper: wrapperFor(portsFor({ workflow })),
-    });
-
-    act(() => result.current.input.selectSource("C:\\media\\Example Release"));
-    act(() => result.current.duplicates.chooseTrackers(["AITHER"]));
-    await act(() => result.current.input.prepare());
-    await act(() => result.current.duplicates.run());
-
-    act(() => result.current.duplicates.setIgnored("AITHER", true));
-    await waitFor(() =>
-      expect(decideDuplicates).toHaveBeenCalledWith(
-        expect.anything(),
-        { AITHER: "ignored" },
-        expect.any(String),
-        expect.any(AbortSignal),
-      ),
-    );
-    await waitFor(() =>
-      expect(continueRequest).toHaveBeenCalledWith(
-        expect.objectContaining({
-          intent: expect.objectContaining({
-            staffTokenConfirmations: { AITHER: "token-assessment" },
-          }),
-        }),
-        expect.any(AbortSignal),
-      ),
-    );
-    await waitFor(() => {
-      expect(result.current.workflow.view.current?.dupes?.status).toBe("completed");
-      expect(result.current.workflow.view.current?.dupes?.results[0]).toEqual(
-        expect.objectContaining({ decision: "ignored", status: "completed" }),
       );
-    });
-  });
+      const decideDuplicates = vi.fn(
+        async (current: ReleaseWorkflowCurrent): Promise<ReleaseWorkflowCurrent> => ({
+          ...current,
+          dupes: {
+            ...current.dupes!,
+            status: "completed",
+            results: current.dupes!.results.map((result) => ({
+              ...result,
+              decision: "ignored",
+              status: "completed",
+            })),
+          },
+        }),
+      );
+      const workflow = workflowPorts({ checkDuplicates, decideDuplicates });
+      const continueRequest = vi.spyOn(workflow, "continue");
+      const { result } = renderHook(useReleaseSession, {
+        wrapper: wrapperFor(portsFor({ workflow })),
+      });
+
+      act(() => result.current.input.selectSource("C:\\media\\Example Release"));
+      act(() => result.current.duplicates.chooseTrackers(["AITHER"]));
+      await act(() => result.current.input.prepare());
+      await act(() => result.current.duplicates.run());
+
+      act(() => result.current.duplicates.setIgnored("AITHER", true));
+      await waitFor(() =>
+        expect(decideDuplicates).toHaveBeenCalledWith(
+          expect.anything(),
+          { AITHER: "ignored" },
+          expect.any(String),
+          expect.any(AbortSignal),
+        ),
+      );
+      await waitFor(() =>
+        expect(continueRequest).toHaveBeenCalledWith(
+          expect.objectContaining({
+            intent: expect.objectContaining({
+              staffTokenConfirmations:
+                executionMode === "debug" ? undefined : { AITHER: "token-assessment" },
+            }),
+          }),
+          expect.any(AbortSignal),
+        ),
+      );
+      await waitFor(() => {
+        expect(result.current.workflow.view.current?.dupes?.status).toBe("completed");
+        expect(result.current.workflow.view.current?.dupes?.results[0]).toEqual(
+          expect.objectContaining({ decision: "ignored", status: "completed" }),
+        );
+      });
+    },
+  );
 
   it("checks dupes before name review and acknowledges the tracker name without rechecking", async () => {
     const fixture = workflowPorts();
@@ -9660,6 +10092,310 @@ describe("useReleaseSession", () => {
 });
 
 describe("saved-image plan authority", () => {
+  const comparisonMedia = (
+    current: ReleaseWorkflowCurrent,
+    imported: boolean,
+  ): NonNullable<ReleaseWorkflowCurrent["media"]> => ({
+    id: "retained-media",
+    workflowId: current.workflow.id,
+    revision: 8,
+    release: current.workflow.release!,
+    releaseRef: { SourcePath: current.release!.release.Source.SourcePath, Generation: 1 },
+    projectionSet: { id: "projections-1", revision: 1 },
+    captureFingerprint: "capture",
+    requirementsFingerprint: "requirements",
+    imageRequirementsPrepared: false,
+    artifacts: [],
+    status: "completed",
+    createdAt: "2026-11-13T00:00:00Z",
+    comparisons: {
+      imported,
+      sources: ["Source", "Encode"].map((label, index) => ({
+        id: String(index + 1),
+        label,
+        imported,
+        overlay: false,
+      })),
+      rows: [],
+      mainSourceId: "1",
+      reuseMainScreenshots: false,
+      preferences: { count: 1, darkPercent: 0, motionPercent: 0 },
+      fingerprint: "restored-content",
+    },
+  });
+
+  it("scopes comparison errors to the active command after a successful preview", async () => {
+    const previewRequest = vi.fn();
+    const prepared = workflowCurrentFromPreview(
+      workflowCurrent("comparison-preview", 8),
+      preview("Example.mkv", 1),
+    );
+    const current: ReleaseWorkflowCurrent = {
+      ...prepared,
+      workflow: { ...prepared.workflow, media: { id: "retained-media", revision: 8 } },
+      media: comparisonMedia(prepared, false),
+    };
+    const failure = {
+      Code: "invalid_input",
+      Operation: "media",
+      Message: "Correct the comparison mapping.",
+      Recovery: "edit_input",
+    };
+    const pendingEdit = createDeferred<void>();
+    const { result } = renderHook(useReleaseSession, {
+      wrapper: wrapperFor(
+        portsFor({
+          resumeWorkflowID: current.workflow.id,
+          workflow: workflowPorts({
+            current: async () => current,
+            editComparisons: async () => {
+              await pendingEdit.promise;
+              throw { failure };
+            },
+            previewFrame: async (
+              value,
+              _disc,
+              seconds,
+              _command,
+              _signal,
+              sourceID,
+              step,
+              from,
+            ) => {
+              previewRequest(seconds, step, from);
+              return {
+                id: "preview",
+                workflowId: value.workflow.id,
+                workflowRevision: value.workflow.revision,
+                release: value.workflow.release!,
+                timestampSeconds: 1.04,
+                comparisonSourceId: sourceID,
+                contentUrl: "/preview.png",
+                expiresAt: "2026-11-13T01:00:00Z",
+              };
+            },
+          }),
+        }),
+      ),
+    });
+    await waitFor(() => expect(result.current.screenshots.comparisons.view.plan).not.toBeNull());
+    let edit: Promise<boolean>;
+    act(() => {
+      edit = result.current.screenshots.comparisons.edit({
+        action: "configure",
+        plan: current.media!.comparisons!,
+      });
+    });
+    await waitFor(() => expect(result.current.screenshots.view.activeAction).toBe("comparison"));
+    expect(result.current.screenshots.view.status).toBe("running");
+    expect(result.current.screenshots.comparisons.view.busy).toBe(true);
+    await act(async () => {
+      pendingEdit.resolve();
+      expect(await edit!).toBe(false);
+    });
+    expect(result.current.screenshots.comparisons.view.error).toBe(failure.Message);
+    await act(async () => {
+      expect(await result.current.screenshots.comparisons.preview("1", 1.01, 1)).not.toBeNull();
+    });
+    expect(previewRequest.mock.calls).toEqual([[1.01, 1, undefined]]);
+    expect(result.current.screenshots.comparisons.view.error).toBe("");
+  });
+
+  it.each(["edit", "import"] as const)(
+    "retains comparison errors after context projection for %s",
+    async (action) => {
+      let current = workflowCurrentFromPreview(
+        workflowCurrent(`comparison-projection-${action}`, 7),
+        preview("Example.mkv", 1),
+      );
+      current = { ...current, projections: undefined, media: undefined };
+      const plan = comparisonMedia(current, action === "import").comparisons!;
+      const failure = {
+        Code: "invalid_input",
+        Operation: "media",
+        Message: "Correct the comparison mapping.",
+        Recovery: "edit_input",
+      };
+      const { result } = renderHook(useReleaseSession, {
+        wrapper: wrapperFor(
+          portsFor({
+            resumeWorkflowID: current.workflow.id,
+            workflow: workflowPorts({
+              current: async () => current,
+              continue: async () => {
+                current = { ...current, workflow: { ...current.workflow, revision: 8 } };
+                return current;
+              },
+              editComparisons: async () => {
+                throw { failure };
+              },
+            }),
+          }),
+        ),
+      });
+      await waitFor(() => expect(result.current.workflow.view.current?.workflow.revision).toBe(7));
+      await act(() => result.current.duplicates.chooseTrackers(["HDS"]));
+      await act(async () => {
+        const accepted =
+          action === "edit"
+            ? await result.current.screenshots.comparisons.edit({ action: "configure", plan })
+            : await result.current.screenshots.comparisons.importImages(
+                [new File(["png"], "comparison.png", { type: "image/png" })],
+                plan,
+              );
+        expect(accepted).toBe(false);
+      });
+      expect(result.current.workflow.view.current?.workflow.revision).toBe(8);
+      expect(result.current.screenshots.comparisons.view.error).toBe(failure.Message);
+    },
+  );
+
+  it("replaces only the selected duplicate-mapped imported image", async () => {
+    const prepared = workflowCurrentFromPreview(
+      workflowCurrent("comparison-replacement", 8),
+      preview("Example.mkv", 1),
+    );
+    const media = comparisonMedia(prepared, true);
+    const plan = {
+      ...media.comparisons!,
+      rows: [
+        {
+          id: "row",
+          excluded: false,
+          cells: [
+            { sourceId: "1", artifactId: "first" },
+            { sourceId: "1", artifactId: "second" },
+          ],
+        },
+      ],
+    };
+    const current: ReleaseWorkflowCurrent = {
+      ...prepared,
+      workflow: { ...prepared.workflow, media: { id: "retained-media", revision: 8 } },
+      media: { ...media, comparisons: plan },
+    };
+    const edit = vi.fn<ReleaseSessionPorts["workflow"]["editComparisons"]>(async () => current);
+    const { result } = renderHook(useReleaseSession, {
+      wrapper: wrapperFor(
+        portsFor({
+          resumeWorkflowID: current.workflow.id,
+          workflow: workflowPorts({ current: async () => current, editComparisons: edit }),
+        }),
+      ),
+    });
+    await waitFor(() => expect(result.current.screenshots.comparisons.view.plan).not.toBeNull());
+    await act(() =>
+      result.current.screenshots.comparisons.importImages(
+        [new File(["png"], "replacement.png", { type: "image/png" })],
+        plan,
+        { rowID: "row", sourceID: "1", artifactID: "first" },
+      ),
+    );
+    const instructions = edit.mock.calls[0]?.[1];
+    expect(instructions?.plan.rows[0]?.cells.map((cell) => cell.artifactId)).toEqual([
+      "second",
+      "resource-replacement.png",
+    ]);
+  });
+
+  it("restores comparisons before dupes without ordinary planning or hosting", async () => {
+    const workflowID = "workflow-reopened-comparisons";
+    let current = workflowCurrentFromPreview(
+      workflowCurrent(workflowID, 7),
+      preview("C:\\media\\Example.Release.2026.mkv", 1),
+    );
+    current = {
+      ...current,
+      continuation: {
+        ...current.continuation,
+        comparisonRestorePending: true,
+        availableGoals: [
+          ...current.continuation.availableGoals.filter(
+            (goal) => goal.goal !== "media_ready" && goal.goal !== "trackers_projected",
+          ),
+          { goal: "trackers_projected", available: true },
+          { goal: "media_ready", available: false, reason: "Run duplicate checking first." },
+        ],
+      },
+    };
+    const events: string[] = [];
+    const captureMedia = vi.fn(async (value: ReleaseWorkflowCurrent) => value);
+    const uploadImages = vi.fn(async (value: ReleaseWorkflowCurrent) => value);
+    const baseMediaPlan = workflowPorts().mediaPlan;
+    const continueWorkflow = vi.fn(async (request: ContinueReleaseWorkflowRequest) => {
+      events.push("project");
+      expect(request.goal).toBe("trackers_projected");
+      expect(request.intent.media).toBeUndefined();
+      return current;
+    });
+    const edit = vi.fn(
+      async (_value: ReleaseWorkflowCurrent, instructions: ComparisonInstructions) => {
+        events.push("restore");
+        expect(instructions.action).toBe("restore");
+        expect(instructions.plan.sources).toEqual([]);
+        current = {
+          ...current,
+          workflow: {
+            ...current.workflow,
+            revision: 8,
+            media: { id: "retained-media", revision: 8 },
+          },
+          continuation: { ...current.continuation, comparisonRestorePending: false },
+          media: comparisonMedia(current, true),
+        };
+        return current;
+      },
+    );
+    const ports = portsFor({
+      resumeWorkflowID: workflowID,
+      workflow: workflowPorts({
+        current: async () => current,
+        continue: continueWorkflow,
+        editComparisons: edit,
+        captureMedia,
+        uploadImages,
+        mediaPlan: async (...args) => {
+          events.push("plan");
+          return baseMediaPlan(...args);
+        },
+      }),
+    });
+    function RestoredScreenshots() {
+      const session = useReleaseSession();
+      return (
+        <ScreenshotsPage
+          facet={session.screenshots}
+          setLightboxImage={vi.fn()}
+          setLightboxAlt={vi.fn()}
+        />
+      );
+    }
+    const { result } = renderHook(useReleaseSession, {
+      wrapper: ({ children }) => (
+        <ReleaseSessionProvider ports={ports}>
+          {children}
+          <RestoredScreenshots />
+        </ReleaseSessionProvider>
+      ),
+    });
+    await waitFor(() =>
+      expect(result.current.screenshots.comparisons.view.restorePending).toBe(true),
+    );
+    await act(() => result.current.duplicates.chooseTrackers(["HDS"]));
+    await act(async () => {
+      screen.getByRole("button", { name: "Restore retained comparisons" }).click();
+    });
+    await waitFor(() => expect(result.current.screenshots.comparisons.view.plan).not.toBeNull());
+    expect(events).toEqual(["project", "restore"]);
+    expect(result.current.screenshots.view.plan).toBeNull();
+    expect(
+      result.current.screenshots.comparisons.view.plan?.sources.map((source) => source.label),
+    ).toEqual(["Source", "Encode"]);
+    expect(result.current.screenshots.view.autoLoadPlan).toBe(false);
+    expect(captureMedia).not.toHaveBeenCalled();
+    expect(uploadImages).not.toHaveBeenCalled();
+  });
+
   it.each([
     "metadata refresh",
     "tracker reassessment",
@@ -9685,8 +10421,14 @@ describe("saved-image plan authority", () => {
         id: planID,
         workflowId: workflowID,
         revision: 1,
-        release: { id: "release-one", revision: 1 },
-        projectionSet: { id: "projections-one", revision: 1 },
+        release: externalSnapshot.current?.workflow.release ?? {
+          id: "release-one",
+          revision: unboundMediaPlanRevision,
+        },
+        projectionSet: externalSnapshot.current?.workflow.trackerProjections ?? {
+          id: "projections-one",
+          revision: unboundMediaPlanRevision,
+        },
         durationSeconds: 120,
         frameRate: 24,
         suggestedSelections: [

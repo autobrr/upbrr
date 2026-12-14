@@ -106,7 +106,7 @@ func TestBuildTorrentLinkPlanUsesInjectedSingleFileName(t *testing.T) {
 	torrentPath := filepath.Join(root, "renamed.torrent")
 	writeQbitTestTorrent(t, torrentPath, "Tracker.Name.2026.mkv", map[string]string{"source": source}, false)
 
-	plan, err := buildTorrentLinkPlan(context.Background(), torrentPath, api.ClientSubject{SourcePath: source, FileList: []string{source}})
+	plan, err := buildTorrentLinkPlan(context.Background(), torrentPath, api.ClientSubject{SourcePath: source, FileList: []string{source}}, nil)
 	if err != nil {
 		t.Fatalf("build plan: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestBuildTorrentLinkPlanUsesInjectedMultiFileLayout(t *testing.T) {
 		filepath.Join("Feature", "Tracker.Name.2026.mkv"): source,
 	}, true)
 
-	plan, err := buildTorrentLinkPlan(context.Background(), torrentPath, api.ClientSubject{SourcePath: sourceRoot, FileList: []string{source}})
+	plan, err := buildTorrentLinkPlan(context.Background(), torrentPath, api.ClientSubject{SourcePath: sourceRoot, FileList: []string{source}}, nil)
 	if err != nil {
 		t.Fatalf("build plan: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestBuildTorrentLinkPlanRejectsAmbiguousSizeOnlyMatch(t *testing.T) {
 	torrentPath := filepath.Join(root, "ambiguous.torrent")
 	writeQbitTestTorrent(t, torrentPath, "Renamed.mkv", map[string]string{"source": first}, false)
 
-	_, err := buildTorrentLinkPlan(context.Background(), torrentPath, api.ClientSubject{SourcePath: sourceRoot})
+	_, err := buildTorrentLinkPlan(context.Background(), torrentPath, api.ClientSubject{SourcePath: sourceRoot}, nil)
 	if err == nil || !strings.Contains(err.Error(), "no unique source match") {
 		t.Fatalf("expected ambiguous source mapping error")
 	}
@@ -338,7 +338,7 @@ func TestPrepareLinkStagingReturnsPlannerCancellation(t *testing.T) {
 	}, api.ClientSubject{
 		SourcePath: source,
 		FileList:   []string{source},
-	}, api.TorrentResult{Path: filepath.Join(root, "injected.torrent"), Tracker: "EXAMPLE"})
+	}, api.TorrentResult{Path: filepath.Join(root, "injected.torrent"), Tracker: "EXAMPLE"}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal("expected planner cancellation")
 	}
@@ -362,7 +362,7 @@ func TestPrepareLinkStagingRejectsURLOnlyWhenFallbackDisabled(t *testing.T) {
 	_, err := service.prepareLinkStaging(context.Background(), "qbit", client, api.ClientSubject{
 		SourcePath: source,
 		FileList:   []string{source},
-	}, api.TorrentResult{URL: "https://tracker.example/torrent/1", Tracker: "EXAMPLE"})
+	}, api.TorrentResult{URL: "https://tracker.example/torrent/1", Tracker: "EXAMPLE"}, nil)
 	if err == nil {
 		t.Fatal("expected URL-only layout validation error")
 	}

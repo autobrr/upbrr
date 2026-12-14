@@ -87,15 +87,16 @@ func otwLanguageNamingFailures(subject api.TrackerValidationSubject, meta api.Up
 		return nil
 	}
 	facts := subject.LanguageFacts
+	programmeStatus := trackers.ProgrammeLanguageStatus(subject)
 	count := trackers.KnownProgrammeLanguageCount(facts)
-	if (facts.ProgrammeStatus == api.MetadataEvidenceStatusComplete || facts.ProgrammeStatus == api.MetadataEvidenceStatusPartial) && count >= 3 {
+	if (programmeStatus == api.MetadataEvidenceStatusComplete || programmeStatus == api.MetadataEvidenceStatusPartial) && count >= 3 {
 		return nil
 	}
-	if facts.ProgrammeStatus == api.MetadataEvidenceStatusComplete && facts.AudioAbsent && len(facts.ProgrammeLanguages) == 0 {
+	if programmeStatus == api.MetadataEvidenceStatusComplete && facts.AudioAbsent && len(facts.ProgrammeLanguages) == 0 {
 		return nil
 	}
 	reason := "programme languages, track roles or inspected coverage need review for audio naming"
-	if facts.ProgrammeStatus == api.MetadataEvidenceStatusComplete && count > 0 &&
+	if programmeStatus == api.MetadataEvidenceStatusComplete && count > 0 &&
 		!slices.ContainsFunc(facts.ProgrammeLanguages, func(value string) bool { return !languageutil.IsIdentifiedLanguage(value) }) {
 		return nil
 	}
@@ -184,6 +185,7 @@ func otwNamingFailures(subject api.TrackerValidationSubject, meta api.UploadSubj
 func otwUploadSubject(subject api.TrackerValidationSubject) api.UploadSubject {
 	return api.UploadSubject{
 		SourcePath:        subject.SourcePath,
+		VideoPath:         subject.VideoPath,
 		FileList:          append([]string(nil), subject.FileList...),
 		DiscType:          subject.DiscType,
 		Release:           subject.Release,

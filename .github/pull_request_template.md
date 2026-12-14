@@ -18,7 +18,7 @@ Fixes # (issue)
 
 - [ ] My PR title follows the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/#summary) format (it becomes the squashed commit message)
 - [ ] I have read [CONTRIBUTING.md](https://github.com/autobrr/upbrr/blob/main/CONTRIBUTING.md)
-- [ ] I ran `make precommit`
+- [ ] I ran checks appropriate to the change and listed them above
 - [ ] For CSS changes, I ran `pnpm --dir webui run lint:style`
 
 ## AI disclosure

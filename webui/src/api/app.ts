@@ -8,6 +8,7 @@ import type {
   BrowseDirectoryResponse,
   HistoryEntry,
   HistoryOverview,
+  ConfigMap,
   ImageHostPolicyMetadata,
   TrackerAuthCapability,
   TrackerAuthLoginRequest,
@@ -23,6 +24,9 @@ import type {
   ContinueReleaseWorkflowRequest,
   DeleteReleaseWorkflowMediaRequest,
   FramePreview,
+  EditReleaseWorkflowComparisonsRequest,
+  DiscoverReleaseWorkflowComparisonSourceRequest,
+  ComparisonSourceDiscovery,
   InvalidateReleaseWorkflowTrackersRequest,
   MediaPlan,
   OpenActiveInputRequest,
@@ -230,8 +234,26 @@ export const releaseWorkflowClient = {
     requestApp<ReleaseWorkflowCurrent>("ReorderReleaseWorkflowMedia", command, { signal }),
   mediaPlan: (workflowID: string, signal?: AbortSignal) =>
     requestApp<MediaPlan>("GetReleaseWorkflowMediaPlan", { workflowId: workflowID }, { signal }),
-  previewFrame: (command: PreviewReleaseWorkflowFrameRequest, signal?: AbortSignal) =>
-    requestApp<FramePreview>("PreviewReleaseWorkflowFrame", command, { signal }),
+  previewFrame: (
+    command: PreviewReleaseWorkflowFrameRequest,
+    signal?: AbortSignal,
+    startingPreviewID?: string,
+  ) =>
+    requestApp<FramePreview>(
+      "PreviewReleaseWorkflowFrame" +
+        (startingPreviewID ? "?" + new URLSearchParams({ previewId: startingPreviewID }) : ""),
+      command,
+      { signal },
+    ),
+  editComparisons: (command: EditReleaseWorkflowComparisonsRequest, signal?: AbortSignal) =>
+    requestApp<ReleaseWorkflowCurrent>("EditReleaseWorkflowComparisons", command, { signal }),
+  discoverComparisonSource: (
+    command: DiscoverReleaseWorkflowComparisonSourceRequest,
+    signal?: AbortSignal,
+  ) =>
+    requestApp<ComparisonSourceDiscovery>("DiscoverReleaseWorkflowComparisonSource", command, {
+      signal,
+    }),
   stageMedia: (workflowID: string, expectedRevision: number, file: File, signal?: AbortSignal) => {
     const body = new FormData();
     body.set("workflowId", workflowID);
@@ -360,6 +382,30 @@ export const loggingClient = {
     requestApp<void>("UpdateLogExclusions", { Patterns: patterns }),
 };
 
+/** Tracker-owned movable groups and field bindings for the defaults panel. */
+export type DescriptionLayoutItem = Readonly<{
+  id: string;
+  label: string;
+  fields?: string[];
+  canHide?: boolean;
+  canCompact?: boolean;
+  visibilityNote?: string;
+  labels?: { key: string; label: string; default: string }[];
+}>;
+export type DescriptionDefaultsTracker = Readonly<{ name: string; items: DescriptionLayoutItem[] }>;
+
+/** Sample-only rendering; saving defaults uses the normal settings draft. */
+export const descriptionDefaultsClient = {
+  list: (signal?: AbortSignal) =>
+    requestAppGet<DescriptionDefaultsTracker[]>("ListDescriptionDefaultsTrackers", { signal }),
+  preview: (tracker: string, sample: string, draft: ConfigMap, signal?: AbortSignal) =>
+    requestApp<string>(
+      "PreviewDescriptionDefaults",
+      { Tracker: tracker, Sample: sample, Draft: draft },
+      { signal },
+    ),
+};
+
 /** Tracker catalog and image-host policy metadata. */
 export const trackerCatalogClient = {
   list: (signal?: AbortSignal) =>
@@ -431,11 +477,28 @@ export const trackerAuthClient = {
     requestApp<TrackerAuthStatus>("DeleteTrackerAuth", { Tracker: tracker }),
 };
 
+type InputLogDetails = {
+  DownloadID: string;
+  Text: string;
+  Coverage: "complete" | "partial" | "memory" | "expired";
+};
+
+type InputHistoryList = {
+  Entries: HistoryEntry[];
+  HistoryUnavailable?: boolean;
+  LogsUnavailable?: boolean;
+};
+
 /** Persisted release history operations. */
 export const historyClient = {
-  list: (signal?: AbortSignal) => requestApp<HistoryEntry[]>("ListHistory", undefined, { signal }),
+  log: (sourcePath: string, signal?: AbortSignal) =>
+    requestApp<InputLogDetails>("GetInputLog", { SourcePath: sourcePath }, { signal }),
+  logDownload: (id: string) => withBasePath(`/api/app/InputLog/${encodeURIComponent(id)}`),
+  list: (signal?: AbortSignal) => requestAppGet<InputHistoryList>("ListInputHistory", { signal }),
   getOverview: (sourcePath: string, signal?: AbortSignal) =>
     requestApp<HistoryOverview>("GetHistoryOverview", { SourcePath: sourcePath }, { signal }),
   removeRelease: (sourcePath: string) =>
     requestApp<void>("DeleteHistoryRelease", { SourcePath: sourcePath }),
+  removeLogs: (sourcePath: string) =>
+    requestApp<void>("DeleteInputLogs", { SourcePath: sourcePath }),
 };

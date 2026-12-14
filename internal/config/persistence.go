@@ -477,7 +477,7 @@ func mergeStoredConfigMapWithReport(base map[string]any, overlay map[string]any,
 
 	overlayKeys := make([]string, 0, len(overlay))
 	for key := range overlay {
-		if isDeprecatedStoredTrackerSetting(path, key) {
+		if isDeprecatedStoredConfigSetting(path, key) {
 			deprecatedPath := configMapPath(path, key)
 			report.deprecatedPaths = append(report.deprecatedPaths, deprecatedPath)
 			report.markChanged(deprecatedPath)
@@ -519,6 +519,11 @@ func mergeStoredConfigMapWithReport(base map[string]any, overlay map[string]any,
 		}
 		baseValue, exists := base[key]
 		if !exists {
+			// This optional key is intentionally absent from the default config JSON.
+			if isOptionalDescriptionLayoutKey(path, key) {
+				base[key] = overlayValue
+				continue
+			}
 			if allowsStoredDynamicConfigEntry(path) || isStoredTrackerEntryPath(path) {
 				childReport, err := mergeStoredDynamicConfigValue(base, key, overlayValue, path)
 				if err != nil {
@@ -693,7 +698,28 @@ func shouldDiscardStoredTrackerField(path []string, key string, values map[strin
 	return hasKnownFoldPeer
 }
 
-func isDeprecatedStoredTrackerSetting(path []string, key string) bool {
+// IsRetiredConfigField identifies removed pack-description and Emby settings
+// in native exports and stored configuration. Other unknown fields are not retired.
+func IsRetiredConfigField(section, key string) bool {
+	switch section {
+	case "Description", "description_settings":
+		switch strings.ToLower(key) {
+		case "multiscreens", "packthumbsize", "pack_thumb_size", "charlimit", "filelimit", "processlimit":
+			return true
+		}
+	case "ArrIntegration", "arr_integration":
+		switch strings.ToLower(key) {
+		case "embydir", "emby_dir", "embytvdir", "emby_tv_dir":
+			return true
+		}
+	}
+	return false
+}
+
+func isDeprecatedStoredConfigSetting(path []string, key string) bool {
+	if len(path) == 1 && IsRetiredConfigField(path[0], key) {
+		return true
+	}
 	if usesASCIIStoredTrackerKeys(path) && isRemovedTracker(key) {
 		return true
 	}
@@ -832,6 +858,13 @@ func sortedUniqueStrings(values []string) []string {
 	return sortedStringSet(set)
 }
 
+func isOptionalDescriptionLayoutKey(path []string, key string) bool {
+	return slices.Equal(path, []string{"Description"}) &&
+		slices.Contains([]string{
+			"SectionOrder", "TrackerSectionOrders", "AudioPlotsLabel", "HDRPlotsLabel", "VOBReportLabel", "ScreenshotLabel", "Labels", "ItemOptions",
+		}, key)
+}
+
 // mergeStoredUnknownConfigValues copies stored object keys that are absent from
 // current without overwriting known current values. It recurses using canonical
 // tracker names and fields so selected-section repair saves preserve distinct
@@ -846,7 +879,7 @@ func mergeStoredUnknownConfigValues(current, stored any, path []string) error {
 		return nil
 	}
 	for key, storedValue := range storedMap {
-		if isDeprecatedStoredTrackerSetting(path, key) {
+		if isDeprecatedStoredConfigSetting(path, key) {
 			continue
 		}
 		if shouldDiscardStoredTrackerField(path, key, storedMap) {
@@ -857,6 +890,9 @@ func mergeStoredUnknownConfigValues(current, stored any, path []string) error {
 			return err
 		}
 		if !exists {
+			if isOptionalDescriptionLayoutKey(path, key) {
+				continue // An omitted known preference was cleared, not unknown.
+			}
 			// Missing tracker entries retain distinct extension keys, but no retired fields.
 			if entry, object := storedValue.(map[string]any); object && usesASCIIStoredTrackerKeys(path) {
 				cleaned := maps.Clone(entry)
@@ -865,6 +901,9 @@ func mergeStoredUnknownConfigValues(current, stored any, path []string) error {
 			}
 			currentMap[key] = storedValue
 			continue
+		}
+		if (key == "Labels" || key == "ItemOptions" || key == "TrackerSectionOrders") && slices.Equal(path, []string{"Description"}) {
+			continue // These maps are replaced as a whole when a preference is cleared.
 		}
 		if err := mergeStoredUnknownConfigValues(currentValue, storedValue, append(slices.Clone(path), currentKey)); err != nil {
 			return err

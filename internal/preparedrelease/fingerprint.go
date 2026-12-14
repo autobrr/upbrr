@@ -18,6 +18,7 @@ import (
 
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
 	pathutil "github.com/autobrr/upbrr/internal/pathing"
+	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/internal/sourcelayout"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -43,21 +44,35 @@ func normalizePrepareInput(input api.PrepareInput) (normalizedPrepareInput, erro
 	input.Instructions.Playlist.Selected = normalizePlaylistSelection(input.Instructions.Playlist.Selected)
 	input.Instructions.TrackerIDs = normalizeTrackerIDs(input.Instructions.TrackerIDs)
 	input.Search.Client = normalizeOptionalString(input.Search.Client)
-	input.Search.InfoHash = strings.ToLower(strings.TrimSpace(input.Search.InfoHash))
+	input.Search.InfoHash = strings.TrimSpace(input.Search.InfoHash)
 	if input.Search.InfoHash != "" {
-		decoded, decodeErr := hex.DecodeString(input.Search.InfoHash)
-		if decodeErr != nil || len(decoded) != 20 {
+		normalizedHash, ok := providerid.ParseInfoHash(input.Search.InfoHash)
+		if !ok {
 			return normalizedPrepareInput{}, fmt.Errorf(
 				"prepared release: infohash must be a 40-character hexadecimal v1 hash: %w",
 				internalerrors.ErrInvalidInput,
 			)
 		}
+		input.Search.InfoHash = normalizedHash
 	}
 	input.MetadataRequirements, err = input.MetadataRequirements.Normalize()
 	if err != nil {
 		return normalizedPrepareInput{}, fmt.Errorf("prepared release: normalize metadata requirements: %w", err)
 	}
 	return normalizedPrepareInput{input: input, sourceKey: canonicalSourceKey(primary)}, nil
+}
+
+// effectivePrepareInput routes a v1 infohash supplied through SourceLookup to
+// the effective client search policy without erasing the caller's SourceLookup
+// from EffectiveInstructions or workflow state.
+func effectivePrepareInput(input api.PrepareInput) api.PrepareInput {
+	if hash, ok := providerid.ParseInfoHash(input.Instructions.SourceLookup); ok {
+		if input.Search.InfoHash == "" {
+			input.Search.InfoHash = hash
+		}
+		input.Instructions.SourceLookup = ""
+	}
+	return input
 }
 
 // normalizeTrackerIDs lowercases tracker keys and drops blank keys and values.
@@ -314,12 +329,14 @@ func preparationCompatibility(input api.PrepareInput, sourceFingerprint string, 
 		Search               api.ClientSearchPolicy
 		MetadataRequirements api.MetadataRequirementSet
 		// Refresh old requested-hash metadata for source validation and wrapper lookup.
-		InfoHashPolicyVersion int `json:",omitempty"`
+		InfoHashPolicyVersion  int    `json:",omitempty"`
+		LogoLanguagePreference string `json:",omitempty"`
 	}{
-		Policy:                input.Policy,
-		Search:                input.Search,
-		MetadataRequirements:  input.MetadataRequirements,
-		InfoHashPolicyVersion: infoHashPolicyVersion,
+		Policy:                 input.Policy,
+		Search:                 input.Search,
+		MetadataRequirements:   input.MetadataRequirements,
+		InfoHashPolicyVersion:  infoHashPolicyVersion,
+		LogoLanguagePreference: input.LogoLanguagePreference,
 	})
 	if err != nil {
 		return api.PreparationCompatibility{}, fmt.Errorf("prepared release: fingerprint policy: %w", err)
@@ -330,6 +347,18 @@ func preparationCompatibility(input api.PrepareInput, sourceFingerprint string, 
 		PolicyFingerprint:          policy,
 		ContractVersion:            ContractVersion,
 	}, nil
+}
+
+// preparationCompatibilityForSource retires DVD generations whose root reports
+// could have been written by a different disc than the canonical title.
+func preparationCompatibilityForSource(
+	input api.PrepareInput, sourceFingerprint string, revision uint64, discType string,
+) (api.PreparationCompatibility, error) {
+	compatibility, err := preparationCompatibility(input, sourceFingerprint, revision)
+	if err == nil && discType == "DVD" {
+		compatibility.PolicyFingerprint, err = fingerprintJSON([]string{"dvd-primary-report-v1", compatibility.PolicyFingerprint})
+	}
+	return compatibility, err
 }
 
 func fingerprintJSON(value any) (string, error) {

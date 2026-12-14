@@ -4,6 +4,7 @@
 package bhd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -16,12 +17,16 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func buildDescription(meta api.UploadSubject, cfg config.Config, assets trackers.DescriptionAssets) string {
-	base := strings.TrimSpace(assets.Description)
+func buildDescription(defaults config.DescriptionSettingsConfig, meta api.UploadSubject, assets trackers.DescriptionAssets) string {
 	if assets.Final {
-		return base
+		return strings.TrimSpace(assets.Description)
 	}
-	base, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(base)
+	return composeDescription(defaults, meta, assets, buildDiscSection(meta))
+}
+
+func composeDescription(defaults config.DescriptionSettingsConfig, meta api.UploadSubject, assets trackers.DescriptionAssets, discSection string) string {
+	base, discReports := description.SplitLeadingDiscReports(strings.TrimSpace(assets.Description))
+	base, analysisSections := description.SplitAnalysisSections(base)
 
 	cleaned := CleanDescription(base, BBCodeOptions{
 		Framestor: hasGroup(meta.Tag, "framestor"),
@@ -43,27 +48,35 @@ func buildDescription(meta api.UploadSubject, cfg config.Config, assets trackers
 		screenshotLimit = meta.Options.Screens
 	}
 
-	parts := make([]string, 0, 5)
-	if discSection := buildDiscSection(meta, cfg.MainSettings.DBPath); discSection != "" {
-		parts = append(parts, discSection)
+	var parts []description.Section
+	appendPart := func(id, text string) { parts = description.AppendSection(parts, id, text) }
+	if discSection != "" {
+		if label := description.MarkupLabel(defaults.VOBReportLabel); label != "" && strings.HasPrefix(discSection, "[spoiler=VOB MediaInfo]") {
+			discSection = "[spoiler=" + label + "]" + strings.TrimPrefix(discSection, "[spoiler=VOB MediaInfo]")
+		}
+		appendPart("mediainfo", discSection)
 	}
 	if descriptionBody != "" {
-		parts = append(parts, descriptionBody)
+		appendPart("kept", descriptionBody)
 	}
 	if menus := buildDiscScreenshotSection(meta, assets.MenuImages, len(assets.MenuImages)); menus != "" {
-		parts = append(parts, "[b]Disc Menus[/b]\n"+menus)
+		appendPart("disc_menu", "[b]"+description.Heading(defaults.Labels, "bhd.menu", "Disc Menus")+"[/b]\n"+menus)
 	}
-	if audioAnalysis != "" {
-		parts = append(parts, strings.ReplaceAll(audioAnalysis, "[img]", "[img width=350]"))
+	for _, section := range analysisSections {
+		text := description.RelabelGeneratedAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		appendPart(section.ID, strings.ReplaceAll(text, "[img]", "[img width=350]"))
 	}
-	if screenshots := buildDiscScreenshotSection(meta, images, screenshotLimit); screenshots != "" {
-		parts = append(parts, screenshots)
+	if discReports != "" {
+		appendPart("screenshots", CleanDescription(discReports, BBCodeOptions{}).Description)
 	}
-	parts = append(parts, `[align=right][url=https://github.com/autobrr/upbrr]Uploaded by upbrr[/url][/align]`)
-	return strings.TrimSpace(strings.Join(parts, "\n\n"))
+	if screenshots := buildScreenshotSection(images, screenshotLimit); screenshots != "" {
+		appendPart("screenshots", screenshots)
+	}
+	appendPart("", `[align=right][url=https://github.com/autobrr/upbrr]Uploaded by upbrr[/url][/align]`)
+	return strings.TrimSpace(description.FormatSections(parts, defaults))
 }
 
-func buildDiscSection(meta api.UploadSubject, dbPath string) string {
+func buildDiscSection(meta api.UploadSubject) string {
 	switch strings.ToUpper(strings.TrimSpace(meta.DiscType)) {
 	case "DVD":
 		media := metautil.FirstNonEmptyTrimmed(trackers.ReadDVDVOBMediaInfo(meta), readTextFileNoErr(strings.TrimSpace(meta.MediaInfoTextPath)))
@@ -72,11 +85,27 @@ func buildDiscSection(meta api.UploadSubject, dbPath string) string {
 		}
 		return fmt.Sprintf("[spoiler=VOB MediaInfo][code]%s[/code][/spoiler]", media)
 	case "BDMV":
-		text, _ := trackers.ReadBDInfo(dbPath, meta)
-		if text == "" {
+		// The primary report goes in the dedicated technical attachment.
+		// Retain other reports by identity, even if their text is identical.
+		var reports []string
+		for _, disc := range meta.Disc.Items {
+			for _, report := range disc.Reports {
+				if disc.ID == meta.Disc.PrimaryDiscID && report.Playlist.ID == meta.Disc.PrimaryReportID {
+					continue
+				}
+				if summary := strings.TrimSpace(report.Summary); summary != "" {
+					heading := safeDiscLabel(disc.Name)
+					if file := safeDiscLabel(report.Playlist.File); file != "" {
+						heading = strings.TrimSpace(heading + " — " + file)
+					}
+					reports = append(reports, strings.TrimSpace(heading+"\n"+summary))
+				}
+			}
+		}
+		if len(reports) == 0 {
 			return ""
 		}
-		return fmt.Sprintf("[spoiler=BDINFO][code]%s[/code][/spoiler]", text)
+		return fmt.Sprintf("[spoiler=BDINFO][code]%s[/code][/spoiler]", strings.Join(reports, "\n\n"))
 	default:
 		return ""
 	}
@@ -220,4 +249,47 @@ func readTextFileNoErr(path string) string {
 func hasGroup(tag string, name string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tag, "-")))
 	return trimmed == strings.ToLower(strings.TrimSpace(name))
+}
+
+func descriptionDefaultsLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
+	return []trackers.DescriptionLayoutItem{
+		{
+			ID:         "mediainfo",
+			Label:      "VOB MediaInfo or BDInfo",
+			CanCompact: true,
+			Fields:     []string{"VOBReportLabel"},
+		},
+		{
+			ID:         "kept",
+			Label:      "Imported or custom text",
+			CanCompact: true,
+		},
+		{
+			ID:         "disc_menu",
+			Label:      "Disc menus",
+			CanCompact: true,
+			Labels: []trackers.DescriptionLabel{{
+				Key:     "bhd.menu",
+				Label:   "Disc menu heading",
+				Default: "Disc Menus",
+			}},
+		},
+		trackers.AudioPlotsLayoutItem(true),
+		trackers.HDRPlotsLayoutItem(true),
+		{
+			ID:         "screenshots",
+			Label:      "Screenshots and disc reports",
+			CanCompact: true,
+		},
+		{Label: "Signature footer"},
+	}
+}
+
+func renderDescriptionSample(
+	_ context.Context,
+	sample trackers.DescriptionSample,
+	defaults config.DescriptionSettingsConfig,
+	_ config.TrackerConfig,
+) (string, error) {
+	return buildDescription(defaults, sample.Subject, sample.Assets), nil
 }

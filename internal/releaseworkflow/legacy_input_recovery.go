@@ -18,6 +18,12 @@ import (
 // and reconcile effects created before active-input fencing existed. It never
 // verifies source bytes, starts an operation, or resumes an external attempt.
 func (m *Module) RecoverLegacyInput(ctx context.Context, ownerID string, workflowID api.WorkflowID) (api.ActiveInputRecord, error) {
+	return m.recoverLegacyInput(ctx, ownerID, workflowID, nil)
+}
+
+func (m *Module) recoverLegacyInput(
+	ctx context.Context, ownerID string, workflowID api.WorkflowID, expectedEmptyRevision *uint64,
+) (api.ActiveInputRecord, error) {
 	if err := m.requireActiveConfig(ctx); err != nil {
 		return api.ActiveInputRecord{}, err
 	}
@@ -31,7 +37,7 @@ func (m *Module) RecoverLegacyInput(ctx context.Context, ownerID string, workflo
 	if _, err := m.repository.Load(ctx, ownerID, workflowID); err != nil {
 		return api.ActiveInputRecord{}, fmt.Errorf("release workflow load legacy recovery workflow: %w", err)
 	}
-	slot, err := m.claimLegacyRecoverySlot(ctx, ownerID, workflowID)
+	slot, err := m.claimLegacyRecoverySlot(ctx, ownerID, workflowID, expectedEmptyRevision)
 	if err != nil {
 		return api.ActiveInputRecord{}, err
 	}
@@ -40,21 +46,21 @@ func (m *Module) RecoverLegacyInput(ctx context.Context, ownerID string, workflo
 		Fence:         slot.Fence,
 	})
 	if err := m.interruptLegacyRecoveryOperations(recoveryCtx, ownerID, workflowID); err != nil {
-		return api.ActiveInputRecord{}, err
+		return slot, err
 	}
 	effects, err := m.durability.RecoverLegacyEffects(recoveryCtx, ownerID, workflowID, m.clock.Now().UTC())
 	if err != nil {
-		return api.ActiveInputRecord{}, fmt.Errorf("release workflow recover legacy effects: %w", err)
+		return slot, fmt.Errorf("release workflow recover legacy effects: %w", err)
 	}
 	if err := m.publishLegacyRecoveryActions(recoveryCtx, ownerID, workflowID, effects); err != nil {
-		return api.ActiveInputRecord{}, err
+		return slot, err
 	}
 	if err := m.finishLegacyInputRecoveryLocked(recoveryCtx, ownerID, workflowID); err != nil {
-		return api.ActiveInputRecord{}, err
+		return slot, err
 	}
 	result, err := m.activeInputs.LoadActiveInput(ctx)
 	if err != nil {
-		return api.ActiveInputRecord{}, fmt.Errorf("release workflow read recovered input: %w", err)
+		return slot, fmt.Errorf("release workflow read recovered input: %w", err)
 	}
 	return result, nil
 }
@@ -149,11 +155,15 @@ func (m *Module) claimLegacyRecoverySlot(
 	ctx context.Context,
 	ownerID string,
 	workflowID api.WorkflowID,
+	expectedEmptyRevision *uint64,
 ) (api.ActiveInputRecord, error) {
 	now := m.clock.Now().UTC()
 	slot, err := m.activeInputs.LoadActiveInput(ctx)
 	if err != nil {
 		return api.ActiveInputRecord{}, fmt.Errorf("release workflow read legacy recovery input: %w", err)
+	}
+	if expectedEmptyRevision != nil && (slot.State != api.ActiveInputEmpty || slot.Revision != *expectedEmptyRevision) {
+		return api.ActiveInputRecord{}, api.ErrActiveInputChanged
 	}
 	if slot.State == api.ActiveInputRecovering && IsLegacyRecoverySlot(slot) &&
 		slot.OwnerID == ownerID && slot.WorkflowID == workflowID && slot.CoordinatorID == m.processEpoch && slot.LeaseExpiresAt.After(now) {
@@ -292,13 +302,8 @@ func (m *Module) publishLegacyRecoveryActions(
 	}
 	if hasPendingRequiredAction(state.Workflow.RequiredActions) {
 		state.Workflow.Status = api.WorkflowStatusBlocked
-	} else if state.Workflow.Status == api.WorkflowStatusBlocked {
-		if state.Workflow.UploadResult != nil {
-			state.Workflow.Status = api.WorkflowStatusCompleted
-		} else {
-			state.Workflow.Status = api.WorkflowStatusActive
-		}
 	}
+	unblockWithoutPendingActions(&state)
 	if err := state.Workflow.Validate(); err != nil {
 		return fmt.Errorf("release workflow validate legacy recovery actions: %w", err)
 	}
@@ -407,32 +412,16 @@ func (m *Module) settleRecoveryActions(ctx context.Context, ownerID string, work
 			continue
 		}
 		settledCount++
+		prior, hasUploadResult := clientInjectionResultForAction(state, action)
 		switch {
 		case action.EffectKind == api.WorkflowExternalEffectTrackerSubmission && retainedSubmissionConfirmsAction(&state, action):
 			// A completed effect can precede a failed workflow save; replay keeps
 			// its accepted result and registered authority rather than invalidating them.
 		case action.EffectKind == api.WorkflowExternalEffectImageHosting:
 			finishUnavailableImageHostingReconciliation(&state.Workflow, action)
-		case action.EffectKind == api.WorkflowExternalEffectClientInjection &&
-			strings.HasPrefix(action.EffectScopeID, "upload:") && state.Workflow.UploadResult != nil:
-			priorRef := *state.Workflow.UploadResult
-			prior, ok := state.UploadResults[priorRef.ID]
-			if !ok || prior.Revision != priorRef.Revision {
-				invalidateUploadPlan(&state.Workflow)
-				break
-			}
-			for _, result := range prior.Results {
-				if !slices.ContainsFunc(result.Failures, func(failure api.WorkflowFailure) bool {
-					return failure.Failure.Code == api.OperationFailureUnknownOutcome &&
-						failure.Failure.Operation == api.OperationKindClientInjection && failure.Resource == action.EffectScopeID
-				}) {
-					continue
-				}
-				action.TrackerID = result.TrackerID
-				if _, err := m.reconcileClientInjectionResult(ownerID, &state, nextRevision, now, action); err != nil {
-					return false, fmt.Errorf("release workflow settle discarded client injection: %w", err)
-				}
-				break
+		case hasUploadResult:
+			if _, err := m.reconcileClientInjectionResult(ownerID, &state, nextRevision, now, prior, action); err != nil {
+				return false, fmt.Errorf("release workflow settle discarded client injection: %w", err)
 			}
 		default:
 			if state.Workflow.DryRun != nil {
@@ -458,7 +447,7 @@ func (m *Module) settleRecoveryActions(ctx context.Context, ownerID string, work
 		})
 	}
 	if settledCount != 0 {
-		if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, now); err != nil {
+		if err := m.invalidateUnavailablePrivateAuthority(ownerID, &state.Workflow, state.DryRuns, now); err != nil {
 			return false, fmt.Errorf("release workflow settle private authority: %w", err)
 		}
 		state.Workflow.Revision = nextRevision
@@ -466,13 +455,7 @@ func (m *Module) settleRecoveryActions(ctx context.Context, ownerID string, work
 		for index := range state.Workflow.RequiredActions {
 			state.Workflow.RequiredActions[index].WorkflowRevision = state.Workflow.Revision
 		}
-		if state.Workflow.Status == api.WorkflowStatusBlocked && !hasPendingRequiredAction(state.Workflow.RequiredActions) {
-			if state.Workflow.UploadResult != nil {
-				state.Workflow.Status = api.WorkflowStatusCompleted
-			} else {
-				state.Workflow.Status = api.WorkflowStatusActive
-			}
-		}
+		unblockWithoutPendingActions(&state)
 		state.ProcessEpoch = m.processEpoch
 		if err := state.Workflow.Validate(); err != nil {
 			return false, fmt.Errorf("release workflow validate completed recovery: %w", err)

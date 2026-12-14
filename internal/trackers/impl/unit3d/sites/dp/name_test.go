@@ -60,7 +60,7 @@ func TestDPStructuredReleaseNamePolicyUsesTVDBRoles(t *testing.T) {
 	}
 	disc := subject
 	disc.DiscType = "DVD"
-	if got, want := dpReviewedName(t, disc, nil), "Dual-Audio Series AKA Example Original US 2026 S01E02 Example Episode 1080p WEB-DL Dual-Audio DD+ 5.1 H.265-GRP"; got != want {
+	if got, want := dpReviewedName(t, disc, nil), "Dual-Audio Series AKA Example Original US 2026 S01E02 Example Episode 1080p WEB-DL DD+ 5.1 H.265-GRP"; got != want {
 		t.Fatalf("disc audio label = %q, want %q", got, want)
 	}
 	manual := subject
@@ -74,7 +74,7 @@ func TestDPStructuredReleaseNamePolicyUsesTVDBRoles(t *testing.T) {
 		t.Fatalf("opaque override = %q, want %q", got, override)
 	}
 	policy := unit3d.NewWithProfile(Profile()).ReleaseNamePolicy()
-	if policy.ID != "unit3d/dp/v19" || policy.Structured == nil || policy.Resolver != nil {
+	if policy.ID != "unit3d/dp/v21" || policy.Structured == nil || policy.Resolver != nil {
 		t.Fatalf("DP policy = %#v", policy)
 	}
 }
@@ -346,17 +346,17 @@ func TestDPApprovedAudioCompositionRows(t *testing.T) {
 			}
 			for _, languages := range [][]string{test.languages, reversedDPLanguages(test.languages)} {
 				subject.LanguageFacts.ProgrammeLanguages = languages
-				label, established, err := audioLabelForFacts(subject)
+				label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP"))
 				if err != nil || label != test.want || !established {
 					t.Fatalf("languages %v: got %q/%v (error %v), want %q/true", languages, label, established, err, test.want)
 				}
 			}
 			subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
-			if label, established, err := audioLabelForFacts(subject); err != nil || label != "" || !established {
+			if label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP")); err != nil || label != "" || !established {
 				t.Fatalf("partial facts created label or legacy fallback: %q/%v", label, established)
 			}
 			subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusContradictory
-			if label, _, err := audioLabelForFacts(subject); err != nil || label != "" {
+			if label, _, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP")); err != nil || label != "" {
 				t.Fatalf("contradictory facts created %q", label)
 			}
 		})
@@ -400,8 +400,8 @@ func TestDPDiscRemuxAndDefaultAudioBoundaries(t *testing.T) {
 		DefaultKnown: true,
 	})
 	base.Type = "DISC"
-	if got := dpReviewedName(t, base, nil); !strings.Contains(got, "MULTi AAC 2.0") {
-		t.Fatalf("canonical full-disc baseline changed: %q", got)
+	if got := dpReviewedName(t, base, nil); !strings.Contains(got, "WEB-DL AAC 2.0") {
+		t.Fatalf("canonical full-disc name retained a language marker: %q", got)
 	}
 	base.Type = "REMUX"
 	base.DiscType = "BDMV"
@@ -409,8 +409,8 @@ func TestDPDiscRemuxAndDefaultAudioBoundaries(t *testing.T) {
 		t.Fatalf("disc-sourced remux ignored finalized audio: %q", got)
 	}
 	base.Type = "DISC"
-	if got := dpReviewedName(t, base, nil); !strings.Contains(got, "Dual-Audio AAC 2.0") {
-		t.Fatalf("known full-disc baseline changed: %q", got)
+	if got := dpReviewedName(t, base, nil); !strings.Contains(got, "WEB-DL AAC 2.0") {
+		t.Fatalf("known full-disc name retained a language marker: %q", got)
 	}
 }
 
@@ -421,7 +421,7 @@ func TestDPEnglishOriginalRowRequiresEnglishProgrammeAudio(t *testing.T) {
 		ProgrammeLanguages:     []string{"French", "German"},
 		ProgrammeStatus:        api.MetadataEvidenceStatusComplete,
 	}}
-	if label, established, err := audioLabelForFacts(subject); err != nil || established || label != "" {
+	if label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(subject, "DP")); err != nil || established || label != "" {
 		t.Fatalf("absent English programme audio selected English-original row: %q/%v", label, established)
 	}
 }
@@ -451,7 +451,7 @@ func TestDPUnknownOriginalPreservesEstablishedMarkers(t *testing.T) {
 		}
 		meta.LanguageFacts.OriginalLanguagesKnown = false
 		meta.LanguageFacts.OriginalLanguages = nil
-		label, established, err := audioLabelForFacts(meta)
+		label, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(meta, "DP"))
 		if err != nil || !established || label != tc.want {
 			t.Fatalf("languages=%v label=%q established=%t err=%v", tc.languages, label, established, err)
 		}
@@ -624,8 +624,8 @@ func TestDPTwoNordicDubsPreserveManualAndFullDiscNames(t *testing.T) {
 	subject = dpNordicDubSubject(t)
 	subject.LanguageFacts.PrimaryAudioTrackID = ""
 	subject.Type, subject.DiscType = "DISC", "BDMV"
-	if got := dpReviewedName(t, subject, nil); got != subject.ReleaseName {
-		t.Fatalf("full-disc naming changed: %q, want %q", got, subject.ReleaseName)
+	if got, want := dpReviewedName(t, subject, nil), strings.Replace(subject.ReleaseName, "Dual-Audio ", "", 1); got != want {
+		t.Fatalf("full-disc name = %q, want %q", got, want)
 	}
 }
 

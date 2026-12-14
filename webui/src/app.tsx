@@ -6,6 +6,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { Outlet, RouterProvider, useNavigate, useRouterState } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { applicationClient } from "./api/app";
+import { isHostPathCaseInsensitive } from "./api/client";
 import { WorkflowOperationProgress } from "./components/WorkflowOperationProgress";
 import { WorkflowCancellation } from "./components/WorkflowCancellation";
 import { WorkflowRequiredActions } from "./components/WorkflowRequiredActions";
@@ -21,7 +22,11 @@ import { TrackerCatalogProvider, useTrackerCatalog } from "./trackerCatalog";
 import type { ReleaseRoute } from "./releaseSession/types";
 import type { ApplicationInfo, ConfigMap } from "./types";
 import { createAppRouter, screenFromPath, screenPaths, type ScreenId } from "./router";
-import { resolveInputHistoryLimit, type SourcePathMode } from "./utils/inputHistory";
+import {
+  isBrowseRootSearchQuery,
+  resolveInputHistoryLimit,
+  type SourcePathMode,
+} from "./utils/inputHistory";
 
 type ActiveTab = ScreenId;
 
@@ -121,6 +126,7 @@ function AppShell() {
   }, [screenshotConfig]);
 
   const preview = releaseSession.identity.view.preview;
+  const sourceDraft = releaseSession.input.view.sourceDraft;
   const { entries: sourcePathHistory, remember: rememberSource } = useSourcePathHistory(
     inputHistoryLimit,
     releaseSession.identity.view.release?.SourcePath || "",
@@ -202,6 +208,11 @@ function AppShell() {
     },
     { label: "Logging", active: activeTab === "logging", onSelect: () => setActiveTab("logging") },
     {
+      label: "Descriptions",
+      active: activeTab === "description_defaults",
+      onSelect: () => setActiveTab("description_defaults"),
+    },
+    {
       label: "Appearance",
       active: activeTab === "settings" && settingsSection === "appearance",
       onSelect: () => {
@@ -221,6 +232,7 @@ function AppShell() {
         applicationInfoLoading,
         applicationInfoError,
         sourcePathHistory,
+        rememberSourcePath: rememberSource,
         trackerUploadItems,
         trackerIconSrcByName,
         useFavicons,
@@ -266,6 +278,12 @@ function AppShell() {
         <WorkflowOperationProgress operation={releaseSession.workflow.view.current?.operation} />
         <WorkflowRequiredActions
           continuation={releaseSession.workflow.view.current?.continuation}
+          onScreenshotsPage={activeTab === "screenshots"}
+          deferredMediaActions={
+            activeTab === "dupes"
+              ? releaseSession.workflow.view.current?.media?.requiredActions
+              : undefined
+          }
           onConfirm={(action, confirmed) =>
             void releaseSession.workflow.confirmAction(action, confirmed)
           }
@@ -277,7 +295,9 @@ function AppShell() {
 
         <HostBrowserDialog
           mode={hostBrowserMode}
-          initialPath={releaseSession.input.view.sourceDraft}
+          initialPath={
+            isBrowseRootSearchQuery(sourceDraft, isHostPathCaseInsensitive()) ? "" : sourceDraft
+          }
           onClose={() => setHostBrowserMode(null)}
           onSelect={selectHostPath}
         />

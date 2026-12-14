@@ -4,6 +4,7 @@
 package preparedrelease
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,11 +80,16 @@ func (c *EvidenceCollector) Collect(
 	}
 
 	candidate := externalidentity.CandidateEvidence{
-		Identity:   cloneCollectedIdentity(meta.Identity),
-		Metadata:   cloneCollectedProviderMetadata(meta.ProviderMetadata),
-		Candidates: cloneCollectedCandidates(meta.ExternalIdentityCandidates),
+		Identity:            cloneCollectedIdentity(meta.Identity),
+		Metadata:            cloneCollectedProviderMetadata(meta.ProviderMetadata),
+		Candidates:          cloneCollectedCandidates(meta.ExternalIdentityCandidates),
+		AuthoritativeIMDB:   meta.AuthoritativeIMDB,
+		AuthoritativeTVmaze: meta.AuthoritativeTVmaze,
+		AuthoritativeMAL:    meta.AuthoritativeMAL,
+		WithdrawnStoredIDs:  meta.WithdrawnStoredIDs,
 	}
 	candidate.Identity.SourcePath = request.Manifest.SourcePath
+	candidate.Identity.Resolution.SourceFingerprint = cmp.Or(request.IdentitySourceFingerprint, request.SourceFingerprint)
 	candidate.Metadata.SourcePath = request.Manifest.SourcePath
 	c.mu.Lock()
 	c.pending[canonicalSourceKey(request.Manifest.SourcePath)] = candidate
@@ -279,8 +285,12 @@ func mapCollectedFacts(meta preparationstate.State) CollectedFacts {
 			AirTimezone:       meta.TVDBAirsTimezone,
 			AirTimezoneSource: meta.TVDBAirsTimezoneSource,
 			DateMatched:       meta.TMDBDateMatch,
+			SeasonFinale:      meta.SeasonFinale,
 		},
 		Media: api.MediaFacts{
+			EditionRuntimeSeconds:                meta.EditionRuntimeSeconds,
+			EditionFrameRate:                     meta.EditionFrameRate,
+			EditionOriginalFrameRate:             meta.EditionOriginalFrameRate,
 			MediaFileFacts:                       meta.MediaFileFacts.Clone(),
 			AudioAbsent:                          meta.AudioAbsent,
 			AudioLanguages:                       append([]string(nil), meta.AudioLanguages...),

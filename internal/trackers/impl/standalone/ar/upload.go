@@ -14,9 +14,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	paths "github.com/autobrr/upbrr/internal/pathing/layout"
 	"github.com/autobrr/upbrr/internal/providerid"
@@ -79,6 +79,7 @@ func submitPreparedUpload(
 	announceURL string,
 	artifactPath string,
 ) (api.UploadSummary, error) {
+	req.Logger = logging.FromContext(ctx, req.Logger)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, arUploadURL, bytes.NewReader(body))
 	if err != nil {
 		return api.UploadSummary{}, submission.NewError(submission.NotSent, fmt.Errorf("trackers: AR request build: %w", err))
@@ -91,6 +92,7 @@ func submitPreparedUpload(
 		return api.UploadSummary{}, fmt.Errorf("trackers: AR upload request: %w", err)
 	}
 	defer resp.Body.Close()
+	commonhttp.LogUploadResponse(ctx, "AR", resp)
 
 	finalURL := ""
 	if resp.Request != nil && resp.Request.URL != nil {
@@ -182,7 +184,7 @@ func prepareUploadState(ctx context.Context, req trackers.PreparationInput, dryR
 			assets = trackers.DescriptionAssets{}
 		}
 	}
-	description := buildDescription(req.Meta, req.Runtime.DBPath, assets)
+	description := buildDescription(req.Runtime.Description, req.Meta, req.Runtime.DBPath, assets)
 	releaseName, err := req.ReviewedUploadName()
 	if err != nil {
 		return uploadState{}, nil, fmt.Errorf("trackers: AR release name: %w", err)
@@ -241,25 +243,6 @@ func buildDatabaseLinks(meta api.UploadSubject) string {
 		links = append(links, fmt.Sprintf("https://myanimelist.net/anime/%d", meta.Identity.MALID))
 	}
 	return strings.Join(links, "\n")
-}
-
-func cleanNotes(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return ""
-	}
-	replacer := strings.NewReplacer("\r\n", "\n", "\r", "\n")
-	trimmed = replacer.Replace(trimmed)
-	sceneBlocks := []*regexp.Regexp{
-		regexp.MustCompile(`(?is)\[center\]\[spoiler=Scene NFO:\].*?\[/center\]`),
-		regexp.MustCompile(`(?is)\[center\]\[spoiler=FraMeSToR NFO:\].*?\[/center\]`),
-		regexp.MustCompile(`(?is)\[color=red\]\[size=4\]Screenshots\[/size\]\[/color\]\s*\[align=center\].*?\[/align\]`),
-		regexp.MustCompile(`(?is)\[(?:right|align=right)\]\s*\[url=https://github\.com/(?:Audionut|autobrr)/upbrr\].*?\[/url\]\s*\[/(?:right|align)\]`),
-	}
-	for _, pattern := range sceneBlocks {
-		trimmed = pattern.ReplaceAllString(trimmed, "")
-	}
-	return strings.TrimSpace(trimmed)
 }
 
 func resolveKeywords(meta api.UploadSubject) string {

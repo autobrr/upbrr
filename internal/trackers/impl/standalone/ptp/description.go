@@ -22,6 +22,7 @@ import (
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/description"
 	imagehost "github.com/autobrr/upbrr/internal/imagehosting/host"
+	"github.com/autobrr/upbrr/internal/mediafacts"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	paths "github.com/autobrr/upbrr/internal/pathing/layout"
 	"github.com/autobrr/upbrr/internal/services/db"
@@ -29,67 +30,192 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func buildDescription(meta api.UploadSubject, trackerConfig config.TrackerConfig, appConfig config.Config, assets trackers.DescriptionAssets) string {
-	baseDescription := strings.TrimSpace(assets.Description)
+func buildDescription(meta api.UploadSubject, trackerConfig config.TrackerConfig, appConfig config.Config, assets trackers.DescriptionAssets) (string, error) {
 	if assets.Final {
-		return baseDescription
+		return strings.TrimSpace(stripFontTags(assets.Description)), nil
 	}
-	baseDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(baseDescription)
+	multiDisc := meta.ExactMedia != nil && len(meta.Discs) > 1
+	var mediaSection string
+	var reports map[string]string
+	if multiDisc {
+		var err error
+		reports, err = ptpDiscMediaBlocks(meta, appConfig.MainSettings.DBPath)
+		if err != nil {
+			return "", err
+		}
+	} else if media, err := buildMediaSection(meta, appConfig.MainSettings.DBPath); err == nil {
+		mediaSection = media
+	}
+	return composeDescription(meta, trackerConfig, assets, appConfig.Description, mediaSection, reports), nil
+}
+
+// composeDescription renders prepared report text and images without reading media artifacts.
+func composeDescription(
+	meta api.UploadSubject,
+	trackerConfig config.TrackerConfig,
+	assets trackers.DescriptionAssets,
+	defaults config.DescriptionSettingsConfig,
+	mediaSection string,
+	reports map[string]string,
+) string {
+	source := stripFontTags(strings.TrimSpace(assets.Description))
+	baseDescription, analysisSections := description.SplitAnalysisSections(source)
+	baseDescription, comparisonBlock := description.SeparateGeneratedComparison(baseDescription, defaults, true)
 	if baseDescription != "" {
 		baseDescription = trackers.StripDescriptionSignatures(baseDescription)
 		report := CleanDescription(baseDescription, meta.DiscType)
-		baseDescription = strings.TrimSpace(report.Description)
+		baseDescription = strings.TrimSpace(stripFontTags(report.Description))
 	}
 
-	var sections []string
-	if mediaSection, err := buildMediaSection(meta, appConfig.MainSettings.DBPath); err == nil && mediaSection != "" {
-		sections = append(sections, mediaSection)
-	}
-	if strings.TrimSpace(baseDescription) != "" {
-		sections = append(sections, comparison.MapOutsideBlocks(baseDescription, convertDescription))
+	sections := []description.Section{
+		{ID: "mediainfo", Text: mediaSection},
+		{ID: "kept", Text: comparison.MapOutsideBlocks(baseDescription, convertDescription)},
+		{ID: "comparison", Text: comparison.MapOutsideBlocks(comparisonBlock, convertDescription)},
 	}
 	if strings.EqualFold(strings.TrimSpace(meta.Type), "WEBDL") && strings.TrimSpace(meta.ServiceLongName) != "" && trackerConfig.AddWebSourceToDesc {
-		sections = append(
-			sections,
-			fmt.Sprintf("[quote][align=center]This release is sourced from %s[/align][/quote]", strings.TrimSpace(meta.ServiceLongName)),
-		)
+		sections = append(sections, description.Section{ID: "web_source", Text: fmt.Sprintf(
+			"[quote][align=center]This release is sourced from %s[/align][/quote]", strings.TrimSpace(meta.ServiceLongName),
+		)})
 	}
-	if audioAnalysis != "" {
-		sections = append(sections, convertDescription(audioAnalysis))
+	for _, section := range analysisSections {
+		text := description.RelabelAnalysis(section.Text, defaults.AudioPlotsLabel, defaults.HDRPlotsLabel)
+		sections = append(sections, description.Section{ID: section.ID, Text: convertDescription(text)})
 	}
-	if shots := buildScreenshotSection(meta, assets.Screenshots); shots != "" {
-		sections = append(sections, shots)
+	blankLine := trackerConfig.ScreenshotBlankLineEnabled()
+	if meta.ExactMedia != nil && len(meta.Discs) > 1 {
+		galleries := ptpDiscScreenshotGroups(meta.Discs, assets.Screenshots, screenshotSeparator(blankLine))
+		if len(galleries) > 0 {
+			for index, disc := range meta.Discs {
+				if report := reports[disc.ID]; report != "" {
+					galleries[index] = report + "\n" + galleries[index]
+				}
+			}
+			sections = append(sections, description.Section{ID: "screenshots", Text: strings.Join(galleries, "\n\n\n")})
+		}
+	} else if shots := buildScreenshotSection(meta, assets.Screenshots, blankLine); shots != "" {
+		sections = append(sections, description.Section{ID: "screenshots", Text: shots})
 	}
-	return strings.TrimSpace(strings.Join(sections, "\n\n"))
+	return strings.TrimSpace(description.FormatSections(sections, defaults))
 }
 
-func buildScreenshotSection(meta api.UploadSubject, screenshots []api.ScreenshotImage) string {
+const (
+	packScreenshotsPerMember     = 2
+	screenshotsPerAdditionalDisc = 2
+)
+
+func buildScreenshotSection(meta api.UploadSubject, screenshots []api.ScreenshotImage, blankLine bool) string {
 	if len(screenshots) == 0 {
 		return ""
+	}
+	separator := screenshotSeparator(blankLine)
+	if members := ptpExactPackMembers(meta); len(members) > 0 {
+		return strings.Join(ptpPackScreenshotImages(members, screenshots), separator)
 	}
 	minimum := max(len(meta.FileList), max(meta.Options.Screens, 3))
 	allowed := make([]string, 0, len(screenshots))
 	for _, screenshot := range screenshots {
-		rawURL := strings.TrimSpace(screenshot.RawURL)
-		if rawURL == "" {
-			rawURL = strings.TrimSpace(screenshot.ImgURL)
+		if url := ptpScreenshotURL(screenshot); url != "" {
+			allowed = append(allowed, "[img]"+url+"[/img]")
 		}
-		if rawURL == "" {
-			continue
-		}
-		host := strings.ToLower(strings.TrimSpace(screenshot.Host))
-		if host == "" {
-			host = imagehost.ExtractHost(rawURL)
-		}
-		if !isPTPImageHost(host) {
-			continue
-		}
-		allowed = append(allowed, "[img]"+rawURL+"[/img]")
 	}
 	if len(allowed) < minimum {
 		return ""
 	}
-	return strings.Join(allowed, "\n\n")
+	return strings.Join(allowed, separator)
+}
+
+func screenshotSeparator(blankLine bool) string {
+	if blankLine {
+		return "\n\n"
+	}
+	return "\n"
+}
+
+// ptpDiscScreenshotGroups returns one gallery per prepared disc in order, or
+// nil when any disc lacks its required distinct hosted frames.
+func ptpDiscScreenshotGroups(discs []api.DiscEvidenceResource, screenshots []api.ScreenshotImage, separator string) []string {
+	sections := make([]string, 0, len(discs))
+	seen := make(map[string]bool)
+	for index, disc := range discs {
+		var images []string
+		for _, image := range screenshots {
+			if image.DiscID != disc.ID {
+				continue
+			}
+			url := ptpScreenshotURL(image)
+			if url == "" || seen[url] {
+				continue
+			}
+			seen[url] = true
+			images = append(images, "[img]"+url+"[/img]")
+			if index > 0 && len(images) == screenshotsPerAdditionalDisc {
+				break
+			}
+		}
+		if len(images) == 0 || index > 0 && len(images) != screenshotsPerAdditionalDisc {
+			return nil
+		}
+		sections = append(sections, strings.Join(images, separator))
+	}
+	return sections
+}
+
+func ptpExactPackMembers(meta api.UploadSubject) []api.ScreenshotPackMember {
+	if meta.ExactMedia == nil || strings.TrimSpace(meta.DiscType) != "" {
+		return nil
+	}
+	members := mediafacts.PackScreenshotMembers(meta.FileList)
+	if len(members) < 2 {
+		return nil
+	}
+	return members
+}
+
+// ptpPackScreenshotImages includes exactly two distinct hosted frames for each
+// member, in prepared member order. Whole-release images cannot fill a gap.
+func ptpPackScreenshotImages(members []api.ScreenshotPackMember, screenshots []api.ScreenshotImage) []string {
+	byMember := make(map[string][]string, len(members))
+	for _, member := range members {
+		byMember[member.ID] = nil
+	}
+	seen := make(map[string]bool)
+	for _, image := range screenshots {
+		found, eligible := byMember[image.PackMemberID]
+		if !eligible || len(found) >= packScreenshotsPerMember {
+			continue
+		}
+		if url := ptpScreenshotURL(image); url != "" && !seen[url] {
+			byMember[image.PackMemberID] = append(found, "[img]"+url+"[/img]")
+			seen[url] = true
+		}
+	}
+	var images []string
+	for _, member := range members {
+		found := byMember[member.ID]
+		if len(found) != packScreenshotsPerMember {
+			return nil
+		}
+		images = append(images, found...)
+	}
+	return images
+}
+
+func ptpScreenshotURL(screenshot api.ScreenshotImage) string {
+	rawURL := strings.TrimSpace(screenshot.RawURL)
+	if rawURL == "" {
+		rawURL = strings.TrimSpace(screenshot.ImgURL)
+	}
+	if rawURL == "" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(screenshot.Host))
+	if host == "" {
+		host = imagehost.ExtractHost(rawURL)
+	}
+	if !isPTPImageHost(host) {
+		return ""
+	}
+	return rawURL
 }
 
 func isPTPImageHost(host string) bool {
@@ -283,6 +409,9 @@ func resolvePublicPosterAddress(ctx context.Context, host string, port string) (
 		}
 		return net.JoinHostPort(addr.String(), port), nil
 	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("poster DNS lookup %q: %w", host, err)
+	}
 	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return "", fmt.Errorf("poster DNS lookup %q: %w", host, err)
@@ -368,4 +497,49 @@ func resolveDirectors(meta api.UploadSubject) []string {
 		return names
 	}
 	return nil
+}
+
+// DescriptionLayout exposes PTP's groups without exposing controls for breaking
+// up the required MediaInfo and screenshot pair for each disc in a pack.
+func (*Definition) DescriptionLayout(_ config.TrackerConfig) []trackers.DescriptionLayoutItem {
+	return []trackers.DescriptionLayoutItem{
+		{
+			ID:         "mediainfo",
+			Label:      "MediaInfo",
+			CanCompact: true,
+		},
+		{
+			ID:         "kept",
+			Label:      "Imported or custom text",
+			CanCompact: true,
+		},
+		trackers.ComparisonLayoutItem(),
+		{
+			ID:         "web_source",
+			Label:      "Web source notice",
+			CanCompact: true,
+		},
+		trackers.AudioPlotsLayoutItem(true),
+		trackers.HDRPlotsLayoutItem(true),
+		{
+			ID:         "screenshots",
+			Label:      "Screenshots and disc reports",
+			CanCompact: true,
+		},
+	}
+}
+
+// RenderDescriptionSample composes PTP markup using the same layout and
+// screenshot policy as production, without any release-file lookups.
+func (*Definition) RenderDescriptionSample(
+	_ context.Context,
+	sample trackers.DescriptionSample,
+	defaults config.DescriptionSettingsConfig,
+	site config.TrackerConfig,
+) (string, error) {
+	media := formatMediaInfoSections(sample.Report, "")
+	if sample.Subject.DiscType == "DVD" {
+		media = formatMediaInfoSections(sample.DVDIFOReport, sample.Subject.DVDVOBMediaInfoText)
+	}
+	return composeDescription(sample.Subject, site, sample.Assets, defaults, media, nil), nil
 }

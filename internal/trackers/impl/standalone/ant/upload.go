@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/autobrr/upbrr/internal/httpclient"
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
 	"github.com/autobrr/upbrr/internal/trackers/impl/standalone"
@@ -83,6 +84,7 @@ func submitPreparedUpload(
 	announceURL string,
 	artifactPath string,
 ) (api.UploadSummary, error) {
+	logger = logging.FromContext(ctx, logger)
 	client := httpclient.New(httpclient.DefaultTimeout)
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 || req.URL.Scheme != "https" || req.URL.Host != antHost {
@@ -128,6 +130,7 @@ func submitPreparedUpload(
 		return api.UploadSummary{}, err
 	}
 
+	acceptedAt := time.Now()
 	viewURL := antString(payload["view"])
 	if viewURL == "" {
 		viewURL = strings.TrimSpace(stringValue(payload["link"]))
@@ -165,7 +168,8 @@ func submitPreparedUpload(
 	}
 
 	return api.UploadSummary{
-		Uploaded: 1,
+		AcceptedAt: acceptedAt,
+		Uploaded:   1,
 		UploadedTorrents: []api.UploadedTorrent{{
 			Tracker:     "ANT",
 			TorrentID:   torrentID,

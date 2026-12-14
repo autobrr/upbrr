@@ -42,6 +42,9 @@ type cliOptions struct {
 	Debug                      bool
 	LogLevel                   string
 	ConsoleLogLevel            string
+	ExportLog                  bool
+	ExportLastLog              bool
+	LogExportDir               string
 	Screens                    int
 	NoSeed                     bool
 	SkipAutoTorrent            bool
@@ -93,7 +96,6 @@ type cliOptions struct {
 	UnattendedConfirm          bool
 	SkipDupeCheck              bool
 	SkipDupeAsActual           bool
-	DoubleDupeCheck            bool
 	Commentary                 bool
 	PersonalRelease            bool
 	StreamOptimized            bool
@@ -142,6 +144,7 @@ type cliOptions struct {
 	ManualFrames               string
 	Comparison                 string
 	ComparisonIndex            int
+	ComparisonReuseMain        bool
 	MenuImages                 string
 	GetDVDMenus                bool
 	HDRResumeWorkflow          string
@@ -230,6 +233,9 @@ func bindUploadFlags(fs *pflag.FlagSet, opts *cliOptions) {
 		"",
 		"Set console log level for this run without changing application logs (error, warn, info, debug, trace)",
 	)
+	fs.BoolVar(&opts.ExportLog, "export-log", false, "Save the retained log for each input processed in this run")
+	fs.BoolVar(&opts.ExportLastLog, "export-last-log", false, "Save the most recent retained log for one input without processing it")
+	fs.StringVar(&opts.LogExportDir, "log-export-dir", "", "Directory for exported input logs (defaults to the application logs folder)")
 	fs.StringVar(&opts.ConsoleLogLevel, "cll", "", "Set console log level for this run without changing application logs (error, warn, info, debug, trace)")
 	fs.IntVar(&opts.Screens, "screens", -1, "Number of screenshots to take")
 	fs.IntVar(&opts.Screens, "s", -1, "Number of screenshots to take")
@@ -328,8 +334,9 @@ func bindUploadFlags(fs *pflag.FlagSet, opts *cliOptions) {
 	fs.StringVar(&opts.ManualFrames, "mf", "", "Comma-separated frame numbers to use for screenshots")
 	fs.StringVar(&opts.Comparison, "comparison", "", "Comparison folder path or comma-separated paths")
 	fs.StringVar(&opts.Comparison, "comps", "", "Comparison folder path or comma-separated paths")
-	fs.IntVar(&opts.ComparisonIndex, "comparison_index", 0, "Primary comparison index")
-	fs.IntVar(&opts.ComparisonIndex, "comps_index", 0, "Primary comparison index")
+	fs.IntVar(&opts.ComparisonIndex, "comparison_index", 0, "Main source group number from comparison image names")
+	fs.IntVar(&opts.ComparisonIndex, "comps_index", 0, "Main source group number from comparison image names")
+	fs.BoolVar(&opts.ComparisonReuseMain, "comparison-use-main-screenshots", false, "Use the main comparison column as normal screenshots")
 	fs.StringVar(&opts.MenuImages, "menu-images", "", "Path to manually captured disc menu screenshots (Disc releases only)")
 	fs.BoolVar(&opts.GetDVDMenus, "get-dvd-menus", false, "Capture distinct menus from an extracted DVD VIDEO_TS (requires compatible FFmpeg)")
 	fs.StringVar(&opts.HDRResumeWorkflow, "hdr-resume-workflow", "", "Resume HDR output in an exact retained active CLI workflow")
@@ -378,8 +385,6 @@ func bindUploadFlags(fs *pflag.FlagSet, opts *cliOptions) {
 	fs.BoolVar(&opts.SkipDupeCheck, "skip-dupe-check", false, "Skip dupe check")
 	fs.BoolVar(&opts.SkipDupeAsActual, "sda", false, "Skip trackers with duplicate evidence without asking")
 	fs.BoolVar(&opts.SkipDupeAsActual, "skip-dupe-asking", false, "Skip trackers with duplicate evidence without asking")
-	fs.BoolVar(&opts.DoubleDupeCheck, "ddc", false, "Double dupe check")
-	fs.BoolVar(&opts.DoubleDupeCheck, "double-dupe-check", false, "Double dupe check")
 	fs.BoolVar(&opts.Commentary, "mc", false, "Mark release as containing commentary")
 	fs.BoolVar(&opts.Commentary, "commentary", false, "Mark release as containing commentary")
 	fs.BoolVar(&opts.PersonalRelease, "pr", false, "Mark release as personal")
@@ -779,7 +784,6 @@ func cliFlagAliases() map[string]string {
 		"uac":                  "unattended_confirm",
 		"sdc":                  "skip-dupe-check",
 		"sda":                  "skip-dupe-asking",
-		"ddc":                  "double-dupe-check",
 		"mc":                   "commentary",
 		"pr":                   "personalrelease",
 		"st":                   "stream",
@@ -965,7 +969,7 @@ func cliHelpSections(name string) []helpSection {
 		},
 		{title: "Metadata IDs", names: []string{"tmdb", "imdb", "mal", "tvdb", "tvmaze", "keep-existing-ids"}},
 		{title: "Tracker Overrides", names: []string{
-			"skip-dupe-check", "skip-dupe-asking", "double-dupe-check", "foreign", "opera", "asian", "disctype",
+			"skip-dupe-check", "skip-dupe-asking", "foreign", "opera", "asian", "disctype",
 			"commentary", "personalrelease", "stream", "webdv", "anime", "anon", "draft", "modq", "channel",
 		}},
 		{title: "Screenshots and Images", names: []string{
@@ -973,6 +977,7 @@ func cliHelpSections(name string) []helpSection {
 			"manual_frames",
 			"comparison",
 			"comparison_index",
+			"comparison-use-main-screenshots",
 			"menu-images",
 			"get-dvd-menus",
 			"imghost",
@@ -1147,7 +1152,6 @@ func buildCLIRequest(opts cliOptions, visited map[string]bool, paths []string, d
 		}),
 		SkipDupeCheck:               opts.SkipDupeCheck,
 		SkipDupeAsActual:            opts.SkipDupeAsActual,
-		DoubleDupeCheck:             opts.DoubleDupeCheck,
 		DescriptionOverrideURL:      strings.TrimSpace(opts.DescriptionLink),
 		MetadataOverrides:           buildMetadataOverrides(opts, visited),
 		TrackerQuestionnaireAnswers: mustBuildCLITrackerInput(opts.TrackerInput),
@@ -1684,6 +1688,9 @@ func buildScreenshotOverrides(opts cliOptions, visited map[string]bool) api.Scre
 		value := opts.ComparisonIndex
 		overrides.ComparisonPrimaryIndex = &value
 	}
+	if visited["comparison-use-main-screenshots"] {
+		overrides.ComparisonReuseMain = opts.ComparisonReuseMain
+	}
 	return overrides
 }
 
@@ -1904,16 +1911,11 @@ func parseIMDbID(raw string) (int, error) {
 }
 
 func parseInfoHash(raw string) (string, error) {
-	trimmed := strings.ToLower(strings.TrimSpace(raw))
-	if len(trimmed) != 40 {
+	normalized, ok := providerid.ParseInfoHash(raw)
+	if !ok {
 		return "", fmt.Errorf("invalid infohash %q", raw)
 	}
-	for _, ch := range trimmed {
-		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
-			return "", fmt.Errorf("invalid infohash %q", raw)
-		}
-	}
-	return trimmed, nil
+	return normalized, nil
 }
 
 func parseImageHost(raw string) (string, error) {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -136,11 +137,11 @@ func TestWorkflowDescriptionUsesExactAudioAnalysisWithoutAddingScreenshots(t *te
 			},
 		}},
 	}
-	exact, err := resolveWorkflowExactMedia(releaseworkflow.DescriptionResources{
+	exact, err := resolveWorkflowExactMedia(t.Context(), releaseworkflow.DescriptionResources{
 		Media:         workflowMediaPrivateArtifacts{},
 		AudioAnalysis: analysis,
 		AudioPaths:    descriptionAudioPathsFake{path: graphPath},
-	}, api.MediaArtifactSet{})
+	}, api.MediaArtifactSet{}, config.ScreenshotHandlingConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,21 +157,21 @@ func TestWorkflowDescriptionUsesExactAudioAnalysisWithoutAddingScreenshots(t *te
 		t.Fatal("audio assets were not detached")
 	}
 	analysis.Revision = 8
-	changed, err := resolveWorkflowExactMedia(releaseworkflow.DescriptionResources{
+	changed, err := resolveWorkflowExactMedia(t.Context(), releaseworkflow.DescriptionResources{
 		Media:         workflowMediaPrivateArtifacts{},
 		AudioAnalysis: analysis,
 		AudioPaths:    descriptionAudioPathsFake{path: graphPath},
-	}, api.MediaArtifactSet{})
+	}, api.MediaArtifactSet{}, config.ScreenshotHandlingConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	release := api.ReleaseRef{SourcePath: filepath.Join(t.TempDir(), "Example.Release.2026-GRP.mkv"), Generation: 1}
-	firstFingerprint, _, err := workflowDescriptionFingerprints(release, api.TrackerReleaseProjectionSet{},
+	firstFingerprint, _, err := (workflowDescriptionBuilder{}).workflowDescriptionFingerprints(release, api.TrackerReleaseProjectionSet{},
 		api.MediaArtifactSet{}, api.DescriptionInstructions{}, api.UploadSubject{}, exact)
 	if err != nil {
 		t.Fatal(err)
 	}
-	changedFingerprint, _, err := workflowDescriptionFingerprints(release, api.TrackerReleaseProjectionSet{},
+	changedFingerprint, _, err := (workflowDescriptionBuilder{}).workflowDescriptionFingerprints(release, api.TrackerReleaseProjectionSet{},
 		api.MediaArtifactSet{}, api.DescriptionInstructions{}, api.UploadSubject{}, changed)
 	if err != nil {
 		t.Fatal(err)
@@ -421,12 +422,13 @@ func TestResolveWorkflowExactMediaKeepsChannelsAndHostedVariantsSeparate(t *test
 			Order:    1,
 		},
 		{
-			ID:       "screen-2",
-			Kind:     api.MediaArtifactScreenshot,
-			Purpose:  api.ScreenshotPurposeFinal,
-			Selected: true,
-			Source:   "comparison",
-			Order:    0,
+			ID:                "screen-2",
+			Kind:              api.MediaArtifactScreenshot,
+			Purpose:           api.ScreenshotPurposeFinal,
+			Selected:          true,
+			Source:            "comparison",
+			Order:             0,
+			SourceUnavailable: true,
 		},
 		{
 			ID:       "menu-2",
@@ -487,7 +489,7 @@ func TestResolveWorkflowExactMediaKeepsChannelsAndHostedVariantsSeparate(t *test
 		},
 	}
 
-	exact, err := resolveWorkflowExactMedia(private, media)
+	exact, err := resolveWorkflowExactMedia(t.Context(), private, media, config.ScreenshotHandlingConfig{})
 	if err != nil {
 		t.Fatalf("resolve exact media: %v", err)
 	}
@@ -497,7 +499,7 @@ func TestResolveWorkflowExactMediaKeepsChannelsAndHostedVariantsSeparate(t *test
 	}
 	wantScreenshots := []string{"screen-2.png", "screen-4.png", "screen-1.png", "screen-3.png"}
 	for index, want := range wantScreenshots {
-		if exact.Screenshots[index].Path != want {
+		if exact.Screenshots[index].Path != want || exact.Screenshots[index].SourceUnavailable != (index == 0) {
 			t.Fatalf("screenshot order = %#v", exact.Screenshots)
 		}
 	}
@@ -513,7 +515,7 @@ func TestResolveWorkflowExactMediaKeepsChannelsAndHostedVariantsSeparate(t *test
 			media.Artifacts[index].Selected = false
 		}
 	}
-	exact, err = resolveWorkflowExactMedia(private, media)
+	exact, err = resolveWorkflowExactMedia(t.Context(), private, media, config.ScreenshotHandlingConfig{})
 	if err != nil {
 		t.Fatalf("resolve deselected media: %v", err)
 	}
@@ -698,15 +700,26 @@ func TestWorkflowDescriptionOverridesPreservePerGroupFinalSource(t *testing.T) {
 func TestWorkflowDescriptionSaveKeepsEditedRegisteredGroup(t *testing.T) {
 	t.Parallel()
 	registry := trackerimpl.MustNewRegistry()
-	for _, tracker := range []string{"AITHER", "ANT"} {
+	for _, tracker := range []string{"AITHER", "ANT", "TVC"} {
 		t.Run(tracker, func(t *testing.T) {
 			descriptor, ok := registry.LookupDescriptor(tracker)
 			if !ok {
 				t.Fatal("tracker missing")
 			}
+			cfg := config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "upbrr.db")}}
+			resolver := &workflowDescriptionReuseResolverFake{
+				useInputGroups: true,
+				subject:        api.UploadSubject{SourcePath: "Example.mkv", DescriptionTemplate: "Template v1"},
+			}
+			if tracker == "TVC" {
+				cfg.Description.Labels = map[string]string{"tvc.episode": "Chapter"}
+				resolver.subject.EpisodeTitle = "Signals at Sea"
+				resolver.subject.ProviderMetadata.TMDB = &api.TMDBMetadata{}
+			}
 			builder := workflowDescriptionBuilder{
-				resolver: &workflowDescriptionResolverFake{},
-				trackers: trackers.NewServiceWithRegistry(config.Config{MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "upbrr.db")}}, api.NopLogger{}, nil, registry),
+				config:   cfg,
+				resolver: resolver,
+				trackers: trackers.NewServiceWithRegistry(cfg, api.NopLogger{}, nil, registry),
 			}
 			projections := api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{{
 				TrackerID:        api.TrackerID(tracker),
@@ -722,6 +735,9 @@ func TestWorkflowDescriptionSaveKeepsEditedRegisteredGroup(t *testing.T) {
 				return result
 			}
 			generated := build(api.DescriptionInstructions{})
+			if tracker == "TVC" && !strings.Contains(generated.Descriptions[0].Source, "[b]Chapter:[/b] Signals at Sea") {
+				t.Fatalf("generated TVC description lost the prepared episode title: %q", generated.Descriptions[0].Source)
+			}
 			sources := []string{generated.Descriptions[0].Source + "\nOwner edit"}
 			if descriptor.UploadContentMode == trackers.UploadContentModeOptionalDescription {
 				sources = append(sources, "")

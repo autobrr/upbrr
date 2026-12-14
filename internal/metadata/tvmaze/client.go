@@ -96,16 +96,19 @@ func (c *Client) Search(ctx context.Context, input SearchInput) (SearchResult, e
 	}
 
 	results := make([]Candidate, 0)
+	var dependency api.IdentityDependency
 	if tvdbID != 0 {
 		cand, err := c.lookupShow(ctx, "thetvdb", strconv.Itoa(tvdbID))
 		if err == nil {
 			results = append(results, cand)
+			dependency.TVDBID = tvdbID
 		}
 	}
 	if len(results) == 0 && imdbID != 0 {
 		cand, err := c.lookupShow(ctx, "imdb", providerid.IMDb(imdbID).Prefixed())
 		if err == nil {
 			results = append(results, cand)
+			dependency.IMDBID = imdbID
 		}
 	}
 	allowNameFallback := !input.StrictIDOnly
@@ -143,11 +146,12 @@ func (c *Client) Search(ctx context.Context, input SearchInput) (SearchResult, e
 	}
 
 	return SearchResult{
-		SelectedID:   selectedID,
-		IMDBID:       selectedIMDB,
-		TVDBID:       selectedTVDB,
-		Candidates:   candidates,
-		AutoSelected: input.ManualDate == "" && selectedID != 0,
+		SelectedID:       selectedID,
+		IMDBID:           selectedIMDB,
+		TVDBID:           selectedTVDB,
+		Candidates:       candidates,
+		AutoSelected:     input.ManualDate == "" && selectedID != 0,
+		LookupDependency: dependency,
 	}, nil
 }
 
@@ -261,6 +265,7 @@ func (c *Client) buildEpisodeData(ctx context.Context, episode episodeResponse) 
 		SeasonNumber:      episode.Season,
 		EpisodeNumber:     episode.Number,
 		AirDate:           episode.Airdate,
+		AirStamp:          strings.TrimSpace(episode.Airstamp),
 		Runtime:           episode.Runtime,
 		SeriesName:        seriesName,
 		SeriesOverview:    cleanSummary(show.Summary),
@@ -344,7 +349,13 @@ func (c *Client) showBackdrop(ctx context.Context, id int) (Image, bool) {
 }
 
 func (c *Client) getJSON(ctx context.Context, endpoint string, params url.Values, target any) error {
-	err := evidence.JSON(ctx, "provider.tvmaze", []any{endpoint, params.Encode()}, target, errNotFound, nil, func() error {
+	domain := "provider.tvmaze"
+	switch target.(type) {
+	case *episodeResponse, *[]episodeResponse:
+		// Older typed episode evidence omitted airstamp required for season-finale timing.
+		domain = "provider.tvmaze.episode.v2"
+	}
+	err := evidence.JSON(ctx, domain, []any{endpoint, params.Encode()}, target, errNotFound, nil, func() error {
 		return c.fetchJSON(ctx, endpoint, params, target)
 	})
 	if err != nil {
@@ -557,13 +568,14 @@ type channelResponse struct {
 }
 
 type episodeResponse struct {
-	Name    string `json:"name"`
-	Summary string `json:"summary"`
-	Season  int    `json:"season"`
-	Number  int    `json:"number"`
-	Airdate string `json:"airdate"`
-	Runtime int    `json:"runtime"`
-	Image   struct {
+	Name     string `json:"name"`
+	Summary  string `json:"summary"`
+	Season   int    `json:"season"`
+	Number   int    `json:"number"`
+	Airdate  string `json:"airdate"`
+	Airstamp string `json:"airstamp"`
+	Runtime  int    `json:"runtime"`
+	Image    struct {
 		Original string `json:"original"`
 		Medium   string `json:"medium"`
 	} `json:"image"`

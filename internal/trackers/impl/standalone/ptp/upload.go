@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	paths "github.com/autobrr/upbrr/internal/pathing/layout"
 	"github.com/autobrr/upbrr/internal/providerid"
@@ -101,6 +102,7 @@ func submitPreparedUpload(
 	contentType string,
 	trackerTorrentPath string,
 ) (api.UploadSummary, error) {
+	req.Logger = logging.FromContext(ctx, req.Logger)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, state.uploadURL, bytes.NewReader(body))
 	if err != nil {
 		return api.UploadSummary{}, submission.NewError(submission.NotSent, fmt.Errorf("trackers: PTP request build: %w", err))
@@ -113,12 +115,14 @@ func submitPreparedUpload(
 		return api.UploadSummary{}, fmt.Errorf("trackers: PTP upload request: %w", err)
 	}
 	defer resp.Body.Close()
+	commonhttp.LogUploadResponse(ctx, "PTP", resp)
 
 	finalURL := ""
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
 	if matches := ptpSuccessPattern.FindStringSubmatch(finalURL); len(matches) == 3 {
+		acceptedAt := time.Now()
 		groupID := strings.TrimSpace(matches[1])
 		torrentID := strings.TrimSpace(matches[2])
 		torrentURL := strings.TrimRight(state.baseURL, "/") + "/torrents.php?id=" + url.QueryEscape(groupID) + "&torrentid=" + url.QueryEscape(torrentID)
@@ -126,7 +130,8 @@ func submitPreparedUpload(
 			req.Logger, "PTP", state.torrentPath, trackerTorrentPath, state.announceURL, "PTP", torrentURL,
 		)
 		return api.UploadSummary{
-			Uploaded: 1,
+			AcceptedAt: acceptedAt,
+			Uploaded:   1,
 			UploadedTorrents: []api.UploadedTorrent{{
 				Tracker:     "PTP",
 				TorrentID:   torrentID,
@@ -230,7 +235,10 @@ func prepareUploadStateAt(ctx context.Context, req trackers.PreparationInput, dr
 		trackers.LogDescriptionAssetResolutionFailure(req.Logger, req.Tracker, err)
 		assets = trackers.DescriptionAssets{}
 	}
-	description := buildDescription(req.Meta, req.TrackerConfig, req.Runtime.DescriptionConfig(), assets)
+	description, err := buildDescription(req.Meta, req.TrackerConfig, req.Runtime.DescriptionConfig(), assets)
+	if err != nil {
+		return uploadState{}, err
+	}
 	groupID, err := lookupGroupID(ctx, baseURL, req.TrackerConfig, req.Meta)
 	if err != nil {
 		return uploadState{}, err

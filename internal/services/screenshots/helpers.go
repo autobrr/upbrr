@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 
+	gomediainfo "github.com/autobrr/go-mediainfo"
+
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/mediafacts"
 	"github.com/autobrr/upbrr/internal/metadata/discparse"
@@ -30,6 +32,7 @@ type videoInfo struct {
 	HDRFacts        api.HDRFacts
 	Playlist        string
 	SourcePath      string
+	DVDVOB          bool
 	DurationSeconds float64
 	FrameRate       float64
 	Width           int
@@ -61,6 +64,23 @@ type mediaInfoDoc struct {
 	Media struct {
 		Track []map[string]any `json:"track"`
 	} `json:"media"`
+}
+
+// inspectLocalMediaInfo uses native facts for a prepared secondary file.
+func inspectLocalMediaInfo(ctx context.Context, path string) (mediaInfoDoc, error) {
+	report, err := gomediainfo.AnalyzeFileContext(ctx, path)
+	if err != nil {
+		return mediaInfoDoc{}, fmt.Errorf("screenshots: inspect local media facts: %w", err)
+	}
+	payload, err := gomediainfo.Render([]gomediainfo.Report{report}, gomediainfo.OutputJSON)
+	if err != nil {
+		return mediaInfoDoc{}, fmt.Errorf("screenshots: render local media facts: %w", err)
+	}
+	var doc mediaInfoDoc
+	if err := json.Unmarshal([]byte(payload), &doc); err != nil {
+		return mediaInfoDoc{}, fmt.Errorf("screenshots: decode local media facts: %w", err)
+	}
+	return doc, nil
 }
 
 var durationTokenPattern = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|hours?|hrs?|h|minutes?|mins?|min|seconds?|secs?|sec|s)\b`)
@@ -98,6 +118,9 @@ func resolveVideoInfo(ctx context.Context, meta api.ScreenshotSubject, tmpRoot s
 		meta.TVPack,
 	)
 	doc, mediaInfoErr := loadMediaInfoDoc(meta.MediaInfoJSONPath)
+	if meta.PackMemberID != "" && meta.MediaInfoJSONPath == "" {
+		doc, mediaInfoErr = inspectLocalMediaInfo(ctx, basePath)
+	}
 	if mediaInfoErr != nil {
 		logger.Debugf("screenshots: mediainfo timing unavailable err=%s", redaction.RedactValue(mediaInfoErr.Error(), nil))
 	}
@@ -173,6 +196,7 @@ func resolveVideoInfo(ctx context.Context, meta api.ScreenshotSubject, tmpRoot s
 			return info, err
 		}
 		info.SourcePath = vobs[0].path
+		info.DVDVOB = true
 		info.Segments = buildVideoSegments(vobs)
 		logger.Tracef("screenshots: DVD source selected path=%s segments=%d", info.SourcePath, len(info.Segments))
 	}
@@ -876,7 +900,7 @@ func resolveDVDVideoSegmentTimings(
 	}
 	start := 0.0
 	for idx := range segments {
-		duration, err := probeVideoDuration(ctx, runner, cmdPath, segments[idx].SourcePath)
+		duration, err := probeVideoDuration(ctx, runner, cmdPath, segments[idx].SourcePath, true)
 		if err != nil {
 			return fmt.Errorf("screenshots: probe DVD segment %d duration: %w", idx+1, err)
 		}

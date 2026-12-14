@@ -6,9 +6,11 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -106,6 +108,20 @@ func TestImgBBFullImageURLUsesImageSourceFallback(t *testing.T) {
 	}
 }
 
+func noNetworkImgBBTestClient(t *testing.T) *http.Client {
+	t.Helper()
+	previousLookup := unit3DImageLookupIPAddrs
+	unit3DImageLookupIPAddrs = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		t.Errorf("unexpected DNS lookup for %q", host)
+		return nil, errors.New("unexpected DNS lookup")
+	}
+	t.Cleanup(func() { unit3DImageLookupIPAddrs = previousLookup })
+	return &http.Client{Transport: imageReceiptRoundTripper(func(req *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected HTTP request for %q", req.URL)
+		return nil, errors.New("unexpected HTTP request")
+	})}
+}
+
 func TestResolveImgBBImagesSkipsThumbnailWhenPageLookupFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -115,7 +131,7 @@ func TestResolveImgBBImagesSkipsThumbnailWhenPageLookupFails(t *testing.T) {
 		{RawURL: "https://i.ibb.co/example/thumb.png", WebURL: "https://ibb.co/example"},
 		{RawURL: "https://93.184.216.34/third.png", WebURL: "https://93.184.216.34/third.png"},
 	}
-	resolved := resolveImgBBImages(ctx, nil, "AITHER", logger, images)
+	resolved := resolveImgBBImages(ctx, noNetworkImgBBTestClient(t), "AITHER", logger, images)
 	if len(resolved) != 3 || resolved[1] != (bbcode.Image{}) || resolved[2].RawURL != "https://93.184.216.34/third.png" {
 		t.Fatalf("failed ImgBB lookup shifted later screenshot or retained thumbnail: %#v", resolved)
 	}
@@ -150,7 +166,7 @@ func TestResolveImgBBImagesKeepsDirectImageWhenPageLookupFails(t *testing.T) {
 		RawURL: "https://i.ibb.co/example/full.png",
 		WebURL: "https://ibb.co/example",
 	}
-	resolved := resolveImgBBImages(ctx, nil, "BLU", logger, []bbcode.Image{image})
+	resolved := resolveImgBBImages(ctx, noNetworkImgBBTestClient(t), "BLU", logger, []bbcode.Image{image})
 	if len(resolved) != 1 || resolved[0] != image {
 		t.Fatalf("direct ImgBB image was lost when page lookup failed: %#v", resolved)
 	}
@@ -169,7 +185,7 @@ func TestResolveImgBBImagesFindsViewerInsideWsrvSource(t *testing.T) {
 		RawURL: "https://wsrv.nl/?url=https%3A%2F%2Fibb.co%2FExample",
 		WebURL: "https://wsrv.nl/?url=https%3A%2F%2Fibb.co%2FExample",
 	}
-	resolved := resolveImgBBImages(ctx, nil, "AITHER", logger, []bbcode.Image{image})
+	resolved := resolveImgBBImages(ctx, noNetworkImgBBTestClient(t), "AITHER", logger, []bbcode.Image{image})
 	if len(resolved) != 1 || resolved[0] != (bbcode.Image{}) {
 		t.Fatalf("ImgBB viewer in proxy was not resolved: %#v", resolved)
 	}
@@ -442,7 +458,7 @@ func TestSearchTorrentsWithEvidenceFollowsLinksAndIgnoresMeta(t *testing.T) {
 		switch r.URL.Query().Get("cursor") {
 		case "":
 			_, _ = w.Write([]byte(
-				`{"data":[{"id":1,"attributes":{"name":"Example.Release.2026.1080p.WEB-DL-GRP"}}],"links":{"next":"https://aither.example/api/torrents/filter?cursor=second"},"meta":{"current_page":99,"last_page":1,"total":999}}`,
+				`{"data":[{"id":1,"attributes":{"name":"Example.Release.2026.1080p.WEB-DL-GRP"}}],"links":{"self":"https://aither.example/api/torrents","next":"https://aither.example/api/torrents/filter?cursor=second"},"meta":{"current_page":99,"last_page":1,"total":999}}`,
 			))
 		case "second":
 			_, _ = w.Write([]byte(
@@ -634,6 +650,47 @@ func TestSearchTorrentsWithEvidenceRejectsMissingContinuationLink(t *testing.T) 
 	if result.Complete || result.Pages != 1 ||
 		result.Warning != "Unit3D search returned inconsistent pagination metadata" {
 		t.Fatalf("missing-link result = %#v", result)
+	}
+}
+
+func TestSearchTorrentsWithEvidenceDecodesInternalFlags(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":1,"attributes":{"name":"Example.Release.A-GRP","internal":0}},
+			{"id":2,"attributes":{"name":"Example.Release.B-GRP","internal":1}},
+			{"id":3,"attributes":{"name":"Example.Release.C-GRP","internal":false}},
+			{"id":4,"attributes":{"name":"Example.Release.D-GRP","internal":true}},
+			{"id":5,"attributes":{"name":"Example.Release.E-GRP","internal":null}},
+			{"id":6,"attributes":{"name":"Example.Release.F-GRP"}}
+		],"links":{"next":null}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	client := newUnit3DSearchTestClient(t, server)
+	result, err := client.SearchTorrentsWithEvidenceBound(t.Context(), "AITHER", nil, false, 1)
+	if err != nil {
+		t.Fatalf("search torrents: %v", err)
+	}
+	want := []string{"non_internal", "internal", "non_internal", "internal", "", ""}
+	if !result.Complete || len(result.Entries) != len(want) {
+		t.Fatalf("complete = %t, entries = %d", result.Complete, len(result.Entries))
+	}
+	for i, entry := range result.Entries {
+		if entry.Evidence.InternalStatus != want[i] || entry.Internal != (want[i] == "internal") {
+			t.Errorf("entry %d internal = %t, evidence = %q, want %q", i, entry.Internal, entry.Evidence.InternalStatus, want[i])
+		}
+	}
+}
+
+func TestUnit3DSearchRejectsInvalidInternalFlag(t *testing.T) {
+	t.Parallel()
+
+	var attrs unit3dSearchAttrs
+	if err := json.Unmarshal([]byte(`{"internal":2}`), &attrs); err == nil {
+		t.Fatal("accepted an invalid internal flag")
 	}
 }
 

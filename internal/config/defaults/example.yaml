@@ -67,6 +67,8 @@ screenshot_handling:
   desat: 10.0
 
 description_settings:
+  # Unset layout preferences keep each tracker's built-in order and labels.
+  # Edit tracker_section_orders, labels, and item_options in the Web UI Descriptions panel.
   add_logo: false
   logo_size: 300
   logo_language: ""
@@ -74,11 +76,6 @@ description_settings:
   screens_per_row: ""
   episode_overview: false
   tonemapped_header: "[center][code] Screenshots have been tonemapped for reference [/code][/center]"
-  multiScreens: 2
-  pack_thumb_size: 300
-  charLimit: 14000
-  fileLimit: 2
-  processLimit: 10
   custom_description_header: ""
   screenshot_header: ""
   disc_menu_header: ""
@@ -111,8 +108,6 @@ arr_integration:
   radarr_api_key_2: ""
   radarr_url_3: ""
   radarr_api_key_3: ""
-  emby_dir: ""
-  emby_tv_dir: ""
 
 torrent_creation:
   mkbrr_threads: 0
@@ -131,7 +126,7 @@ post_upload:
 logging:
   level: "info"
   file_enabled: false
-  max_total_size_mb: 20
+  max_total_size_mb: 50
   max_files: 3
 
 trackers:
@@ -159,9 +154,10 @@ trackers:
     password: ""
     announce_url: ""
   ASC:
+    # Set an integration key to use API uploads. Duplicate search still uses the saved ASC session.
+    api_key: ""
     link_dir_name: ""
     uploader_status: false
-    custom_layout: "2"
     announce_url: ""
   AZ:
     link_dir_name: ""
@@ -335,6 +331,7 @@ trackers:
   PTP:
     link_dir_name: ""
     add_web_source_to_desc: true
+    screenshot_blank_line: true
     ApiUser: ""
     ApiKey: ""
     username: ""
@@ -411,6 +408,9 @@ trackers:
     link_dir_name: ""
     api_upload: true
     passkey: ""
+    username: ""
+    password: ""
+    otp_uri: ""
     anon: false
     img_rehost: false
     full_mediainfo: false

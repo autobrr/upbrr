@@ -18,7 +18,7 @@ import (
 )
 
 func namePolicy() trackers.ReleaseNamePolicyBinding {
-	return trackers.StructuredReleaseNamePolicy("unit3d/dp/v19", trackers.StructuredNamePolicy{
+	return trackers.StructuredReleaseNamePolicy("unit3d/dp/v21", trackers.StructuredNamePolicy{
 		Defaults: applyDPNameDefaults,
 	})
 }
@@ -37,9 +37,10 @@ func applyDPNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ 
 		return err
 	}
 	if trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
-		return applyDPLegacyAudioLabel(editor, meta)
+		return nil
 	}
-	label, established, err := audioLabelForFacts(meta)
+	subject := api.NewTrackerValidationSubject(meta, "DP")
+	label, established, err := audioLabelForFacts(subject)
 	if err != nil {
 		manual, _ := editor.Component(api.NameRoleDualAudio)
 		if !manual.Manual {
@@ -48,7 +49,7 @@ func applyDPNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ 
 	}
 	if !established {
 		var chosen bool
-		label, chosen = manualAudioLabel(api.NewTrackerValidationSubject(meta, "DP"))
+		label, chosen = manualAudioLabel(subject)
 		if chosen {
 			for _, role := range []api.ReleaseNameRole{api.NameRoleDualAudio, api.NameRoleDubbed} {
 				component, _ := editor.Component(role)
@@ -106,19 +107,6 @@ func audioLabelRole(label string) api.ReleaseNameRole {
 	return api.NameRoleDualAudio
 }
 
-// applyDPLegacyAudioLabel preserves full-disc behavior outside issue 606.
-func applyDPLegacyAudioLabel(editor *trackers.NameEditor, meta api.UploadSubject) error {
-	if unit3d.IsDiscType(meta.DiscType) {
-		return nil
-	}
-	if label := audioLabel(meta.AudioLanguages); label != "" {
-		if err := editor.Set(api.NameRoleDualAudio, label); err != nil {
-			return fmt.Errorf("preserve DP audio label: %w", err)
-		}
-	}
-	return nil
-}
-
 func applyDPTVDBDisambiguation(editor *trackers.NameEditor, meta api.UploadSubject) error {
 	if unit3d.Category(meta) != "TV" {
 		return nil
@@ -162,38 +150,16 @@ func applyDPTVDBDisambiguation(editor *trackers.NameEditor, meta api.UploadSubje
 	return nil
 }
 
-func audioLabel(values []string) string {
-	unique := map[string]struct{}{}
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			unique[strings.ToUpper(value)] = struct{}{}
-		}
-	}
-	switch len(unique) {
-	case 0:
-		return ""
-	case 1:
-		for value := range unique {
-			return value
-		}
-		return ""
-	case 2:
-		return "Dual-Audio"
-	default:
-		return "MULTi"
-	}
-}
-
 // audioLabelForFacts applies established DP rows. A false boolean identifies an
 // uncovered complete composition needing manual choice, including explicit
 // original/dub combinations, confirmed non-Nordic dub pairs and Nordic dubs with unknown
 // title-language exclusions.
 // Incomplete facts select no marker; ambiguous primary-track evidence returns a
 // naming error. Unknown title language permits only established automatic markers.
-func audioLabelForFacts(meta api.UploadSubject) (string, bool, error) {
-	facts := meta.LanguageFacts
+func audioLabelForFacts(subject api.TrackerValidationSubject) (string, bool, error) {
+	facts := subject.LanguageFacts
 	languages := languageutil.LanguageMatchKeys(facts.ProgrammeLanguages)
-	if facts.ProgrammeStatus != api.MetadataEvidenceStatusComplete ||
+	if trackers.ProgrammeLanguageStatus(subject) != api.MetadataEvidenceStatusComplete ||
 		slices.ContainsFunc(facts.ProgrammeLanguages, func(value string) bool { return !languageutil.IsIdentifiedLanguage(value) }) ||
 		len(languages) == 0 {
 		return "", true, nil

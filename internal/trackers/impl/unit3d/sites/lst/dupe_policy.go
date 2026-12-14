@@ -12,10 +12,11 @@ const lstDupeEvidenceID = "lst-upload-rules-slots-trumping"
 
 func duplicatePolicy() *trackers.DupePolicy {
 	return &trackers.DupePolicy{
-		ID:              "lst/duplicate/v8",
-		TargetEvidence:  duplicateEvidence,
-		CompareEvidence: compareDuplicateEvidence,
-		EvidenceID:      lstDupeEvidenceID,
+		ID:                         "lst/duplicate/v9",
+		TargetEvidence:             duplicateEvidence,
+		CompareEvidence:            compareDuplicateEvidence,
+		EvidenceID:                 lstDupeEvidenceID,
+		ReviewInternalAcrossGroups: true,
 		SearchScope: trackers.DupeSearchScope{
 			MaxPages: 100,
 		},

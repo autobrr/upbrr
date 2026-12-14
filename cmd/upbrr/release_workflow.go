@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/providerid"
+	"github.com/autobrr/upbrr/internal/redaction"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -79,27 +82,30 @@ type cliReleaseWorkflowCore interface {
 		api.AudioAnalysisRef,
 		api.PublicResourceID,
 	) (string, error)
+	ReleaseWorkflowMediaArtifactPath(context.Context, string, api.WorkflowID, api.MediaArtifactSetRef, api.PublicResourceID) (string, error)
 }
 
 type cliWorkflowSession struct {
-	core                     cliReleaseWorkflowCore
-	logger                   api.Logger
-	current                  releaseworkflow.CommandResult
-	intent                   cliWorkflowIntent
-	preparationPolicy        api.PreparationPolicy
-	clientSearch             api.ClientSearchPolicy
-	uploadRequest            api.Request
-	screenshotCountIsDefault bool
-	idempotencyRun           string
-	intentSequence           uint64
-	printedProgress          map[api.OperationKind]struct{}
-	projectionsPrinted       bool
-	submissionSuppressed     bool
-	eventLogState            cliWorkflowEventLogState
-	progressWriter           io.Writer
-	streams                  cliIO
-	inputBaseline            cliInputSlotBaseline
-	inputClaim               cliInputSlotClaim
+	core                      cliReleaseWorkflowCore
+	logger                    api.Logger
+	current                   releaseworkflow.CommandResult
+	intent                    cliWorkflowIntent
+	preparationPolicy         api.PreparationPolicy
+	clientSearch              api.ClientSearchPolicy
+	uploadRequest             api.Request
+	screenshotCountIsDefault  bool
+	idempotencyRun            string
+	intentSequence            uint64
+	printedProgress           map[api.OperationKind]struct{}
+	projectionsPrinted        bool
+	submissionSuppressed      bool
+	eventLogState             cliWorkflowEventLogState
+	progressWriter            io.Writer
+	streams                   cliIO
+	inputBaseline             cliInputSlotBaseline
+	inputClaim                cliInputSlotClaim
+	dupeReviews               map[api.TrackerID]cliDupeReviewContext
+	dupeOverrideConfirmations map[api.TrackerID]cliDupeOverrideConfirmation
 }
 
 type cliInputSlotBaseline struct {
@@ -493,7 +499,7 @@ func newCLIWorkflowSession(
 			session.releaseActiveInput(ctx)
 		}
 	}()
-	if err := session.reconcileLegacyInputs(ctx, reader); err != nil {
+	if err := session.reconcileLegacyInputs(ctx); err != nil {
 		return nil, err
 	}
 	if err := session.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
@@ -551,18 +557,16 @@ func (s *cliWorkflowSession) resolvePlaylistAction(
 	if err != nil {
 		return err
 	}
-	instructions := input.Instructions
-	instructions.Playlist = api.PlaylistInstruction{Set: true, Selected: selected}
-	input.Instructions = instructions
+	input.Instructions.Playlist = api.PlaylistInstruction{Set: true, Selected: selected}
 	// The selection is a user instruction accepted while preparing the current
 	// workflow. Retain that raw instruction for the following composite request;
 	// reconstructing it from provider-resolved facts could change other fields.
-	s.uploadRequest.PlaylistInstruction = cloneCLIPlaylistInstruction(instructions.Playlist)
+	s.uploadRequest.PlaylistInstruction = cloneCLIPlaylistInstruction(input.Instructions.Playlist)
 	return s.continueUntilStable(ctx, api.ContinueReleaseWorkflowRequest{
 		IdempotencyKey: s.nextIdempotencyKey("prepare-playlist"),
 		Goal:           api.WorkflowGoalPrepared,
 		Intent: api.WorkflowIntent{
-			FactInstructions: &instructions,
+			FactInstructions: &input.Instructions,
 			Preparation:      &input,
 		},
 	})
@@ -577,11 +581,11 @@ func pendingCLIWorkflowAction(actions []api.RequiredAction, kind api.RequiredAct
 	return nil
 }
 
-func selectCLIWorkflowPlaylists(reader *bufio.Reader, output io.Writer, action api.RequiredAction, useLargest bool) ([]string, error) {
+func selectCLIWorkflowPlaylists(reader *bufio.Reader, output io.Writer, action api.RequiredAction, useBest bool) ([]string, error) {
 	if len(action.Options) == 0 {
 		return nil, errors.New("upbrr: Blu-ray playlist action has no candidates")
 	}
-	if useLargest {
+	if useBest {
 		selected := make([]string, 0)
 		seenDiscs := make(map[string]struct{})
 		for _, option := range action.Options {
@@ -599,12 +603,18 @@ func selectCLIWorkflowPlaylists(reader *bufio.Reader, output io.Writer, action a
 	}
 	options := make([]cliPromptOption, len(action.Options))
 	for index, option := range action.Options {
-		options[index] = cliPromptOption{Label: option.Label, Value: strconv.Itoa(index + 1)}
+		options[index] = cliPromptOption{Label: cliPlaylistOptionLabel(option), Value: strconv.Itoa(index + 1)}
+	}
+	evidence := action.Prompt
+	if writer, ok := output.(*cliPresentationWriter); ok && writer.terminal {
+		// List rows can be truncated in narrow terminals; retain every detail in
+		// the existing scrollable, soft-wrapped evidence panel as well.
+		evidence += "\n" + cliPlainPromptText(cliPrompt{Options: options})
 	}
 	answer, err := askCLIField(reader, output, cliPrompt{
 		Kind:     cliPromptMultiSelect,
 		Question: "Playlist number(s), comma-separated: ",
-		Evidence: action.Prompt,
+		Evidence: evidence,
 		Help: "Choose at least one playlist for every disc. The selection controls which disc content is inspected and prepared. " +
 			"Enter the listed numbers separated by commas. If this is the wrong source, stop and rerun with the intended source.",
 		Options:  options,
@@ -644,6 +654,36 @@ func selectCLIWorkflowPlaylists(reader *bufio.Reader, output io.Writer, action a
 		}
 	}
 	return selected, nil
+}
+
+func cliPlaylistOptionLabel(option api.RequiredActionOption) string {
+	playlist := option.Playlist
+	if playlist == nil {
+		return option.Label
+	}
+	seconds := int(playlist.Duration)
+	duration := fmt.Sprintf("%ds", seconds%60)
+	if seconds >= 60 {
+		duration = fmt.Sprintf("%dm %s", seconds/60%60, duration)
+	}
+	if seconds >= 3600 {
+		duration = fmt.Sprintf("%dh %s", seconds/3600, duration)
+	}
+	var total int64
+	for _, item := range playlist.Items {
+		total += item.Size
+	}
+	size := float64(total)
+	units := [...]string{"B", "KB", "MB", "GB"}
+	unit := 0
+	for size >= 1024 && unit < len(units)-1 {
+		size /= 1024
+		unit++
+	}
+	sizeText := strconv.FormatFloat(math.Round(size*100)/100, 'f', -1, 64)
+	// Match the WebUI's Number.toFixed rounding, including exact halfway scores.
+	score := new(big.Rat).SetFloat64(playlist.Score).FloatString(2)
+	return fmt.Sprintf("%s | %s | %d files | %s %s | Score: %s", option.Label, duration, len(playlist.Items), sizeText, units[unit], score)
 }
 
 func playlistOptionDiscID(option api.RequiredActionOption) string {
@@ -1301,6 +1341,22 @@ func collectCLIWorkflowQuestionnaires(
 	projections *api.TrackerReleaseProjectionSet,
 	instructions map[api.TrackerID]api.TrackerProjectionInstructions,
 ) (bool, error) {
+	evidence := ""
+	if writer, ok := output.(*cliPresentationWriter); ok {
+		evidence = writer.question.Evidence
+	}
+	return collectCLIWorkflowQuestionnairesWithEvidence(reader, output, interaction, projections, instructions, evidence, evidence)
+}
+
+func collectCLIWorkflowQuestionnairesWithEvidence(
+	reader *bufio.Reader,
+	output io.Writer,
+	interaction api.InteractionMode,
+	projections *api.TrackerReleaseProjectionSet,
+	instructions map[api.TrackerID]api.TrackerProjectionInstructions,
+	evidence string,
+	followingEvidence string,
+) (bool, error) {
 	if projections == nil {
 		return false, errors.New("upbrr: tracker workflow produced no projections")
 	}
@@ -1330,11 +1386,16 @@ func collectCLIWorkflowQuestionnaires(
 			if instruction.Questionnaire == nil {
 				instruction.Questionnaire = make(map[string]*string)
 			}
-			yesNo := field.Kind == "select" && len(field.Options) == 2 && slices.Contains(field.Options, "yes") && slices.Contains(field.Options, "no")
+			yesNo := cliQuestionnaireIsYesNo(field)
 			prompt := cliQuestionnairePrompt(projection, field, yesNo)
-			if writer, ok := output.(*cliPresentationWriter); ok && writer.question.Evidence != "" {
-				prompt.Evidence = writer.question.Evidence + "\n" + prompt.Evidence
+			if evidence != "" {
+				if prompt.Evidence == "" {
+					prompt.Evidence = evidence
+				} else {
+					prompt.Evidence = evidence + "\n" + prompt.Evidence
+				}
 			}
+			evidence = followingEvidence
 			answer, err := askCLIField(reader, output, prompt)
 			if err != nil {
 				return false, err
@@ -1380,33 +1441,46 @@ func collectCLIWorkflowQuestionnaires(
 	return changed, nil
 }
 
+func cliQuestionnaireIsYesNo(field api.TrackerQuestionnaireRequirement) bool {
+	return field.Kind == "select" && len(field.Options) == 2 && slices.Contains(field.Options, "yes") && slices.Contains(field.Options, "no")
+}
+
 func cliQuestionnairePrompt(projection api.TrackerReleaseProjection, field api.TrackerQuestionnaireRequirement, yesNo bool) cliPrompt {
 	label := strings.TrimSpace(field.Label)
 	if label == "" {
 		label = strings.ReplaceAll(field.Key, "_", " ")
 	}
-	var help strings.Builder
-	if field.Help != "" {
-		fmt.Fprintln(&help, field.Help)
+	prompt := cliPrompt{Kind: cliPromptText, Required: field.Required}
+	questionLabel := label
+	if field.DuplicateOverrideInput {
+		if yesNo {
+			prompt.Help = field.Help + " Yes also acknowledges the duplicate evidence shown."
+			prompt.HidePlainOptions = true
+		} else {
+			prompt.Evidence = "Question: " + label
+			prompt.Help = field.Help + "\nLeave blank to skip."
+		}
+	} else {
+		questionLabel = fmt.Sprintf("%s %s", projection.TrackerID, label)
+		prompt.Evidence = fmt.Sprintf("Tracker: %s (%s)\nReviewed upload name: %s\nQuestion: %s\nDisplayed value (answer or default): %s",
+			cliPromptDetail(projection.DisplayName), projection.TrackerID, cliPromptDetail(projection.UploadReleaseName), label, emptyCLIValue(field.Value))
+		var help strings.Builder
+		if field.Help != "" {
+			fmt.Fprintln(&help, field.Help)
+		}
+		fmt.Fprintln(&help, "This answer updates only this tracker's assessment; it does not correct source metadata or approve an upload.")
+		switch {
+		case field.Required:
+			fmt.Fprintln(&help, "An answer is required. Review the displayed value, which may be a default, and submit a verified answer.")
+		case len(field.Options) == 0 || field.Kind == "multiselect":
+			fmt.Fprintln(&help, "Submit a verified answer. In plain mode or a text field, leave blank to clear this optional answer.")
+		default:
+			fmt.Fprintln(&help, "Choose a listed answer for this review; blank is not an accepted option.")
+		}
+		fmt.Fprintf(&help, "To supply this answer on a later run, use --tracker-input %q.", string(projection.TrackerID)+":"+field.Key+"=ANSWER")
+		prompt.Help = help.String()
 	}
-	fmt.Fprintln(&help, "This answer updates only this tracker's assessment; it does not correct source metadata or approve an upload.")
-	switch {
-	case field.Required:
-		fmt.Fprintln(&help, "An answer is required. Review the displayed value, which may be a default, and submit a verified answer.")
-	case len(field.Options) == 0 || field.Kind == "multiselect":
-		fmt.Fprintln(&help, "Submit a verified answer. In plain mode or a text field, leave blank to clear this optional answer.")
-	default:
-		fmt.Fprintln(&help, "Choose a listed answer for this review; blank is not an accepted option.")
-	}
-	fmt.Fprintf(&help, "To supply this answer on a later run, use --tracker-input %q.", string(projection.TrackerID)+":"+field.Key+"=ANSWER")
-	prompt := cliPrompt{
-		Kind:     cliPromptText,
-		Question: fmt.Sprintf("%s %s: ", projection.TrackerID, label),
-		Evidence: fmt.Sprintf("Tracker: %s (%s)\nReviewed upload name: %s\nQuestion: %s\nDisplayed value (answer or default): %s",
-			cliPromptDetail(projection.DisplayName), projection.TrackerID, cliPromptDetail(projection.UploadReleaseName), label, emptyCLIValue(field.Value)),
-		Help:     help.String(),
-		Required: field.Required,
-	}
+	prompt.Question = questionLabel + ": "
 	if len(field.Options) > 0 {
 		prompt.Kind = cliPromptSelect
 		switch {
@@ -1414,8 +1488,10 @@ func cliQuestionnairePrompt(projection api.TrackerReleaseProjection, field api.T
 			prompt.Kind = cliPromptMultiSelect
 			prompt.Help += "\nChoose comma-separated numbers or option labels."
 		case yesNo:
-			prompt.Question = fmt.Sprintf("%s %s [y/n]: ", projection.TrackerID, label)
-			prompt.Help += "\nEnter yes or no (y/n accepted)."
+			prompt.Question = questionLabel + " [y/n]: "
+			if !prompt.HidePlainOptions {
+				prompt.Help += "\nEnter yes or no (y/n accepted)."
+			}
 		default:
 			prompt.Help += "\nEnter one of the listed option labels."
 		}
@@ -1639,8 +1715,12 @@ func (s *cliWorkflowSession) collectContinuationActionAnswers(
 			// Desired intent or exact upload approval resolves these actions.
 		case api.RequiredActionApproveTrackers:
 			return nil, false, errors.New("upbrr: post-dupe tracker approval requires the composite upload flow")
-		case api.RequiredActionSelectPlaylist, api.RequiredActionSelectMetadata, api.RequiredActionConfirmRescan, api.RequiredActionReprepare,
-			api.RequiredActionConfirmCorrections:
+		case api.RequiredActionSelectPlaylist,
+			api.RequiredActionSelectMetadata,
+			api.RequiredActionConfirmRescan,
+			api.RequiredActionReprepare,
+			api.RequiredActionConfirmCorrections,
+			api.RequiredActionReviewComparisons:
 			return nil, false, fmt.Errorf("upbrr: release workflow requires action %s: %s", action.Kind, action.Prompt)
 		}
 	}
@@ -1724,6 +1804,30 @@ func printCLIWorkflowDryRun(
 			fmt.Fprintf(output, "  upload:   %s\n", report.UploadReleaseName)
 		} else {
 			fmt.Fprintf(output, "- %s: %s status=%s\n", report.DisplayName, report.UploadReleaseName, report.Status)
+		}
+		if report.Endpoint != "" {
+			fmt.Fprintf(output, "  endpoint: %s\n", redaction.RedactValue(redaction.TrackerPageURL(report.Endpoint), nil))
+		}
+		if len(report.Fields) > 0 {
+			payload := make(map[string]any, len(report.Fields))
+			for _, field := range report.Fields {
+				payload[field.Key] = field.Value
+			}
+			// Retained reports may predate attachment masking during preparation.
+			for _, file := range report.Files {
+				if _, exists := payload[file.Field]; exists {
+					payload[file.Field] = "[attachment]"
+				}
+			}
+			data, err := json.MarshalIndent(redaction.RedactPrivateInfo(payload, nil), "    ", "  ")
+			if err != nil {
+				fmt.Fprintln(output, "  payload: could not format the prepared request")
+			} else {
+				fmt.Fprintf(output, "  payload:\n    %s\n", stripTerminalControls(string(data)))
+			}
+		}
+		for _, file := range report.Files {
+			fmt.Fprintf(output, "  attachment: %s present=%t\n", safeDiagnosticText(file.Field), file.Present)
 		}
 		clientMessage := strings.TrimSpace(safeDiagnosticText(report.ClientInjection.Message))
 		if report.ClientInjection.Status != "" {
@@ -1839,17 +1943,18 @@ func runCLIWorkflowUploadOnly(
 		streams,
 		logger,
 		func(itemCtx context.Context, item cliPreparationItem) (cliQueueOutcome, error) {
+			itemLogger := logging.FromContext(itemCtx, logger)
 			request := batch.defaults
 			request.SourcePath = item.originalPath
 			request.ExternalIDOverrides = item.externalIDs
 			request.PlaylistInstruction = item.playlistInstruction
-			session, err := newCLIWorkflowSession(itemCtx, coreSvc, request, api.PreparationIntentUpload, reader, cfg, streams, logger)
+			session, err := newCLIWorkflowSession(itemCtx, coreSvc, request, api.PreparationIntentUpload, reader, cfg, streams, itemLogger)
 			if err != nil {
 				return cliQueueOutcome{}, err
 			}
 			session.screenshotCountIsDefault = screenshotCountIsDefault
 			defer session.releaseActiveInput(itemCtx)
-			err = session.complete(itemCtx, debug, reader, cfg, logger)
+			err = session.complete(itemCtx, debug, reader, cfg, itemLogger)
 			return cliQueueWorkflowOutcome(session, false), err
 		},
 	)

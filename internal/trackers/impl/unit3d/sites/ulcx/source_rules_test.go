@@ -5,6 +5,9 @@ package ulcx
 
 import (
 	"fmt"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,10 +34,10 @@ func TestULCXOriginalAudioRecommendation(t *testing.T) {
 
 func TestULCXAlternateMixSourceIsAdvisory(t *testing.T) {
 	subject := api.TrackerValidationSubject{
-Tracker: "ULCX",
- Type: "REMUX",
- LanguageFacts: ulcxTestLanguageFacts("English", []string{"English", "English"}, nil),
-}
+		Tracker:       "ULCX",
+		Type:          "REMUX",
+		LanguageFacts: ulcxTestLanguageFacts("English", []string{"English", "English"}, nil),
+	}
 	subject.LanguageFacts.Tracks[1].Role = api.AudioRoleAlternateMix
 	for _, answer := range []string{"", "unique", "duplicate", "unresolved"} {
 		subject.QuestionnaireAnswers = map[string]string{trackers.LanguageQuestionKey(subject, "alternate_mix_audio-1"): answer}
@@ -130,5 +133,48 @@ func TestULCXNonForeignSubtitleDefaultEvidence(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestULCXSelectedPackOriginalAudioRecommendation(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Example.S01E01.mkv")
+	subject := api.TrackerValidationSubject{
+		Tracker:       "ULCX",
+		Type:          "WEBDL",
+		SourcePath:    dir,
+		VideoPath:     videoPath,
+		FileList:      []string{videoPath, filepath.Join(dir, "Example.S01E02.mkv")},
+		LanguageFacts: ulcxTestLanguageFacts("Japanese", []string{"English"}, nil),
+	}
+	subject.LanguageFacts.TrackCoverageComplete = false
+	subject.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
+	subject.LanguageFacts.AudioStatus = api.MetadataEvidenceStatusPartial
+	subject.LanguageFacts.PrimaryAudioTrackID = "audio-0"
+	for index := range subject.LanguageFacts.Tracks {
+		subject.LanguageFacts.Tracks[index].ResourceID = "selected-resource"
+		subject.LanguageFacts.Tracks[index].ManifestFingerprint = "selected-report"
+	}
+	before := subject.LanguageFacts.Clone()
+
+	failures := languageAssessment(subject)
+	requireULCXSourceFailure(t, failures, "language_original_recommendation", api.RuleDispositionAdvisory)
+	if slices.ContainsFunc(failures, func(f api.RuleFailure) bool { return f.Disposition == api.RuleDispositionStrict }) {
+		t.Fatalf("non-personal selected English dub pack blocked strictly: %+v", failures)
+	}
+	if !reflect.DeepEqual(subject.LanguageFacts, before) || subject.LanguageFacts.ProgrammeStatus != api.MetadataEvidenceStatusPartial {
+		t.Fatal("selected-pack ULCX assessment mutated canonical facts")
+	}
+
+	personal := subject
+	personal.PersonalRelease = true
+	requireULCXSourceFailure(t, languageAssessment(personal), "language_original", api.RuleDispositionStrict)
+
+	unselected := subject
+	unselected.VideoPath = ""
+	if failures := languageAssessment(unselected); slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+		return f.Rule == "language_original_recommendation"
+	}) {
+		t.Fatalf("unselected partial pack emitted original-audio recommendation: %+v", failures)
 	}
 }

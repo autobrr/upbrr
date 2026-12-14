@@ -1058,3 +1058,36 @@ func TestNormalizeStateMigratesLegacySurfacePolicyAndFinalApproval(t *testing.T)
 		t.Fatalf("legacy non-composite tracker decision mode = %q", legacyNonComposite.TrackerDecisionMode)
 	}
 }
+
+func TestDecodeWorkflowStateRetiresTorrentSourceChoice(t *testing.T) {
+	t.Parallel()
+	record := api.ReleaseWorkflowStateRecord{
+		OwnerID:    testOwnerID,
+		WorkflowID: "workflow",
+		Revision:   7,
+		Payload: []byte(fmt.Sprintf(`{
+			"OwnerID": %q,
+			"Workflow": {"id":"workflow","revision":7,"status":"blocked","requiredActions":[{"kind":"select_torrent_source","status":"pending"}]},
+			"PreparationInput": {"SourcePath":"Example.mkv"},
+			"TorrentSourceSelection": {"SourcePath":"Example.mkv","Action":"retired"},
+			"Receipts": {
+				"prepare": {"Result": {
+					"workflow": {"requiredActions":[{"kind":"select_torrent_source","status":"pending","options":[{"label":"private save path","value":"old"}]}]},
+					"continuation": {"requiredActions":[{"kind":"select_torrent_source","status":"pending"}]}
+				}}
+			}
+		}`, testOwnerID)),
+	}
+	state, err := decodeWorkflowState(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Workflow.Status != api.WorkflowStatusActive || len(state.Workflow.RequiredActions) != 0 ||
+		state.PreparationInput == nil || state.PreparationInput.SourcePath != "Example.mkv" {
+		t.Fatalf("retired choice still blocks preparation or lost its input: %+v", state.Workflow)
+	}
+	receipt := state.Receipts["prepare"]
+	if len(receipt.Result.Workflow.RequiredActions) != 0 || len(receipt.Result.Continuation.RequiredActions) != 0 {
+		t.Fatal("replayed preparation would expose a retired choice")
+	}
+}

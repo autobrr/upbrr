@@ -80,7 +80,7 @@ try {
     foreach ($tool in @('go', 'node', 'pnpm', 'pwsh', 'git', 'ffmpeg', 'ffprobe')) {
       if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) { throw 'required_tool_missing' }
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $script:RepoRoot 'webui/node_modules/@playwright/test/cli.js'))) { throw 'playwright_dependency_missing' }
+    if (-not (Test-Path -LiteralPath (Join-Path $script:RepoRoot 'webui/node_modules/vitest/vitest.mjs'))) { throw 'vitest_dependency_missing' }
     $candidateBefore = Get-CandidateState $buildDir
     $bdinfoScannerFingerprint = Get-BDInfoScannerFingerprint
     Write-Host 'Building embedded production candidate and running deterministic live-test safety gates.'
@@ -306,7 +306,7 @@ try {
               } else { Add-Result $lane.caseId $lane.laneId 'duplicates_decided' 'not_applicable' 'local_capture_scope' }
               if ($script:Run.suite -eq 'Dupe') { continue }
               # Keep the ordinary lane's captured generation current for deferred
-              # browser checks, image uploads, and dry runs, including zero-image runs.
+              # integration checks, image uploads, and dry runs, including zero-image runs.
               if ($variant -and $variants -contains $false) {
                 Add-Result $lane.caseId $lane.laneId 'media_ready' 'not_applicable' 'source_capture_deferred_to_normal_lane'
                 continue
@@ -323,7 +323,7 @@ try {
                 $null = Record-Stage $lane $current 'duplicates_decided'
               }
               if (@($current.media.artifacts | Where-Object kind -EQ 'screenshot').Count -gt 0) { $capturedCases[$lane.caseId] = $true }
-              # Uploading is a separate explicit command after local browser decoding below.
+              # Uploading is a separate explicit command after local image decoding below.
             } catch {
               $reason = $_.Exception.Message
               if ($reason -cnotmatch '^[a-z][a-z0-9_]{0,80}$') { $reason = 'lane_execution_failed' }
@@ -348,36 +348,41 @@ try {
         $lane.sourceDisplayAspect = [double]$video[0].width * $sar / [double]$video[0].height
       }
     }
-    # Browser handoff contains session authority and is always private, including its output.
+    # Integration handoff contains session authority and is always private, including its output.
     $cookies = @($script:Session.Cookies.GetCookies([uri]$script:BaseURL) | ForEach-Object { @{ name = $_.Name; value = $_.Value; domain = $_.Domain; path = $_.Path; httpOnly = $_.HttpOnly; secure = $_.Secure; sameSite = 'Lax' } })
-    $browserLanes = @(
-      if ($script:Run.suite -eq 'Input') { $script:Lanes | Where-Object workflowId }
+    $checkLanes = @(
+      if ($script:Run.suite -eq 'Input') {
+        $eligible = @($script:Results | Where-Object { $_.stage -eq 'input_ready' -and $_.status -eq 'pass' } | Select-Object -ExpandProperty laneId)
+        $script:Lanes | Where-Object { $_.workflowId -and $_.laneId -cin $eligible }
+      }
       else { $script:Lanes | Where-Object { Test-LiveContentLane $_ } }
     )
-    $browserHandoff = @{ runId = $runID; suite = $script:Run.suite; buildIdentifier = $script:Run.buildIdentifier; executionMode = $script:Run.executionMode; skipRemoteDuplicates = [bool]$script:Run.skipRemoteDuplicates; imageUploadLimit = $script:Run.budgets.maxImages; requireUploadControls = $script:Run.suite -in @('Smoke', 'Full') -or $script:Run.budgets.maxImages -gt 0; remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount); baseURL = $script:BaseURL; cookies = $cookies; process = $processRecord; lanes = [object[]]$browserLanes }
-    Write-PrivateJson (Join-Path $script:RunDir 'browser.private.json') $browserHandoff
+    $checkHandoff = @{ runId = $runID; suite = $script:Run.suite; buildIdentifier = $script:Run.buildIdentifier; executionMode = $script:Run.executionMode; skipRemoteDuplicates = [bool]$script:Run.skipRemoteDuplicates; imageUploadLimit = $script:Run.budgets.maxImages; remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount); baseURL = $script:BaseURL; cookies = $cookies; process = $processRecord; lanes = [object[]]$checkLanes }
+    Write-PrivateJson (Join-Path $script:RunDir 'checks.private.json') $checkHandoff
     try {
-      $browserReceipt = Invoke-BrowserCheck $(if ($script:Run.suite -eq 'Input') { 'input' } else { 'local' })
-      foreach ($lane in $script:Lanes | Where-Object workflowId) {
-        $latest = Read-PrivateJson (Join-Path $script:RunDir "snapshots/$($lane.laneId).private.json")
-        if (@(Get-PendingActions $latest).Count -gt 0) {
-          Save-Feedback $lane $latest $lane.goal
-          $lane.pendingFeedback = $true
-        }
-        if ($latest.media.status -in @('ready', 'completed') -and @($browserReceipt.results | Where-Object { $_.laneId -ceq $lane.laneId -and $_.stage -eq 'image_decode' -and $_.status -eq 'pass' }).Count -gt 0) {
-          foreach ($row in $script:Results | Where-Object { $_.laneId -ceq $lane.laneId -and $_.stage -eq 'media_ready' -and $_.reason -eq 'local_capture_requires_decode' }) {
-            $row.status = 'pass'; $row.reason = 'retained_local_capture_decoded'
-          }
+      $null = Invoke-LiveCheck $(if ($script:Run.suite -eq 'Input') { 'input' } else { 'local' })
+      Add-Result '' '' 'embedded_runtime' 'pass' 'identity_and_runtime_policy_verified'
+    } catch { Add-Result '' '' 'embedded_runtime' 'fail' 'integration_check_failed'; $script:RemoteStop = $true }
+
+    # A failed check may have persisted typed feedback before stopping.
+    foreach ($lane in $checkLanes | Where-Object workflowId) {
+      $latest = Read-PrivateJson (Join-Path $script:RunDir "snapshots/$($lane.laneId).private.json")
+      if (@(Get-PendingActions $latest).Count -gt 0) {
+        Save-Feedback $lane $latest $lane.goal
+        $lane.pendingFeedback = $true
+      }
+      if ($latest.media.status -in @('ready', 'completed') -and @($script:Results | Where-Object { $_.laneId -ceq $lane.laneId -and $_.stage -eq 'image_decode' -and $_.status -eq 'pass' }).Count -gt 0) {
+        foreach ($row in $script:Results | Where-Object { $_.laneId -ceq $lane.laneId -and $_.stage -eq 'media_ready' -and $_.reason -eq 'local_capture_requires_decode' }) {
+          $row.status = 'pass'; $row.reason = 'retained_local_capture_decoded'
         }
       }
-      Add-Result '' '' 'embedded_browser' 'pass' 'identity_and_banner_verified'
-    } catch { Add-Result '' '' 'embedded_browser' 'fail' 'browser_check_failed'; $script:RemoteStop = $true }
+    }
 
     if ($script:Run.suite -eq 'Input') {
       Add-Result '' '' 'image_host' 'not_applicable' 'input_only_scope'
       Add-Result '' '' 'dry_run' 'not_applicable' 'input_only_scope'
     } elseif (-not $script:RemoteStop -and ($script:Run.budgets.maxImages -gt 0 -or $script:Run.suite -in @('Smoke', 'Full'))) {
-      Invoke-LiveImageChecks $browserHandoff
+      Invoke-LiveImageChecks $checkHandoff
     } else {
       Add-Result '' '' 'image_host' 'not_applicable' 'image_uploads_not_authorized_or_remote_stopped'
       if ($script:Run.suite -in @('Smoke', 'Full')) { Add-Result '' '' 'dry_run' 'blocked' 'hosting_or_duplicate_prerequisites_unfulfilled' }
@@ -415,12 +420,15 @@ try {
         $afterInput = [ordered]@{ release = $afterRestart.release.release; readiness = $afterRestart.inputReadiness; facts = $afterRestart.factInstructions }
         $sameInput = (ConvertTo-Json -InputObject $beforeInput -Depth 100 -Compress) -ceq (ConvertTo-Json -InputObject $afterInput -Depth 100 -Compress)
         Add-Result $lane.caseId $lane.laneId 'restart_input' $(if ($sameInput) { 'pass' } else { 'fail' }) $(if ($sameInput) { 'effective_facts_readiness_and_intent_retained' } else { 'retained_input_changed_after_restart' })
-        $browserHandoff.restartOnly = $true; $browserHandoff.process = $processRecord; $browserHandoff.lanes = [object[]]@($lane)
-        $browserHandoff.cookies = @($script:Session.Cookies.GetCookies([uri]$script:BaseURL) | ForEach-Object { @{ name = $_.Name; value = $_.Value; domain = $_.Domain; path = $_.Path; httpOnly = $_.HttpOnly; secure = $_.Secure; sameSite = 'Lax' } })
-        $browserHandoff.remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount)
-        Write-PrivateJson (Join-Path $script:RunDir 'browser.private.json') $browserHandoff
-        try { $null = Invoke-BrowserCheck 'input-restart' }
-        catch { Add-Result $lane.caseId $lane.laneId 'restart_input_browser' 'fail' 'restart_browser_check_failed' }
+        $checkHandoff.process = $processRecord; $checkHandoff.lanes = [object[]]@($lane)
+        $checkHandoff.cookies = @($script:Session.Cookies.GetCookies([uri]$script:BaseURL) | ForEach-Object { @{ name = $_.Name; value = $_.Value; domain = $_.Domain; path = $_.Path; httpOnly = $_.HttpOnly; secure = $_.Secure; sameSite = 'Lax' } })
+        $checkHandoff.remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount)
+        Write-PrivateJson (Join-Path $script:RunDir 'checks.private.json') $checkHandoff
+        if (-not (Test-Path -LiteralPath (Join-Path $script:RunDir 'input-check-retained.private.json'))) { Add-Result $lane.caseId $lane.laneId 'restart_input_correction' 'inconclusive' 'no_retained_input_correction' @{ browserPhase = 'input-restart' } }
+        else {
+          try { $null = Invoke-LiveCheck 'input-restart' }
+          catch { Add-Result $lane.caseId $lane.laneId 'restart_input_correction' 'fail' 'restart_integration_check_failed' @{ browserPhase = 'input-restart' } }
+        }
       } else {
         $beforeMedia = @($beforeRestart.media.artifacts | Sort-Object id | ForEach-Object { [ordered]@{ id = $_.id; kind = $_.kind; selected = $_.selected; order = $_.order; index = $_.index; timestamp = $_.timestampSeconds; width = $_.width; height = $_.height; url = $_.url } })
         $afterMedia = @($afterRestart.media.artifacts | Sort-Object id | ForEach-Object { [ordered]@{ id = $_.id; kind = $_.kind; selected = $_.selected; order = $_.order; index = $_.index; timestamp = $_.timestampSeconds; width = $_.width; height = $_.height; url = $_.url } })
@@ -428,12 +436,12 @@ try {
         $mediaSkipped = $sameMedia -and $beforeMedia.Count -eq 0 -and $beforeRestart.media.status -eq 'skipped' -and $afterRestart.media.status -eq 'skipped'
         Add-Result $lane.caseId $lane.laneId 'restart_media' $(if ($sameMedia -and $beforeMedia.Count -gt 0) { 'pass' } elseif ($restartActions.Count -gt 0) { 'needs_input' } elseif ($mediaSkipped) { 'not_applicable' } elseif ($beforeMedia.Count -eq 0) { 'inconclusive' } else { 'fail' }) $(if ($sameMedia -and $beforeMedia.Count -gt 0) { 'artifact_identity_selection_and_order_retained' } elseif ($restartActions.Count -gt 0) { 'media_revalidation_requires_typed_action' } elseif ($mediaSkipped) { 'tracker_images_not_required' } elseif ($beforeMedia.Count -eq 0) { 'no_retained_media_to_compare' } else { 'media_changed_without_recovery_action' })
         if ($sameMedia -and @($afterRestart.media.artifacts | Where-Object kind -EQ 'screenshot').Count -gt 0) {
-          $browserHandoff.hostedOnly = $false; $browserHandoff.restartOnly = $true; $browserHandoff.process = $processRecord; $browserHandoff.lanes = [object[]]@($lane)
-          $browserHandoff.cookies = @($script:Session.Cookies.GetCookies([uri]$script:BaseURL) | ForEach-Object { @{ name = $_.Name; value = $_.Value; domain = $_.Domain; path = $_.Path; httpOnly = $_.HttpOnly; secure = $_.Secure; sameSite = 'Lax' } })
-          $browserHandoff.remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount)
-          Write-PrivateJson (Join-Path $script:RunDir 'browser.private.json') $browserHandoff
-          try { $null = Invoke-BrowserCheck 'restart' }
-          catch { Add-Result $lane.caseId $lane.laneId 'restart_media_decode' $(if ($restartActions.Count -gt 0) { 'needs_input' } else { 'fail' }) $(if ($restartActions.Count -gt 0) { 'private_resources_require_revalidation' } else { 'restart_browser_check_failed' }) }
+          $checkHandoff.process = $processRecord; $checkHandoff.lanes = [object[]]@($lane)
+          $checkHandoff.cookies = @($script:Session.Cookies.GetCookies([uri]$script:BaseURL) | ForEach-Object { @{ name = $_.Name; value = $_.Value; domain = $_.Domain; path = $_.Path; httpOnly = $_.HttpOnly; secure = $_.Secure; sameSite = 'Lax' } })
+          $checkHandoff.remainingRequests = [Math]::Max(0, $script:Run.budgets.maxRequests - $script:RequestCount)
+          Write-PrivateJson (Join-Path $script:RunDir 'checks.private.json') $checkHandoff
+          try { $null = Invoke-LiveCheck 'restart' }
+          catch { Add-Result $lane.caseId $lane.laneId 'restart_media_decode' $(if ($restartActions.Count -gt 0) { 'needs_input' } else { 'fail' }) $(if ($restartActions.Count -gt 0) { 'private_resources_require_revalidation' } else { 'restart_integration_check_failed' }) }
         }
       }
       $restartInfo = Invoke-LiveAPI 'GetApplicationInfo' -Poll

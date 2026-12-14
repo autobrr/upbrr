@@ -67,6 +67,7 @@ const fieldGroups: Record<string, Array<{ title: string; keys: string[] }>> = {
         "CustomSignature",
       ],
     },
+    { title: "Global analysis headings", keys: ["AudioPlotsLabel", "HDRPlotsLabel"] },
   ],
   ArrIntegration: [
     {
@@ -158,12 +159,12 @@ const fieldGroups: Record<string, Array<{ title: string; keys: string[] }>> = {
         "ImgRehost",
         "ImageCount",
         "FullMediainfo",
-        "CustomLayout",
         "TagForCustomRelease",
         "UseSpanishTitle",
         "UseItalianTitle",
         "PTGenAPI",
         "AddWebSourceToDesc",
+        "ScreenshotBlankLine",
         "UseMetadataName",
         "FaviconURL",
       ],

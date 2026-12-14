@@ -304,7 +304,7 @@ function Invoke-LiveAPI([string]$Method, $Body = @{}, [switch]$Poll, [int]$Expec
     $script:Run.requests = $script:RequestCount
     Write-PrivateJson (Join-Path $script:RunDir 'run.json') $script:Run
   }
-  # Match browser pacing: at most four requests/second stays below the server's 300/minute limit.
+  # Match integration check pacing: at most four requests/second stays below the server's 300/minute limit.
   Start-Sleep -Milliseconds 250
   $response = Invoke-WebRequest -Uri "$script:BaseURL/api/app/$Method" -Method Post -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $Body -Depth 100 -Compress) -WebSession $script:Session -Headers @{ Origin = $script:BaseURL; 'X-CSRF-Token' = $script:CSRF } -TimeoutSec 60 -SkipHttpErrorCheck
   if ($response.StatusCode -ne $ExpectedStatus) {
@@ -395,18 +395,19 @@ function Start-VerifiedServer($Profile) {
   } catch { Stop-OwnedProcess $handle; throw }
 }
 
-function Invoke-BrowserCheck([ValidateSet('local', 'hosted', 'restart', 'input', 'input-restart')][string]$Phase = 'local') {
-  $name = $(if ($Phase -eq 'local') { 'browser' } else { "browser-$Phase" })
+function Invoke-LiveCheck([ValidateSet('local', 'hosted', 'restart', 'input', 'input-restart')][string]$Phase = 'local') {
+  $name = $(if ($Phase -eq 'local') { 'checks' } else { "checks-$Phase" })
   $receiptPath = Join-Path $script:RunDir "$name-results.json"
   $requestsPath = Join-Path $script:RunDir "$name-requests.private.json"
   foreach ($path in @($receiptPath, $requestsPath)) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path } }
   try {
-    Invoke-OwnedProcess (Get-ToolPath 'node') @((Join-Path $script:RepoRoot 'webui/node_modules/@playwright/test/cli.js'), 'test', '--config', (Join-Path $PSScriptRoot 'browser/playwright.config.cjs')) (Join-Path $script:RunDir $name) 600 @{ UPBRR_LIVE_RUN_DIR = $script:RunDir; UPBRR_LIVE_BROWSER_PHASE = $Phase }
+    Invoke-OwnedProcess (Get-ToolPath 'node') @((Join-Path $script:RepoRoot 'webui/node_modules/vitest/vitest.mjs'), 'run', '--root', (Join-Path $script:RepoRoot 'webui'), '--config', (Join-Path $script:RepoRoot 'webui/vitest.live.config.ts')) (Join-Path $script:RunDir $name) 600 @{ UPBRR_LIVE_RUN_DIR = $script:RunDir; UPBRR_LIVE_CHECK_PHASE = $Phase }
     Read-PrivateJson $receiptPath
   } finally {
-    # Failed browser checks still consume the budget and retain completed evidence.
+    # Failed integration checks still consume the budget and retain completed evidence.
     if (Test-Path -LiteralPath $requestsPath) { $script:RequestCount += (Read-PrivateJson $requestsPath).requests }
     if (Test-Path -LiteralPath $receiptPath) {
+      # Keep the phase key used by existing saved results.
       $script:Results = @($script:Results | Where-Object { $_.evidence.browserPhase -cne $Phase })
       foreach ($row in (Read-PrivateJson $receiptPath).results) {
         if (-not $row.evidence) { $row.evidence = @{} }
@@ -718,6 +719,12 @@ function Stop-RecordedServer([string]$Directory) {
 
 function Get-LiveRestartLane {
   if ($script:Run.suite -eq 'Input') {
+    # Restart the lane whose correction was retained; the correction check skips some ready lanes.
+    $retainedPath = Join-Path $script:RunDir 'input-check-retained.private.json'
+    if (Test-Path -LiteralPath $retainedPath) {
+      $corrected = (Read-PrivateJson $retainedPath).laneId
+      return $script:Lanes | Where-Object { $_.workflowId -and $_.laneId -ceq $corrected } | Select-Object -First 1
+    }
     $passed = @($script:Results | Where-Object { $_.stage -eq 'input_ready' -and $_.status -eq 'pass' } | Select-Object -ExpandProperty laneId -Unique)
     return $script:Lanes | Where-Object { $_.workflowId -and $_.laneId -cin $passed } | Select-Object -First 1
   }

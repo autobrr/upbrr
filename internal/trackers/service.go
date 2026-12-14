@@ -110,7 +110,7 @@ func (s *Service) preflightDescriptionImageHostsWithPreferences(
 ) imageHostPreflight {
 	logger := logging.FromContext(ctx, s.logger)
 
-	if len(trackers) == 0 || s.registry == nil {
+	if len(trackers) == 0 || s.registry == nil || hasExactScreenshotScope(meta, s.registry) {
 		return nil
 	}
 
@@ -335,7 +335,7 @@ func (s *Service) BuildPreparation(ctx context.Context, subject api.DescriptionS
 		return api.PreparationPreview{SourcePath: meta.SourcePath, ContentFailures: contentFailures}, nil
 	}
 	preferredImageHosts := preparationImageHostPreferences(s.cfg, meta, resolved, logger, s.registry)
-	scopeExactReuse := meta.ExactMedia != nil && imageHostUploadSkipped(meta)
+	scopeExactReuse := meta.ExactMedia != nil && (imageHostUploadSkipped(meta) || hasExactScreenshotScope(meta, s.registry))
 	var preflight imageHostPreflight
 	if !scopeExactReuse {
 		preflight = s.preflightDescriptionImageHostsWithPreferences(ctx, meta, resolved, preferredImageHosts, preloaded, false)
@@ -384,7 +384,8 @@ func (s *Service) BuildPreparation(ctx context.Context, subject api.DescriptionS
 		trackerMeta := meta
 		trackerPreloaded := preloaded
 		if scopeExactReuse {
-			trackerMeta.ExactMedia, err = exactMediaForTrackerHost(tracker, meta, s.cfg, trackerCfg, s.registry, preferredImageHosts[key])
+			trackerMeta = scopeExactScreenshotMedia(trackerMeta, tracker, s.registry)
+			trackerMeta.ExactMedia, err = exactMediaForTrackerHost(tracker, trackerMeta, s.cfg, trackerCfg, s.registry, preferredImageHosts[key])
 			if err == nil {
 				trackerPreloaded, err = preloadDescriptionAssetData(ctx, trackerMeta, s.repo, s.registry)
 			}
@@ -435,6 +436,11 @@ func (s *Service) BuildPreparation(ctx context.Context, subject api.DescriptionS
 			failed := failedPreparedUploadContent(tracker, UploadContentModeDescription, err)
 			contentFailures = append(contentFailures, *failed.Failure)
 			continue
+		}
+		// Only an exact per-file pack preview uses the prepared file inventory.
+		// Ordinary previews keep their capture count independent of stream files.
+		if trackerMeta.ExactMedia == nil || !RequiresPackScreenshots(s.registry, tracker, trackerMeta) {
+			trackerMeta.FileList = nil
 		}
 		plan, failure := definition.Prepare(ctx, s.preparationInput(ctx, PreparationIntentDescriptionPreview, tracker, trackerMeta, trackerCfg, &assets))
 		if failure != nil {
@@ -546,12 +552,17 @@ func uploadSubjectForDescription(subject api.DescriptionSubject) api.UploadSubje
 		HardcodedSubtitleCoverage:            append([]api.SubtitleLanguageCoverage(nil), subject.HardcodedSubtitleCoverage...),
 		MediaBinding:                         subject.MediaBinding,
 		SourcePath:                           subject.SourcePath,
+		FileList:                             slices.Clone(subject.FileList),
 		DiscType:                             subject.DiscType,
 		MediaInfoTextPath:                    subject.MediaInfoTextPath,
 		DVDVOBMediaInfoText:                  subject.DVDVOBMediaInfoText,
 		DescriptionTemplate:                  subject.DescriptionTemplate,
 		DescriptionGroups:                    api.CloneDescriptionBuilderGroups(subject.DescriptionGroups),
 		EpisodeOverview:                      subject.EpisodeOverview,
+		EpisodeTitle:                         subject.EpisodeTitle,
+		TVPack:                               subject.TVPack,
+		HDRFacts:                             subject.HDRFacts,
+		ReleaseFeatures:                      slices.Clone(subject.ReleaseFeatures),
 		Options:                              subject.Options,
 		Release:                              subject.Release,
 		SelectedBDMVPlaylists:                append([]api.PlaylistInfo(nil), subject.SelectedBDMVPlaylists...),
@@ -1086,7 +1097,7 @@ func matchingUnit3DPreparationDescriptionGroup(
 }
 
 func preparationDescriptionBaseGroup(groupKey string) string {
-	baseGroup, _, _ := parsePreparationDescriptionGroupKey(groupKey)
+	baseGroup, _, _ := ParseDescriptionGroupKey(groupKey)
 	if baseGroup == "" {
 		baseGroup = strings.ToLower(strings.TrimSpace(groupKey))
 	}
@@ -1255,7 +1266,7 @@ func stabilizePreparationDescriptionGroupKeys(descriptions []api.PreparationDesc
 
 	countByBase := make(map[string]int, len(descriptions))
 	for _, entry := range descriptions {
-		baseGroup, _, _ := parsePreparationDescriptionGroupKey(entry.GroupKey)
+		baseGroup, _, _ := ParseDescriptionGroupKey(entry.GroupKey)
 		if baseGroup == "" {
 			baseGroup = strings.ToLower(strings.TrimSpace(entry.GroupKey))
 		}
@@ -1266,7 +1277,7 @@ func stabilizePreparationDescriptionGroupKeys(descriptions []api.PreparationDesc
 	}
 
 	for idx := range descriptions {
-		baseGroup, _, _ := parsePreparationDescriptionGroupKey(descriptions[idx].GroupKey)
+		baseGroup, _, _ := ParseDescriptionGroupKey(descriptions[idx].GroupKey)
 		if baseGroup == "" {
 			baseGroup = strings.ToLower(strings.TrimSpace(descriptions[idx].GroupKey))
 		}

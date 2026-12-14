@@ -9,8 +9,6 @@ const field = (label: string, help: string): Presentation => ({ label, help });
 /** Controls omitted from Settings; stored values and secret metadata remain intact. */
 export const hiddenSettingsFields: Record<string, readonly string[]> = {
   Metadata: ["BTNAPI"],
-  Description: ["MultiScreens", "PackThumbSize", "CharLimit", "FileLimit", "ProcessLimit"],
-  ArrIntegration: ["EmbyDir", "EmbyTVDir"],
 };
 
 /** Display-only metadata: configuration keys and values remain owned by the existing schema. */
@@ -26,7 +24,7 @@ export const settingsFieldPresentation: Record<string, Record<string, Presentati
     ),
     MaxTotalSizeMB: field(
       "Total log-file budget (MB)",
-      "Approximate total file budget in megabytes. Default: 20; must be positive when file logging is enabled. The per-file rotation threshold is this value divided by Retained log files.",
+      "Approximate total file budget in megabytes. Default: 50; must be positive when file logging is enabled. The per-file rotation threshold is this value divided by Retained log files.",
     ),
     MaxFiles: field(
       "Retained log files",
@@ -81,8 +79,8 @@ export const settingsFieldPresentation: Record<string, Record<string, Presentati
       "Do not use the source filename for tracker-data lookup. Known tracker IDs can still be looked up.",
     ),
     UseLargestPlaylist: field(
-      "Automatically select largest Blu-ray playlist",
-      "Lets CLI preparation select the largest Blu-ray playlist instead of asking. This does not replace Web UI playlist selection.",
+      "Automatically select best Blu-ray playlist per disc",
+      "Lets CLI preparation select the highest-scoring playlist for each disc instead of asking. This does not replace Web UI playlist selection.",
     ),
     KeepImages: field(
       "Collect existing tracker images",
@@ -186,7 +184,7 @@ export const settingsFieldPresentation: Record<string, Record<string, Presentati
     ),
     LogoLanguage: field(
       "Preferred logo languages",
-      "Comma- or semicolon-separated TMDB language codes for logo lookup. Empty leaves the normal provider selection in place.",
+      "Choose logo languages in priority order. To move one to the end, remove and select it again. English and language-neutral artwork are used next. Brazilian Portuguese selects Portuguese artwork, not Brazil-specific artwork.",
     ),
     ThumbnailSize: field(
       "Screenshot thumbnail width (pixels)",
@@ -216,6 +214,19 @@ export const settingsFieldPresentation: Record<string, Record<string, Presentati
       "DVD menu section heading",
       "Custom tracker markup before DVD menu images in supported builders. Empty leaves the builder's normal heading behavior.",
     ),
+    AudioPlotsLabel: field(
+      "Audio plots heading",
+      "Leave blank to use each tracker's built-in audio heading behavior.",
+    ),
+    HDRPlotsLabel: field(
+      "HDR plots heading",
+      "Leave blank to use each tracker's built-in HDR heading behavior.",
+    ),
+    VOBReportLabel: field(
+      "VOB report heading",
+      "Empty keeps the VOB MediaInfo heading. MediaInfo contents are unchanged.",
+    ),
+    ScreenshotLabel: field("Screenshots label", "Empty keeps the tracker's Screenshots label."),
     CustomSignature: field(
       "Description signature",
       "Custom tracker markup appended by supported description builders. Empty adds no custom signature. Unsupported markup is not made portable automatically.",

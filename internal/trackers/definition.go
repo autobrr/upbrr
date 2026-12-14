@@ -71,7 +71,8 @@ type PreparationInput struct {
 	validationRegistry *Registry
 	// Intent selects the maximum preparation depth for this invocation.
 	Intent PreparationIntent
-	// ExecutionMode controls projection-time policy waivers. Empty means normal.
+	// ExecutionMode permits diagnostic preparation while unconditionally suppressing
+	// tracker submission in debug mode. Empty means normal.
 	ExecutionMode api.WorkflowExecutionMode
 	// Tracker is the normalized tracker name receiving the upload.
 	Tracker string
@@ -314,6 +315,12 @@ type AuthRequirementsResolver func(config.Config, config.TrackerConfig) Effectiv
 // AuthPolicy declares coordinator behavior that cannot be inferred from the
 // user-facing auth capability alone.
 type AuthPolicy struct {
+	// CookieOwner binds automatically created cookies to the credentials that
+	// created them. User-imported sessions have no owner.
+	CookieOwner func(config.TrackerConfig) string
+	// LockCookieSession serializes explicit cookie changes with this
+	// tracker's equivalent automatic operations.
+	LockCookieSession func(context.Context) (release func(), err error)
 	// APIKeyGuidance observes account expiry without contributing auth requirements.
 	APIKeyGuidance *APIKeyGuidance
 	// ResolveRequirements returns the secret-free auth facts for the effective
@@ -518,12 +525,27 @@ type UploadArtifactPolicy struct {
 	UseMyAnnounce bool
 	// RequireAnnounce prevents artifact preparation without an announce URL.
 	RequireAnnounce bool
+	// OmitAnnounceList keeps only the primary announce in the upload artifact.
+	OmitAnnounceList bool `json:",omitempty"`
 }
 
 // UploadArtifactPolicyProvider declares tracker-owned personalization policy.
 type UploadArtifactPolicyProvider interface {
 	// UploadArtifactPolicy returns tracker torrent personalization settings.
 	UploadArtifactPolicy() *UploadArtifactPolicy
+}
+
+// DupeSlotEvidence describes contradictions and independent differences proved
+// by complete normalized facts for a native slot comparison.
+type DupeSlotEvidence struct {
+	Contradictory      bool
+	ResolutionDistinct bool
+	// ResolutionContradictory distinguishes conflicting resolution evidence from a missing tier.
+	ResolutionContradictory bool
+	MediaClassDistinct      bool
+	// DeclaredTypeDistinct preserves complete structural types when source or
+	// codec evidence disagrees, provided kind and container do not conflict.
+	DeclaredTypeDistinct bool
 }
 
 // DupePolicy declares tracker-specific duplicate comparison semantics.
@@ -546,7 +568,8 @@ type DupePolicy struct {
 	// CompareSlots compares proposed and existing native evidence. Partial facts
 	// may prove coexistence; unavailable or unsupported comparisons require review.
 	// Resolved target names and the candidate name allow native flag contradiction checks.
-	CompareSlots func(target, candidate string, targetNames []string, candidateName string) api.DupeRelation `json:"-"`
+	// With contradictory evidence, return coexistence only for an independently proved axis.
+	CompareSlots func(target, candidate string, targetNames []string, candidateName string, evidence DupeSlotEvidence) api.DupeRelation `json:"-"`
 	// StaffTokenOverride requires owner attestation of staff-token possession to
 	// override duplicate or incomplete-search evidence. No token value is retained.
 	StaffTokenOverride bool `json:",omitempty"`
@@ -564,6 +587,9 @@ type DupePolicy struct {
 	// GroupRestriction suppresses confirmed different-group candidates after
 	// exact identity checks. It is resolved per tracker and upload.
 	GroupRestriction DupeGroupRestriction
+	// ReviewInternalAcrossGroups skips the implicit internal-group bypass so
+	// site rules can review overlapping releases. Explicit bypass lists still apply.
+	ReviewInternalAcrossGroups bool `json:",omitempty"`
 	// ExactMatchOnly permits distinct named releases or complete primary-video
 	// identities to coexist within the same known content scope. Exact identity
 	// and season-pack containment still take precedence; incomplete searches
@@ -943,6 +969,13 @@ type ClaimPolicyProvider interface {
 // WorkflowMediaRequirements declares tracker-owned media minimums and reuse policy.
 // Capture preferences and global caps do not belong here.
 type WorkflowMediaRequirements struct {
+	// LocalScreenshotCount is the minimum for trackers that accept local screenshots only.
+	LocalScreenshotCount int
+	// PackScreenshotsPerMember is the site-owned count for each eligible video
+	// in a multi-file pack, where a release-level count is not sufficient.
+	PackScreenshotsPerMember int
+	// AdditionalDiscScreenshots fixes the number of screenshots on each disc after the first.
+	AdditionalDiscScreenshots int
 	// DVDMenuCount is the minimum selected DVD-menu image count.
 	DVDMenuCount int
 	// AllowImportedScreenshotReferences permits current, host-compatible imported

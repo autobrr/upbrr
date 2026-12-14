@@ -26,6 +26,8 @@ import (
 
 	"github.com/autobrr/rls"
 
+	"github.com/autobrr/upbrr/internal/logging"
+
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	paths "github.com/autobrr/upbrr/internal/pathing/layout"
@@ -205,6 +207,7 @@ func submitPreparedUpload(
 	body []byte,
 	contentType string,
 ) (api.UploadSummary, error) {
+	req.Logger = logging.FromContext(ctx, req.Logger)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadCtx.uploadURL, bytes.NewReader(body))
 	if err != nil {
 		return api.UploadSummary{}, submission.NewError(submission.NotSent, fmt.Errorf("trackers: BTN request build: %w", err))
@@ -217,12 +220,14 @@ func submitPreparedUpload(
 		return api.UploadSummary{}, fmt.Errorf("trackers: BTN upload request: %w", err)
 	}
 	defer resp.Body.Close()
+	commonhttp.LogUploadResponse(ctx, "BTN", resp)
 
 	finalURL := ""
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
 	groupID, torrentID, matched := btnUploadIDsFromText(finalURL)
+	var acceptedAt time.Time
 	torrentDownloaded := false
 	if torrentID == "" {
 		resp.Body = http.MaxBytesReader(nil, resp.Body, btnUploadPageMaxBytes)
@@ -244,8 +249,11 @@ func submitPreparedUpload(
 		if pageTorrentID != "" {
 			groupID, torrentID = pageGroupID, pageTorrentID
 		} else if !ambiguous {
+			observedAt := time.Now()
 			intermediate, handled, err := resolveBTNUploadIntermediatePage(ctx, uploadCtx.client, uploadCtx.baseURL, finalURL, responseBody, groupID)
 			if handled {
+				// A recognised post-upload warning is already evidence of success.
+				acceptedAt = observedAt
 				if intermediate.groupID != "" {
 					groupID = intermediate.groupID
 				}
@@ -273,6 +281,9 @@ func submitPreparedUpload(
 			}
 			return api.UploadSummary{}, commonhttp.UploadHTTPErrorWithURL("BTN", resp.StatusCode, finalURL, errorBody)
 		}
+	}
+	if acceptedAt.IsZero() {
+		acceptedAt = time.Now()
 	}
 	torrentURL := buildBTNTorrentURL(uploadCtx.baseURL, groupID, torrentID)
 
@@ -316,7 +327,8 @@ func submitPreparedUpload(
 		persistedPath = trackerTorrentPath
 	}
 	return api.UploadSummary{
-		Uploaded: 1,
+		AcceptedAt: acceptedAt,
+		Uploaded:   1,
 		UploadedTorrents: []api.UploadedTorrent{{
 			Tracker:     "BTN",
 			TorrentID:   torrentID,
@@ -633,9 +645,9 @@ func resolveBTNImage(meta api.UploadSubject, fields map[string]string) string {
 // data is missing.
 
 // resolveBTNTVSeasonEpisode returns the season and episode numbers BTN should
-// use for generated request and description fields. TVDB episode numbers win
-// over IMDb episode data, then metadata ints; missing values fall back
-// independently.
+// use for generated request and description fields. Explicit season zero keeps
+// the prepared coordinates. Otherwise, TVDB episode numbers win over IMDb
+// episode data, then metadata ints; missing values fall back independently.
 
 // btnTVPayloadMetadataMessage explains when BTN cannot build TV season or
 // episode fields because canonical metadata is absent. Parsed release values are
@@ -1224,6 +1236,10 @@ func resolveBTNURLAddrs(ctx context.Context, parsed *url.URL, lookup btnLookupIP
 	host := strings.TrimSpace(parsed.Hostname())
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{addr.Unmap()}, nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("resolve host %q: %w", host, err)
 	}
 
 	resolved, err := lookup(ctx, host)

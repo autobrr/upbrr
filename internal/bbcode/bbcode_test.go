@@ -381,3 +381,11 @@ func TestIsOnlyBBCode(t *testing.T) {
 		t.Fatal("expected text to be false")
 	}
 }
+
+func TestPTPDescriptionPreservesInternalBlankLines(t *testing.T) {
+	const wanted = "First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph."
+	const source = "First paragraph.\r\n\r\nSecond paragraph.\r\n\r\n\r\nThird paragraph."
+	if got := ptp.CleanDescription(source, "").Description; got != wanted {
+		t.Fatalf("cleaned PTP description = %q, want %q", got, wanted)
+	}
+}

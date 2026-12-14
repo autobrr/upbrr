@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/autobrr/upbrr/internal/comparisons"
 	"github.com/autobrr/upbrr/internal/logging"
 
 	"github.com/autobrr/upbrr/internal/pathing"
@@ -58,8 +59,10 @@ type compositeUploadSession struct {
 }
 
 type compositeUploadManualMedia struct {
-	Attachments []api.MediaAttachment `json:"attachments,omitempty"`
-	Attached    bool                  `json:"attached,omitempty"`
+	Attachments           []api.MediaAttachment       `json:"attachments,omitempty"`
+	Attached              bool                        `json:"attached,omitempty"`
+	Comparisons           *api.ComparisonInstructions `json:"comparisons,omitempty"`
+	ComparisonsConfigured bool                        `json:"comparisonsConfigured,omitempty"`
 }
 
 type compositeUploadFeedbackReceipt struct {
@@ -90,11 +93,12 @@ func compositeUploadMediaInputsFromContext(ctx context.Context) CompositeUploadM
 // CompositeUploadCommand resumes retained workflow intent from its durable
 // checkpoint and drives it to the upload or debug goal.
 type CompositeUploadCommand struct {
-	WorkflowID         api.WorkflowID
-	ExpectedRevision   api.WorkflowRevision
-	SessionFingerprint api.WorkflowFingerprint
-	Goal               api.WorkflowGoal
-	IdempotencyKey     string
+	WorkflowID          api.WorkflowID
+	ExpectedRevision    api.WorkflowRevision
+	SessionFingerprint  api.WorkflowFingerprint
+	Goal                api.WorkflowGoal
+	IdempotencyKey      string
+	PreparationDecision *applyCompositeUploadFeedbackCommand `json:",omitempty"`
 }
 
 func (CompositeUploadCommand) commandName() string { return "composite_upload" }
@@ -110,11 +114,13 @@ func (c CompositeUploadCommand) operationKind() api.OperationKind {
 }
 func (c CompositeUploadCommand) commandFingerprint() (api.WorkflowFingerprint, error) {
 	return canonicalCommandFingerprint(struct {
-		SessionFingerprint api.WorkflowFingerprint
-		Goal               api.WorkflowGoal
+		SessionFingerprint  api.WorkflowFingerprint
+		Goal                api.WorkflowGoal
+		PreparationDecision *applyCompositeUploadFeedbackCommand `json:",omitempty"`
 	}{
-		SessionFingerprint: c.SessionFingerprint,
-		Goal:               c.Goal,
+		SessionFingerprint:  c.SessionFingerprint,
+		Goal:                c.Goal,
+		PreparationDecision: c.PreparationDecision,
 	})
 }
 
@@ -140,18 +146,19 @@ func (c applyCompositeUploadFeedbackCommand) commandFingerprint() (api.WorkflowF
 }
 
 type compositeUploadFeedbackResponse struct {
-	Kind              api.ReleaseWorkflowUploadFeedbackKind
-	SelectedValues    []string
-	Confirmed         bool
-	UseAll            bool
-	TrackerID         api.TrackerID
-	Projection        *api.ReleaseWorkflowUploadTrackerProjection
-	Questionnaire     map[string]*string
-	DuplicateDecision api.DupeDecision
-	TrackerIDs        []api.TrackerID
-	Facts             *api.ReleaseWorkflowUploadFacts
-	Preparation       *api.ReleaseWorkflowUploadPreparation
-	Reconciliation    string
+	Kind                api.ReleaseWorkflowUploadFeedbackKind
+	SelectedValues      []string
+	Confirmed           bool
+	UseAll              bool
+	TrackerID           api.TrackerID
+	Projection          *api.ReleaseWorkflowUploadTrackerProjection
+	Questionnaire       map[string]*string
+	DuplicateDecision   api.DupeDecision
+	TrackerIDs          []api.TrackerID
+	Facts               *api.ReleaseWorkflowUploadFacts
+	Preparation         *api.ReleaseWorkflowUploadPreparation
+	Reconciliation      string
+	ExpectedFingerprint api.WorkflowFingerprint
 }
 
 // StartUpload validates and normalizes one owner-scoped request, idempotently
@@ -527,10 +534,15 @@ func (m *Module) ensureCompositeUploadMediaInputs(
 	if state.Composite == nil {
 		return fmt.Errorf("%w: composite upload session is unavailable", ErrInvalidTransition)
 	}
-	if len(state.Composite.ManualMedia.Attachments) > 0 {
+	if err := rejectLegacyCompositeComparisons(state.Composite); err != nil {
+		return err
+	}
+	if len(state.Composite.ManualMedia.Attachments) > 0 || state.Composite.ManualMedia.Comparisons != nil {
 		return nil
 	}
 	attachments := make([]api.MediaAttachment, 0, len(inputs.Comparisons)+len(inputs.DVDMenus))
+	var imported *api.ComparisonInstructions
+	var comparisonImages []comparisons.ImportedImage
 	stage := func(content StagedMediaContent, kind api.MediaArtifactKind, purpose api.ScreenshotPurpose) error {
 		resource, stageErr := m.StageMediaResource(ctx, ownerID, workflowID, expectedRevision, content)
 		if stageErr != nil {
@@ -545,9 +557,30 @@ func (m *Module) ensureCompositeUploadMediaInputs(
 		return nil
 	}
 	for _, content := range inputs.Comparisons {
-		if err := stage(content, api.MediaArtifactScreenshot, api.ScreenshotPurposeFinal); err != nil {
+		if err := stage(content, api.MediaArtifactComparison, api.ScreenshotPurposeComparison); err != nil {
 			return fmt.Errorf("release workflow stage comparison image: %w", err)
 		}
+		comparisonImages = append(comparisonImages, comparisons.ImportedImage{
+			ID:    string(attachments[len(attachments)-1].Resource.ID),
+			Name:  content.Name,
+			Bytes: content.Bytes,
+		})
+	}
+	if requiresComparisons {
+		if request.Media.Screenshots.ComparisonPrimaryIndex == nil {
+			return errors.New("comparison import requires the main source group number before starting upload")
+		}
+		plan, problems := comparisons.Import(comparisonImages, strconv.Itoa(*request.Media.Screenshots.ComparisonPrimaryIndex))
+		if len(problems) > 0 {
+			return fmt.Errorf("comparison row %q source %q: %s", problems[0].RowID, problems[0].SourceID, problems[0].Message)
+		}
+		plan.ReuseMainScreenshots = request.Media.Screenshots.ComparisonReuseMain
+		imported = &api.ComparisonInstructions{
+			Action:      "configure",
+			Plan:        plan,
+			Attachments: attachments,
+		}
+		attachments = nil
 	}
 	for _, content := range inputs.DVDMenus {
 		if err := stage(content, api.MediaArtifactDVDMenu, api.ScreenshotPurposeMenu); err != nil {
@@ -564,8 +597,9 @@ func (m *Module) ensureCompositeUploadMediaInputs(
 	if state.Workflow.Revision != expectedRevision || state.Composite == nil {
 		return ErrRevisionConflict
 	}
-	if len(state.Composite.ManualMedia.Attachments) == 0 {
+	if len(state.Composite.ManualMedia.Attachments) == 0 && state.Composite.ManualMedia.Comparisons == nil {
 		state.Composite.ManualMedia.Attachments = attachments
+		state.Composite.ManualMedia.Comparisons = imported
 		if err := m.saveCompositeMetadata(ctx, ownerID, &state); err != nil {
 			return fmt.Errorf("release workflow retain staged upload media: %w", err)
 		}
@@ -892,6 +926,9 @@ func (m *Module) checkpointCompositeStage(
 	if _, attached := command.(AttachMediaArtifactsCommand); attached {
 		state.Composite.ManualMedia.Attached = true
 	}
+	if comparison, configured := command.(EditComparisonsCommand); configured && comparison.Instructions.Action == "configure" {
+		state.Composite.ManualMedia.ComparisonsConfigured = true
+	}
 }
 
 func clearStaleCompositeApproval(
@@ -994,7 +1031,37 @@ func (m *Module) runCompositeUpload(
 	if err != nil {
 		return CommandResult{}, err
 	}
-	if err := m.hydrateCompositePreparedRelease(ctx, ownerID, initial, session, state.PreparationDemand); err != nil {
+	if command.PreparationDecision != nil {
+		decision := *command.PreparationDecision
+		if pending := state.PendingDryRunInjection; pending != nil {
+			if pending.OperationID != operationID {
+				return CommandResult{}, ErrOperationConflict
+			}
+			if _, err := m.settleDryRunDecision(ctx, ownerID, command.WorkflowID, pending); err != nil {
+				return CommandResult{}, err
+			}
+			return m.finishCompositePreparationRecovery(ctx, ownerID, command.WorkflowID, operationID)
+		}
+		if _, answered := session.FeedbackReceipts[decision.IdempotencyKey]; !answered {
+			// Binding the worker is itself a new revision. The accepted decision
+			// must still identify the action retained across that one write.
+			if state.Workflow.Revision != command.ExpectedRevision+1 ||
+				decision.ExpectedRevision != command.ExpectedRevision {
+				finishErr := m.finishCompositeSession(context.WithoutCancel(ctx), ownerID, command.WorkflowID, operationID, "preparation_stale")
+				return CommandResult{}, errors.Join(ErrRevisionConflict, finishErr)
+			}
+			decision.ExpectedRevision = state.Workflow.Revision
+			resolved, err := m.execute(ctx, ownerID, decision)
+			if err != nil {
+				finishErr := m.finishCompositeSession(context.WithoutCancel(ctx), ownerID, command.WorkflowID, operationID, "preparation_failed")
+				return CommandResult{}, errors.Join(fmt.Errorf("release workflow apply tracker preparation decision: %w", err), finishErr)
+			}
+			if resolved.DryRun == nil && hasPendingRequiredAction(resolved.Workflow.RequiredActions) {
+				return m.finishCompositePreparationRecovery(ctx, ownerID, command.WorkflowID, operationID)
+			}
+		}
+	}
+	if err := m.hydrateCompositePreparedRelease(ctx, ownerID, initial, state); err != nil {
 		return CommandResult{}, err
 	}
 	for range compositeUploadTransitionLimit {
@@ -1035,6 +1102,7 @@ func (m *Module) runCompositeUpload(
 		if session.Goal == api.WorkflowGoalUploaded && current.DryRun != nil &&
 			!duplicateSearchModeChanged(current.Dupes, session.Intent.SkipRemoteDuplicates) &&
 			current.DryRun.Revision > command.ExpectedRevision && current.DryRun.Status == api.StageStatusFailed &&
+			!dryRunHasExpiredRuleFailure(*current.DryRun) &&
 			dryRunMatchesIntent(current.DryRun, session.Intent.NoSeed, session.Intent.UploadTrackerIDs) {
 			if err := m.finishCompositeSession(ctx, ownerID, command.WorkflowID, operationID, "dry_run_failed"); err != nil {
 				return CommandResult{}, err
@@ -1079,6 +1147,19 @@ func (m *Module) runCompositeUpload(
 		if changed, updateErr := m.applyCompositeAutomaticPolicy(ctx, ownerID, current, session, operationID); updateErr != nil {
 			return CommandResult{}, updateErr
 		} else if changed {
+			continue
+		}
+		if !plannerTransition && current.Projections != nil && current.Dupes != nil && dupesAllowContinuation(current.Projections, current.Dupes) &&
+			session.ManualMedia.Comparisons != nil && !session.ManualMedia.ComparisonsConfigured {
+			if _, err := m.execute(ctx, ownerID, EditComparisonsCommand{
+				WorkflowID:       current.Workflow.ID,
+				ExpectedRevision: current.Workflow.Revision,
+				Media:            current.Workflow.Media,
+				Instructions:     *session.ManualMedia.Comparisons,
+				IdempotencyKey:   compositeUploadOperationKey(string(session.RequestFingerprint)+":import-comparisons", uint64(current.Workflow.Revision)),
+			}); err != nil {
+				return CommandResult{}, fmt.Errorf("release workflow import comparisons: %w", err)
+			}
 			continue
 		}
 		if !plannerTransition && current.Media != nil && len(session.ManualMedia.Attachments) > 0 && !session.ManualMedia.Attached {
@@ -1199,6 +1280,16 @@ func (m *Module) runCompositeUpload(
 	}, errors.New("release workflow composite upload transition limit exceeded"))
 }
 
+func (m *Module) finishCompositePreparationRecovery(
+	ctx context.Context, ownerID string, workflowID api.WorkflowID, operationID api.WorkflowOperationID,
+) (CommandResult, error) {
+	ctx = context.WithoutCancel(ctx)
+	if err := m.finishCompositeSession(ctx, ownerID, workflowID, operationID, "preparation_recovery"); err != nil {
+		return CommandResult{}, err
+	}
+	return m.Current(ctx, ownerID, workflowID)
+}
+
 func compositeMissingGlobalInputMessage(snapshot *api.InputReadinessSnapshot) string {
 	var missing []string
 	if snapshot != nil {
@@ -1276,8 +1367,7 @@ func (m *Module) hydrateCompositePreparedRelease(
 	ctx context.Context,
 	ownerID string,
 	current CommandResult,
-	session *compositeUploadSession,
-	requirements api.MetadataRequirementSet,
+	state *State,
 ) error {
 	if err := requireCompatibleContinuationPreparation(current.Release); err != nil {
 		return err
@@ -1285,12 +1375,12 @@ func (m *Module) hydrateCompositePreparedRelease(
 	if current.Release == nil {
 		return nil
 	}
-	if session == nil || session.Intent.Preparation == nil {
+	if state.Composite == nil || state.Composite.Intent.Preparation == nil {
 		return fmt.Errorf("%w: composite preparation intent is unavailable", ErrInvalidTransition)
 	}
-	input := *session.Intent.Preparation
+	input := *state.Composite.Intent.Preparation
 	input.SourcePath = current.Release.Release.Source.SourcePath
-	input.MetadataRequirements = requirements
+	input.MetadataRequirements = state.PreparationDemand
 	input.Force = false
 	input.ExternalFreshness = api.ExternalFreshnessReuse
 	input.RequirePrepared = true
@@ -1330,6 +1420,9 @@ func (m *Module) currentCompositeUpload(
 		state.Composite.RequestFingerprint != command.SessionFingerprint ||
 		state.Composite.ActiveOperationID != operationID {
 		return CommandResult{}, nil, nil, fmt.Errorf("%w: composite upload session failed integrity validation", ErrInvalidTransition)
+	}
+	if err := rejectLegacyCompositeComparisons(state.Composite); err != nil {
+		return CommandResult{}, nil, nil, err
 	}
 	return current, state.Composite, &state, nil
 }
@@ -1384,8 +1477,27 @@ func compositeUploadPendingAction(
 		if action.Status != api.RequiredActionStatusPending {
 			continue
 		}
+		if action.Kind == api.RequiredActionProvideTrackerInput && action.TrackerID == "" &&
+			continuationIntentResolvesAction(session.Intent, current, *action) &&
+			!continuationMediaCaptureSatisfied(current, session.Intent.Media) {
+			continue
+		}
 		if (action.Kind == api.RequiredActionReviewDuplicates || action.Kind == api.RequiredActionApproveTrackers) &&
 			duplicateSearchModeChanged(current.Dupes, session.Intent.SkipRemoteDuplicates) {
+			continue
+		}
+		if action.Kind == api.RequiredActionApproveTrackers && session.Intent.ExecutionMode == api.WorkflowExecutionModeDebug &&
+			current.Dupes != nil && slices.ContainsFunc(current.Dupes.Results, func(result api.TrackerDupeAssessment) bool {
+			if strictDupeResult(result) {
+				return false
+			}
+			decision, decided := session.Intent.DuplicateDecisions[result.TrackerID]
+			if decided {
+				return decision != result.Decision
+			}
+			return result.Decision == api.DupeDecisionAccepted && session.DuplicateDisposition != api.ReleaseWorkflowDuplicateBlock
+		}) {
+			// Finish duplicate choices before binding the explicit preparation subset.
 			continue
 		}
 		if strictDuplicateForTracker(current.Dupes, action.TrackerID) {
@@ -1404,16 +1516,8 @@ func compositeUploadPendingAction(
 			if !decided && session.DuplicateDisposition == api.ReleaseWorkflowDuplicateBlock {
 				continue
 			}
-			if decided {
-				// An ignored intent cannot replace a confirmation for the current assessment.
-				requiresConfirmation := decision == api.DupeDecisionIgnored && current.Dupes != nil &&
-					session.Intent.StaffTokenConfirmations[action.TrackerID] != current.Dupes.ID &&
-					slices.ContainsFunc(current.Dupes.Results, func(result api.TrackerDupeAssessment) bool {
-						return result.TrackerID == action.TrackerID && result.RequiresStaffToken && !result.StaffTokenConfirmed
-					})
-				if !requiresConfirmation {
-					continue
-				}
+			if decided && !compositeDuplicateReviewRemaining(current.Dupes, session, action.TrackerID, decision) {
+				continue
 			}
 		}
 		if action.TrackerID != "" &&
@@ -1423,6 +1527,25 @@ func compositeUploadPendingAction(
 		return action
 	}
 	return nil
+}
+
+func compositeDuplicateReviewRemaining(dupes *api.DupeAssessment, session *compositeUploadSession, trackerID api.TrackerID, decision api.DupeDecision) bool {
+	if dupes == nil || decision != api.DupeDecisionIgnored {
+		return false
+	}
+	for _, result := range dupes.Results {
+		if result.TrackerID != trackerID {
+			continue
+		}
+		if session.Intent.ExecutionMode != api.WorkflowExecutionModeDebug && result.RequiresStaffToken && !result.StaffTokenConfirmed &&
+			session.Intent.StaffTokenConfirmations[trackerID] != dupes.ID {
+			return true
+		}
+		return session.Confirm && slices.ContainsFunc(result.Questionnaire, func(field api.TrackerQuestionnaireRequirement) bool {
+			return field.DuplicateOverrideInput && field.Kind == "text" && field.NeedsReview
+		})
+	}
+	return false
 }
 
 func (m *Module) applyCompositeAutomaticPolicy(
@@ -1518,7 +1641,7 @@ func (m *Module) applyCompositeAutomaticPolicy(
 		}
 		switch onEvidence {
 		case api.ReleaseWorkflowDuplicateUpload:
-			if result.RequiresStaffToken {
+			if result.RequiresStaffToken && session.Intent.ExecutionMode != api.WorkflowExecutionModeDebug {
 				continue
 			}
 			decisions[result.TrackerID] = api.DupeDecisionIgnored
@@ -1564,27 +1687,48 @@ func (m *Module) compositeUploadExcessScreenshotIDs(
 		}
 		return nil, err
 	}
-	required := 0
-	for _, projection := range targets.Projections().Projections {
-		required = max(required, projection.Artifacts.ScreenshotCount)
-	}
-	return compositeUploadSelectedScreenshotExcess(current.Media.Artifacts, required), nil
+	return compositeUploadSelectedScreenshotExcess(current.Media.Artifacts, targets.Projections().Projections), nil
 }
 
-func compositeUploadSelectedScreenshotExcess(artifacts []api.MediaArtifact, required int) []api.PublicResourceID {
+func compositeUploadSelectedScreenshotExcess(artifacts []api.MediaArtifact, projections []api.TrackerReleaseProjection) []api.PublicResourceID {
+	required := 0
+	var discLimits map[string]int
+	var primaryDisc string
+	for _, projection := range projections {
+		required = max(required, projection.Artifacts.ScreenshotCount)
+		if discs := projection.Artifacts.DiscScreenshots; discs != nil && len(discs.DiscIDs) > 1 {
+			if discLimits == nil {
+				discLimits = make(map[string]int, len(discs.DiscIDs))
+				primaryDisc = discs.DiscIDs[0]
+			}
+			for _, discID := range discs.DiscIDs[1:] {
+				discLimits[discID] = max(discLimits[discID], discs.AdditionalCount)
+			}
+		}
+	}
+	if discLimits != nil {
+		discLimits[primaryDisc] = required
+	}
 	ordered := append([]api.MediaArtifact(nil), artifacts...)
 	slices.SortStableFunc(ordered, func(left, right api.MediaArtifact) int {
 		return cmp.Compare(left.Order, right.Order)
 	})
-	selected := 0
+	selected := make(map[string]int, len(discLimits))
 	excess := make([]api.PublicResourceID, 0)
 	for _, artifact := range ordered {
 		if !artifact.Selected || artifact.Kind != api.MediaArtifactScreenshot ||
-			artifact.Purpose != api.ScreenshotPurposeFinal || artifact.Source == "comparison" {
+			artifact.Purpose != api.ScreenshotPurposeFinal || artifact.Source == "comparison" || artifact.PackMemberID != "" {
 			continue
 		}
-		selected++
-		if selected > required {
+		if discLimits == nil && artifact.AdditionalDisc {
+			continue
+		}
+		lane, limit := "", required
+		if len(discLimits) > 0 {
+			lane, limit = artifact.DiscID, discLimits[artifact.DiscID]
+		}
+		selected[lane]++
+		if selected[lane] > limit {
 			excess = append(excess, artifact.ID)
 		}
 	}
@@ -1989,6 +2133,8 @@ func compositeUploadFeedbackActionKind(kind api.ReleaseWorkflowUploadFeedbackKin
 		return api.RequiredActionReviewDuplicates
 	case api.ReleaseWorkflowUploadFeedbackTrackerApproval:
 		return api.RequiredActionApproveTrackers
+	case api.ReleaseWorkflowUploadFeedbackComparisonApproval:
+		return api.RequiredActionReviewComparisons
 	case api.ReleaseWorkflowUploadFeedbackUploadApproval: //nolint:staticcheck // Map retained v1 feedback for explicit rejection.
 		return api.RequiredActionApproveUpload //nolint:staticcheck // Retained v1 action mapping.
 	case api.ReleaseWorkflowUploadFeedbackReprepare:
@@ -2031,6 +2177,9 @@ func normalizedCompositeFeedback(feedback api.ReleaseWorkflowUploadFeedback) com
 	case api.ReleaseWorkflowUploadFeedbackTrackerApproval:
 		response.Confirmed = feedback.Response.TrackerApproval.Confirmed
 		response.TrackerIDs = normalizeContinuationTrackerIDs(feedback.Response.TrackerApproval.TrackerIDs)
+	case api.ReleaseWorkflowUploadFeedbackComparisonApproval:
+		response.Confirmed = feedback.Response.ComparisonApproval.Confirmed
+		response.ExpectedFingerprint = feedback.Response.ComparisonApproval.ExpectedFingerprint
 	case api.ReleaseWorkflowUploadFeedbackUploadApproval: //nolint:staticcheck // Normalize retained v1 feedback before explicit rejection.
 		response.Confirmed = feedback.Response.UploadApproval.Confirmed //nolint:staticcheck // Retained v1 decoding compatibility.
 		response.TrackerIDs = normalizeContinuationTrackerIDs(
@@ -2084,12 +2233,21 @@ func (m *Module) SubmitUploadFeedback(
 		return CommandResult{}, fmt.Errorf("release workflow fingerprint upload feedback: %w", err)
 	}
 	receiptKey := commandReceiptKey(feedbackCommand.commandName(), feedback.IdempotencyKey, fingerprint)
-	if receipt, ok := state.Receipts[receiptKey]; ok {
+	receipt, retained := state.Receipts[receiptKey]
+	// Older synchronous answers used the request revision; the worker's
+	// internal receipt uses its bound revision and is replayed via Start.
+	if response.Kind == api.ReleaseWorkflowUploadFeedbackTrackerPreparation && (!retained || receipt.Fingerprint != fingerprint) {
+		return m.startCompositePreparationDecision(ctx, ownerID, state, feedbackCommand)
+	}
+	if retained {
 		if receipt.Fingerprint != fingerprint {
 			return CommandResult{}, ErrIdempotencyConflict
 		}
 		if state.Composite == nil {
 			return CommandResult{}, fmt.Errorf("%w: composite upload session is unavailable", ErrInvalidTransition)
+		}
+		if state.Workflow.Status == api.WorkflowStatusCanceled {
+			return m.Current(ctx, ownerID, workflowID)
 		}
 		compositeReceipt, retained := state.Composite.FeedbackReceipts[feedback.IdempotencyKey]
 		if !retained {
@@ -2146,6 +2304,9 @@ func (m *Module) SubmitUploadFeedback(
 	if err != nil {
 		return CommandResult{}, err
 	}
+	if result.Workflow.Status == api.WorkflowStatusCanceled {
+		return m.Current(ctx, ownerID, workflowID)
+	}
 	state, err = m.repository.Load(ctx, ownerID, workflowID)
 	if err != nil {
 		return CommandResult{}, fmt.Errorf("release workflow reload feedback session: %w", err)
@@ -2164,6 +2325,34 @@ func (m *Module) SubmitUploadFeedback(
 		return CommandResult{}, fmt.Errorf("release workflow resume composite upload: %w", err)
 	}
 	current, err = m.Current(ctx, ownerID, operation.WorkflowID)
+	if err != nil {
+		return CommandResult{}, err
+	}
+	current.Operation = &operation
+	return current, nil
+}
+
+// startCompositePreparationDecision gives the answer a durable operation before
+// it consumes the old private plan or admits any client effect.
+func (m *Module) startCompositePreparationDecision(
+	ctx context.Context, ownerID string, state State, decision applyCompositeUploadFeedbackCommand,
+) (CommandResult, error) {
+	if state.Composite == nil {
+		return CommandResult{}, fmt.Errorf("%w: composite upload session is unavailable", ErrInvalidTransition)
+	}
+	command := CompositeUploadCommand{
+		WorkflowID:          decision.WorkflowID,
+		ExpectedRevision:    decision.ExpectedRevision,
+		SessionFingerprint:  state.Composite.RequestFingerprint,
+		Goal:                state.Composite.Goal,
+		IdempotencyKey:      compositeUploadOperationKey(decision.IdempotencyKey+":preparation", 0),
+		PreparationDecision: &decision,
+	}
+	operation, err := m.Start(ctx, ownerID, command)
+	if err != nil {
+		return CommandResult{}, fmt.Errorf("release workflow start tracker preparation decision: %w", err)
+	}
+	current, err := m.Current(ctx, ownerID, operation.WorkflowID)
 	if err != nil {
 		return CommandResult{}, err
 	}
@@ -2247,6 +2436,22 @@ func (m *Module) applyCompositeUploadFeedback(
 		resolvedByCommand = true
 	}
 	switch command.Response.Kind {
+	case api.ReleaseWorkflowUploadFeedbackComparisonApproval:
+		if !command.Response.Confirmed || state.Workflow.Media == nil {
+			return CommandResult{}, fmt.Errorf("%w: comparison approval requires retained media and explicit confirmation", ErrInvalidTransition)
+		}
+		approved, err := m.editComparisons(ctx, ownerID, state, nextRevision, now, EditComparisonsCommand{
+			WorkflowID:       command.WorkflowID,
+			ExpectedRevision: command.ExpectedRevision,
+			Media:            state.Workflow.Media,
+			Instructions:     api.ComparisonInstructions{Action: "approve", ExpectedFingerprint: command.Response.ExpectedFingerprint},
+			IdempotencyKey:   command.IdempotencyKey,
+		})
+		if err != nil {
+			return CommandResult{}, err
+		}
+		result = approved
+		resolvedByCommand = true
 	case api.ReleaseWorkflowUploadFeedbackPlaylistSelection:
 		if state.Composite.Intent.Preparation == nil {
 			return CommandResult{}, fmt.Errorf("%w: preparation intent is unavailable", ErrInvalidTransition)
@@ -2424,8 +2629,12 @@ func (m *Module) applyCompositeUploadFeedback(
 		}
 		logging.FromContext(ctx, m.logger).Infof("release workflow: declined tracker rule override tracker=%s decision=skip", trackerID)
 	case api.ReleaseWorkflowUploadFeedbackTrackerPreparation:
+		if action.Kind != api.RequiredActionResolveTrackerPreparation || action.WorkflowRevision != state.Workflow.Revision ||
+			(action.ExpiresAt != nil && !action.ExpiresAt.After(now)) {
+			return CommandResult{}, fmt.Errorf("%w: upload preparation action is stale", ErrRevisionConflict)
+		}
 		confirmed := command.Response.Confirmed
-		if _, err := m.resolveAction(ctx, ownerID, state, nextRevision, now, ResolveActionCommand{
+		resolved, err := m.resolveAction(ctx, ownerID, state, nextRevision, now, ResolveActionCommand{
 			WorkflowID:       command.WorkflowID,
 			ExpectedRevision: command.ExpectedRevision,
 			Answer: api.RequiredActionAnswer{
@@ -2434,9 +2643,11 @@ func (m *Module) applyCompositeUploadFeedback(
 				Confirmed:        &confirmed,
 			},
 			IdempotencyKey: command.IdempotencyKey,
-		}); err != nil {
+		})
+		if err != nil {
 			return CommandResult{}, err
 		}
+		result = resolved
 		resolvedByCommand = true
 	case api.ReleaseWorkflowUploadFeedbackReconciliation:
 	}
@@ -2475,7 +2686,9 @@ func (m *Module) applyCompositeUploadFeedback(
 	if !hasPendingRequiredAction(state.Workflow.RequiredActions) && state.Workflow.Status == api.WorkflowStatusBlocked {
 		state.Workflow.Status = api.WorkflowStatusActive
 	}
-	state.Composite.ActiveOperationID = ""
+	if command.Response.Kind != api.ReleaseWorkflowUploadFeedbackTrackerPreparation {
+		state.Composite.ActiveOperationID = ""
+	}
 	state.Composite.FeedbackSequence++
 	state.Composite.LastCommittedRevision = nextRevision
 	if state.Composite.FeedbackReceipts == nil {

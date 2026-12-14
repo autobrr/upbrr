@@ -14,9 +14,17 @@ import (
 )
 
 func TestPresentationDefaultWarningDoesNotClaimTrumpAuthority(t *testing.T) {
-	for _, personal := range []bool{false, true} {
+	for _, mode := range []struct {
+		personal bool
+		internal bool
+		want     api.RuleDisposition
+	}{
+		{want: api.RuleDispositionWaivable},
+		{personal: true, want: api.RuleDispositionStrict},
+		{internal: true, want: api.RuleDispositionStrict},
+	} {
 		subject := lstValidationSubject()
-		subject.PersonalRelease = personal
+		subject.PersonalRelease, subject.Internal = mode.personal, mode.internal
 		subject.LanguageFacts.Tracks[0].Default = false
 		before := subject.LanguageFacts.Clone()
 		failures := languageAssessment(subject)
@@ -26,10 +34,12 @@ func TestPresentationDefaultWarningDoesNotClaimTrumpAuthority(t *testing.T) {
 				t.Fatalf("missing %s", rule)
 			}
 			f := failures[index]
-			if f.Disposition != api.RuleDispositionWaivable || f.EvidenceStatus != api.MetadataEvidenceStatusComplete || f.EvidenceFingerprint == "" || strings.Contains(f.Reason, "Trumpable") || strings.Contains(f.Reason, "supersede") {
+			if f.Disposition != mode.want || f.EvidenceStatus != api.MetadataEvidenceStatusComplete || f.EvidenceFingerprint == "" || strings.Contains(f.Reason, "Trumpable") || strings.Contains(f.Reason, "supersede") {
 				t.Fatalf("wrong presentation warning: %+v", f)
 			}
-			if !trackers.RuleFailureBlocksExecution(f, api.WorkflowExecutionModeNormal, false) || trackers.RuleFailureBlocksExecution(f, api.WorkflowExecutionModeNormal, true) {
+			if !trackers.RuleFailureBlocksExecution(f, api.WorkflowExecutionModeNormal, false) ||
+				trackers.RuleFailureBlocksExecution(f, api.WorkflowExecutionModeNormal, true) != (mode.want == api.RuleDispositionStrict) ||
+				trackers.RuleFailureBlocksExecution(f, api.WorkflowExecutionModeDebug, false) {
 				t.Fatalf("warning authorization contract lost: %+v", f)
 			}
 		}

@@ -57,6 +57,8 @@ func (t handlerRewriteTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if err != nil {
 		return response, fmt.Errorf("rewrite tracker request: %w", err)
 	}
+	// The loopback address is a transport detail, not the tracker's final URL.
+	response.Request = req
 	return response, nil
 }
 
@@ -89,7 +91,7 @@ func TestSiteHandlersSearch(t *testing.T) {
 				SourcePath: "x",
 			},
 			setup: func(t *testing.T, _ string, dbPath string) {
-				writeTextCookie(t, dbPath, "ASC", hostFromBaseURL(t, "https://cliente.amigos-share.club"))
+				writeTextCookie(t, dbPath, "ASC", "amigos-share.club")
 			},
 			handler: func(cfg config.Config, client *http.Client) dupe.Adapter {
 				return dupe.NewAdapter(ascimpl.New(), "ASC", cfg, client, api.NopLogger{})
@@ -99,7 +101,9 @@ func TestSiteHandlersSearch(t *testing.T) {
 					t.Fatalf("unexpected ASC entries: %#v", entries)
 				}
 			},
-			scope: dupe.WorkScopeProviderID,
+			scope:      dupe.WorkScopeProviderID,
+			enumerated: true,
+			effective:  true,
 		},
 		{
 			name:    "BT",
@@ -263,7 +267,7 @@ func TestSiteHandlersSearch(t *testing.T) {
 				ReleaseName: "Example.Release.2026.1080p-GRP",
 				SourcePath:  "x",
 			},
-			setup: func(_ *testing.T, _ string, _ string) {},
+			setup: func(t *testing.T, _ string, dbPath string) { writeTextCookie(t, dbPath, "TL", ".torrentleech.org") },
 			handler: func(cfg config.Config, client *http.Client) dupe.Adapter {
 				return dupe.NewAdapter(tlimpl.New(), "TL", cfg, client, api.NopLogger{})
 			},
@@ -505,8 +509,8 @@ func TestSiteHandlersSearch(t *testing.T) {
 					_, _ = w.Write([]byte(`{"data":[],"links":{"next":null}}`))
 					return
 				case "ASC":
-					if r.URL.Path == "/busca-series.php" && r.URL.Query().Get("search") == "" && r.URL.Query().Get("imdb") == "tt1234567" {
-						_, _ = w.Write([]byte(`<html><body></body></html>`))
+					if r.URL.Path == "/torrents" && r.URL.Query().Get("q") == "tt1234567" {
+						_, _ = w.Write([]byte(`<script data-page="app" type="application/json">{"props":{"torrents":{"current_page":1,"last_page":1,"data":[]}}}</script>`))
 						return
 					}
 				case "BT":
@@ -561,7 +565,12 @@ func TestSiteHandlersSearch(t *testing.T) {
 					}
 				case "TL":
 					if r.URL.EscapedPath() == "/torrents/browse/list/query/Example%20Release%202026" {
-						_, _ = w.Write([]byte(`{"torrentList":[]}`))
+						cookie, err := r.Cookie("session")
+						if err != nil || cookie.Value != "cookie" {
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
+						_, _ = w.Write([]byte(`{"numFound":0,"page":1,"perPage":100,"torrentList":[]}`))
 						return
 					}
 				}

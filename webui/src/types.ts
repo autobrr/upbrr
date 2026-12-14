@@ -967,6 +967,9 @@ export type ProviderDisplay =
   | (ProviderDisplayBase & { Provider: "mal"; Details: { AniList: AniListMetadata } });
 
 export type PreparedReleaseDisplay = {
+  comparisonSourceCapabilities?: import("./api/generated/release-workflow").ComparisonSourceCapabilities;
+  /** Client torrents grouped by file-size agreement with the selected source. */
+  clientTorrents?: import("./api/generated/release-workflow").ClientTorrentSources | null;
   /** Available TVDB naming data owns TV year even when no qualifier is selected. */
   TVDBNamingAvailable?: boolean;
   CanKeepFolder?: boolean;
@@ -1184,7 +1187,7 @@ export type ImageHostWarning = {
 };
 
 /** Image category shared by capture, selection, upload, and menu workflows. */
-export type ScreenshotPurpose = "preview" | "final" | "menu";
+export type ScreenshotPurpose = "preview" | "final" | "menu" | "comparison";
 
 export type ScreenshotSelection = {
   /** Prepared disc identity; omitted only by legacy single-disc callers. */
@@ -1303,6 +1306,7 @@ export type ScreenshotPlan = {
   SourcePath: string;
   /** Identifies the reviewed plan used to import saved tracker images. */
   SavedImagePlanID?: string;
+  AutomaticPackScreenshots?: boolean;
   DiscType: string;
   /** Independent prepared-disc timelines; absent for legacy single-source plans. */
   Discs?: ScreenshotDiscPlan[];
@@ -1404,6 +1408,7 @@ export type UploadImagesResult = {
 };
 
 export type HistoryEntry = {
+  LogsOnly?: boolean;
   SourcePath: string;
   ReleaseTitle: string;
   ReleaseSource: string;
@@ -1544,6 +1549,7 @@ export type FieldMeta = {
   label?: string;
   help?: string;
   type?: FieldType;
+  inputType?: "password";
   advanced?: boolean;
   sensitive?: boolean;
   commaSeparated?: boolean;

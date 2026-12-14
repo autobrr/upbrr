@@ -78,6 +78,7 @@ func classifyOperationError(operation api.OperationKind, err error) error {
 	var invalidPlaylist *api.InvalidPlaylistSelectionError
 	var authRequired *trackerauth.AuthRequiredError
 	var needs2FA *trackerauth.Needs2FAError
+	var pin *api.ClientTorrentPinError
 	switch {
 	case errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown):
 		failure.Code = api.OperationFailureUnknownOutcome
@@ -95,6 +96,14 @@ func classifyOperationError(operation api.OperationKind, err error) error {
 		failure.Code = api.OperationFailureStaleGeneration
 		failure.Message = "The source changed. Open the input again."
 		failure.Recovery = api.OperationRecoveryRefreshRelease
+	case errors.Is(err, errTorrentSourceChanged):
+		failure.Code = api.OperationFailureStaleGeneration
+		failure.Message = "Client torrents changed since preparation. Prepare the input again."
+		failure.Recovery = api.OperationRecoveryRefreshRelease
+	case errors.As(err, &pin):
+		failure.Code = api.OperationFailureInvalidInput
+		failure.Message = "The requested client torrent cannot be used: " + pin.Reason + "."
+		failure.Recovery = api.OperationRecoveryEditInput
 	case errors.Is(err, api.ErrPreparationSourceRequired):
 		failure.Code = api.OperationFailureInvalidSource
 		failure.Message = "A source path is required."

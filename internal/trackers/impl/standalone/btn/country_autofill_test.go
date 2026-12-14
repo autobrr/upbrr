@@ -4,6 +4,7 @@
 package btn
 
 import (
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -332,6 +333,24 @@ func TestBTNCountryAutofillRespectsCorrectedOriginalLanguage(t *testing.T) {
 
 	meta := btnCountryAutofillSubject()
 	meta.LanguageFacts.OriginalLanguages = []string{"Japanese", "English"}
+	requireBTNCountryResolution(t, meta, "", true)
+}
+
+func TestBTNCountryAutofillUsesSelectedPackResource(t *testing.T) {
+	meta := btnCountryAutofillSubject()
+	meta.SourcePath = t.TempDir()
+	meta.Identity.SourcePath = meta.SourcePath
+	meta.ProviderMetadata.SourcePath = meta.SourcePath
+	meta.VideoPath = filepath.Join(meta.SourcePath, "Example.S01E01.mkv")
+	meta.FileList = []string{meta.VideoPath, filepath.Join(meta.SourcePath, "Example.S01E02.mkv")}
+	meta.LanguageFacts.ProgrammeStatus = api.MetadataEvidenceStatusPartial
+	meta.LanguageFacts.TrackCoverageComplete = false
+	for index := range meta.LanguageFacts.Tracks {
+		meta.LanguageFacts.Tracks[index].ResourceID = "selected-resource"
+		meta.LanguageFacts.Tracks[index].ManifestFingerprint = "selected-report"
+	}
+	requireBTNCountryResolution(t, meta, "17", false)
+	meta.ProviderMetadata = api.SourceScopedMetadata{}
 	requireBTNCountryResolution(t, meta, "", true)
 }
 

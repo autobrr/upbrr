@@ -48,6 +48,9 @@ type TorrentService interface {
 // clients. Explicit dry runs must not retain a successful injection receipt.
 var ErrNoClientInjectionDestination = errors.New("api: no enabled client injection destination")
 
+// ErrClientInjectionArtifactChanged means the admitted local torrent can no longer be read unchanged.
+var ErrClientInjectionArtifactChanged = errors.New("api: admitted client injection torrent is unavailable or changed")
+
 type ClientService interface {
 	// InjectionDestinationFingerprint identifies the effective selected clients
 	// without performing client I/O. Only the digest may enter workflow receipts;
@@ -66,8 +69,8 @@ type FilesystemService interface {
 type ProjectionDupeCheckOptions struct {
 	// SkipRemote limits evaluation to local/client evidence when true.
 	SkipRemote bool
-	// BypassBannedGroups allows debug-mode callers to bypass banned-group policy.
-	BypassBannedGroups bool
+	// Diagnostic permits independent searches after policy failures without waiving them.
+	Diagnostic bool
 }
 
 // DupeAssessmentEvidence is private retained duplicate authority. Public
@@ -213,26 +216,31 @@ const (
 )
 
 // ExactMediaAssets is one authoritative workflow-owned media revision.
-// Screenshots, DVD menus, and audio analysis are independent channels, as are
+// Screenshots, comparisons, DVD menus, and audio analysis are independent channels, as are
 // their hosted variants. Audio tracks, uploads, and host choices require an
 // AudioAnalysis reference to the exact revision used for a description.
 type ExactMediaAssets struct {
 	// ImageHostUploadSkipped preserves the workflow's explicit upload opt-out.
 	// Compatible cached links remain usable, but missing variants must not trigger uploads.
 	ImageHostUploadSkipped bool
-	HDRAnalysis            *HDRAnalysisRef
-	HDRPlots               []HDRDescriptionPlot
-	HDRStats               []HDRDescriptionStats
-	HDRUploads             []UploadedImageLink
-	HDRUploadHosts         map[string]string
-	Screenshots            []ScreenshotImage
-	DVDMenus               []DVDMenuCaptureImage
-	ScreenshotUploads      []UploadedImageLink
-	DVDMenuUploads         []UploadedImageLink
-	AudioAnalysis          *AudioAnalysisRef
-	AudioTracks            []AudioDescriptionTrack
-	AudioUploads           []UploadedImageLink
-	AudioUploadHosts       map[string]string
+	// Comparisons keeps reviewed rows separate from ordinary screenshots. Map
+	// keys are the retained cell artifact identities, not slice positions.
+	Comparisons       *ComparisonPlan
+	ComparisonImages  map[PublicResourceID]ScreenshotImage
+	ComparisonUploads map[PublicResourceID][]UploadedImageLink
+	HDRAnalysis       *HDRAnalysisRef
+	HDRPlots          []HDRDescriptionPlot
+	HDRStats          []HDRDescriptionStats
+	HDRUploads        []UploadedImageLink
+	HDRUploadHosts    map[string]string
+	Screenshots       []ScreenshotImage
+	DVDMenus          []DVDMenuCaptureImage
+	ScreenshotUploads []UploadedImageLink
+	DVDMenuUploads    []UploadedImageLink
+	AudioAnalysis     *AudioAnalysisRef
+	AudioTracks       []AudioDescriptionTrack
+	AudioUploads      []UploadedImageLink
+	AudioUploadHosts  map[string]string
 }
 
 type HDRDescriptionPlot struct {
@@ -275,6 +283,8 @@ func (a *ExactMediaAssets) Clone() *ExactMediaAssets {
 	}
 	cloned := &ExactMediaAssets{
 		ImageHostUploadSkipped: a.ImageHostUploadSkipped,
+		Comparisons:            cloneTrackerValidationValue(a.Comparisons),
+		ComparisonImages:       cloneTrackerValidationValue(a.ComparisonImages),
 		HDRPlots:               cloneOptionalSlice(a.HDRPlots),
 		HDRStats:               cloneOptionalSlice(a.HDRStats),
 		HDRUploads:             cloneOptionalSlice(a.HDRUploads),
@@ -286,6 +296,12 @@ func (a *ExactMediaAssets) Clone() *ExactMediaAssets {
 		AudioTracks:            cloneOptionalSlice(a.AudioTracks),
 		AudioUploads:           cloneOptionalSlice(a.AudioUploads),
 		AudioUploadHosts:       maps.Clone(a.AudioUploadHosts),
+	}
+	if a.ComparisonUploads != nil {
+		cloned.ComparisonUploads = make(map[PublicResourceID][]UploadedImageLink, len(a.ComparisonUploads))
+		for id, uploads := range a.ComparisonUploads {
+			cloned.ComparisonUploads[id] = cloneOptionalSlice(uploads)
+		}
 	}
 	if a.HDRAnalysis != nil {
 		ref := *a.HDRAnalysis
@@ -301,7 +317,7 @@ func (a *ExactMediaAssets) Clone() *ExactMediaAssets {
 	return cloned
 }
 
-// Validate enforces the normal-screenshot and DVD-menu channel boundary.
+// Validate enforces media channel boundaries and retained image/upload identity.
 func (a *ExactMediaAssets) Validate() error {
 	if a == nil {
 		return nil
@@ -366,7 +382,45 @@ func (a *ExactMediaAssets) Validate() error {
 	if err := validateExactMediaUploads("audio analysis", a.AudioUploads, audioPaths); err != nil {
 		return err
 	}
+	if err := a.validateComparisonAssets(); err != nil {
+		return err
+	}
 	return a.validateHDRAssets()
+}
+
+func (a *ExactMediaAssets) validateComparisonAssets() error {
+	if a.Comparisons == nil {
+		if len(a.ComparisonImages) != 0 || len(a.ComparisonUploads) != 0 {
+			return errors.New("exact media comparison images require their reviewed row mapping")
+		}
+		return nil
+	}
+	for id, image := range a.ComparisonImages {
+		if id == "" || image.Purpose != ScreenshotPurposeComparison || strings.TrimSpace(image.Path) == "" {
+			return errors.New("exact media comparison image has invalid identity, purpose or path")
+		}
+	}
+	for _, row := range a.Comparisons.Rows {
+		if row.Excluded {
+			continue
+		}
+		for _, cell := range row.Cells {
+			image, exists := a.ComparisonImages[cell.ArtifactID]
+			if !exists || image.ContentSHA256 == "" || image.ContentSHA256 != cell.ContentSHA256 {
+				return errors.New("exact media comparison cell does not match its retained image")
+			}
+		}
+	}
+	for id, uploads := range a.ComparisonUploads {
+		image, exists := a.ComparisonImages[id]
+		for _, upload := range uploads {
+			if !exists || upload.Purpose != ScreenshotPurposeComparison || upload.ImagePath != image.Path ||
+				upload.ContentSHA256 == "" || upload.ContentSHA256 != image.ContentSHA256 {
+				return errors.New("exact media comparison upload does not match its retained cell")
+			}
+		}
+	}
+	return nil
 }
 
 func validateExactMediaUploads(channel string, uploads []UploadedImageLink, allowedPaths map[string]struct{}) error {
@@ -453,11 +507,13 @@ type UploadSubject struct {
 	// PersonalReleaseOverride retains an explicit per-upload choice so tracker
 	// group defaults can distinguish Auto from an explicit true or false value.
 	PersonalReleaseOverride *bool
-	InfoHash                string
-	TrackerIDs              map[string]string
-	TrackerData             []TrackerMetadata
-	CrossSeedTorrents       []UploadedTorrent
-	ClientTorrentPath       string
+	// Internal is assigned on the tracker-local copy by group policy.
+	Internal          bool `json:"-"`
+	InfoHash          string
+	TrackerIDs        map[string]string
+	TrackerData       []TrackerMetadata
+	CrossSeedTorrents []UploadedTorrent
+	ClientTorrentPath string
 	// ClientTorrentCandidates are captured alternatives, each bound to its infohash.
 	ClientTorrentCandidates []ClientTorrentCandidate `json:"-"`
 	// ClientSearchPolicy retains the private discovery choice for a later policy-driven search.
@@ -481,6 +537,7 @@ type UploadSubject struct {
 	EpisodeInt                  int
 	MultipleEpisodes            bool
 	EpisodeCoverage             EpisodeCoverage
+	SeasonFinale                SeasonFinaleEvidence
 	SeasonStr                   string
 	EpisodeStr                  string
 	TVDBAiredDate               string
@@ -581,6 +638,7 @@ func NewImageHostingSubject(subject UploadSubject) ImageHostingSubject {
 // RuleSubject contains only stable facts used by generic and tracker-specific
 // eligibility rules.
 type RuleSubject struct {
+	Internal         bool
 	PackageInventory PackageInventory
 	// CheckSourceFolder includes the retained folder in modified-release checks.
 	CheckSourceFolder          bool
@@ -609,6 +667,12 @@ type RuleSubject struct {
 	ProviderMetadata           SourceScopedMetadata
 	AudioLanguages             []string
 	SubtitleLanguages          []string
+	SeasonInt                  int
+	EpisodeInt                 int
+	MultipleEpisodes           bool
+	EpisodeCoverage            EpisodeCoverage
+	SeasonFinale               SeasonFinaleEvidence
+	EvaluatedAt                time.Time
 	TVPack                     bool
 	Type                       string
 	Source                     string
@@ -676,6 +740,7 @@ type PackageFacts struct {
 	Scope                     SubmissionContentScope
 	KnownFileCount            int
 	MediaFileCount            int
+	MediaFileNames            []string
 	ArchiveFileCount          int
 	ExternalSubtitleFileCount int
 	ExternalFileCount         int
@@ -724,6 +789,10 @@ type MediaFileFact struct {
 	VideoTrackCount   int
 	AudioLanguages    []string
 	SubtitleLanguages []string
+	// Bitrate reporting is inspected against the per-resource MediaInfo text.
+	BitrateReportStatus    MetadataEvidenceStatus `json:",omitempty"`
+	MissingBitrateCount    int                    `json:",omitempty"`
+	UnverifiedBitrateCount int                    `json:",omitempty"`
 }
 
 // MediaFileFacts contains all media facts available to shared validation.
@@ -825,6 +894,12 @@ type ProvenanceFacts struct {
 // tracker answers, and prepared-resource readiness used by side-effect-free
 // pre-duplicate validation.
 type TrackerValidationSubject struct {
+	// Internal is the resolved status for this tracker, independent of PersonalRelease.
+	Internal bool
+	// APIUpload selects API payload constructibility without carrying credentials.
+	APIUpload bool
+	// HasAPIKey reports configured key presence without carrying the key.
+	HasAPIKey bool
 	// CheckSourceFolder includes the retained folder in modified-release checks.
 	CheckSourceFolder bool
 	// ImportedScreenshotEvidence contains only exact-generation accepted references.
@@ -861,6 +936,9 @@ type TrackerValidationSubject struct {
 	SeasonInt                  int
 	EpisodeInt                 int
 	MultipleEpisodes           bool
+	EpisodeCoverage            EpisodeCoverage
+	SeasonFinale               SeasonFinaleEvidence
+	EvaluatedAt                time.Time
 	SeasonStr                  string
 	EpisodeStr                 string
 	TVPack                     bool
@@ -986,6 +1064,7 @@ func NewTrackerValidationSubject(subject UploadSubject, tracker string) TrackerV
 		SceneRenamed:                subject.SceneRenamed,
 		SceneRenamedReason:          subject.SceneRenamedReason,
 		PersonalRelease:             subject.PersonalRelease,
+		Internal:                    subject.Internal,
 		Release:                     cloneTrackerValidationValue(subject.Release),
 		ReleaseName:                 subject.ReleaseName,
 		ReleaseNameNoTag:            subject.ReleaseNameNoTag,
@@ -997,6 +1076,8 @@ func NewTrackerValidationSubject(subject UploadSubject, tracker string) TrackerV
 		SeasonInt:                   subject.SeasonInt,
 		EpisodeInt:                  subject.EpisodeInt,
 		MultipleEpisodes:            subject.MultipleEpisodes,
+		EpisodeCoverage:             cloneTrackerValidationValue(subject.EpisodeCoverage),
+		SeasonFinale:                subject.SeasonFinale,
 		SeasonStr:                   subject.SeasonStr,
 		EpisodeStr:                  subject.EpisodeStr,
 		TVPack:                      subject.TVPack,
@@ -1173,6 +1254,7 @@ func deriveValidationPackageFacts(sourcePath string, fileList []string, inventor
 		isMedia := validationPackageFileIsMedia(extension)
 		if isMedia {
 			facts.MediaFileCount++
+			facts.MediaFileNames = append(facts.MediaFileNames, filepath.Base(cleanFileName))
 		}
 		kind := validationPackageFileKind(cleanFileName, extension, isMedia)
 		switch kind {
@@ -1749,6 +1831,7 @@ func NewTrackerValidationSubjectFromRuleSubject(subject RuleSubject, tracker str
 		SceneRenamed:               subject.SceneRenamed,
 		SceneRenamedReason:         subject.SceneRenamedReason,
 		PersonalRelease:            subject.PersonalRelease,
+		Internal:                   subject.Internal,
 		Release:                    cloneTrackerValidationValue(subject.Release),
 		ReleaseName:                subject.ReleaseName,
 		ReleaseNameNoTag:           subject.ReleaseNameNoTag,
@@ -1757,6 +1840,12 @@ func NewTrackerValidationSubjectFromRuleSubject(subject RuleSubject, tracker str
 		ProviderMetadata:           cloneTrackerValidationValue(subject.ProviderMetadata),
 		AudioLanguages:             slices.Clone(subject.AudioLanguages),
 		SubtitleLanguages:          slices.Clone(subject.SubtitleLanguages),
+		SeasonInt:                  subject.SeasonInt,
+		EpisodeInt:                 subject.EpisodeInt,
+		MultipleEpisodes:           subject.MultipleEpisodes,
+		EpisodeCoverage:            cloneTrackerValidationValue(subject.EpisodeCoverage),
+		SeasonFinale:               subject.SeasonFinale,
+		EvaluatedAt:                subject.EvaluatedAt,
 		TVPack:                     subject.TVPack,
 		Type:                       subject.Type,
 		Source:                     subject.Source,
@@ -1805,6 +1894,7 @@ func NewRuleSubject(subject UploadSubject) RuleSubject {
 		SceneRenamed:               subject.SceneRenamed,
 		SceneRenamedReason:         subject.SceneRenamedReason,
 		PersonalRelease:            subject.PersonalRelease,
+		Internal:                   subject.Internal,
 		Release:                    subject.Release,
 		ReleaseName:                subject.ReleaseName,
 		ReleaseNameNoTag:           subject.ReleaseNameNoTag,
@@ -1858,6 +1948,10 @@ type DescriptionSubject struct {
 	DescriptionTemplate                  string
 	DescriptionGroups                    []DescriptionBuilderGroup
 	EpisodeOverview                      string
+	EpisodeTitle                         string           `json:",omitempty"`
+	TVPack                               bool             `json:",omitempty"`
+	HDRFacts                             HDRFacts         `json:",omitzero"`
+	ReleaseFeatures                      []ReleaseFeature `json:",omitempty"`
 	Options                              UploadOptions
 	Release                              ReleaseInfo
 	SelectedBDMVPlaylists                []PlaylistInfo
@@ -1881,6 +1975,9 @@ type DescriptionSubject struct {
 	ImageHost                            ImageHostOverrides
 	TrackerData                          []TrackerMetadata
 	ExactMedia                           *ExactMediaAssets
+
+	// FileList is the prepared file inventory used by per-file description rules.
+	FileList []string `json:",omitempty"`
 }
 
 // NewDescriptionSubject projects upload state into the description builder's
@@ -1898,12 +1995,17 @@ func NewDescriptionSubject(subject UploadSubject) DescriptionSubject {
 		HardcodedSubtitleCoverage:   slices.Clone(subject.HardcodedSubtitleCoverage),
 		MediaBinding:                subject.MediaBinding,
 		SourcePath:                  subject.SourcePath,
+		FileList:                    slices.Clone(subject.FileList),
 		DiscType:                    subject.DiscType,
 		MediaInfoTextPath:           subject.MediaInfoTextPath,
 		DVDVOBMediaInfoText:         subject.DVDVOBMediaInfoText,
 		DescriptionTemplate:         subject.DescriptionTemplate,
 		DescriptionGroups:           CloneDescriptionBuilderGroups(subject.DescriptionGroups),
 		EpisodeOverview:             subject.EpisodeOverview,
+		EpisodeTitle:                subject.EpisodeTitle,
+		TVPack:                      subject.TVPack,
+		HDRFacts:                    subject.HDRFacts,
+		ReleaseFeatures:             subject.ReleaseFeatures,
 		Options:                     subject.Options,
 		Release:                     subject.Release,
 		SelectedBDMVPlaylists:       append([]PlaylistInfo(nil), subject.SelectedBDMVPlaylists...),
@@ -2031,6 +2133,8 @@ type TorrentSubject struct {
 	ClientTorrentInfoHash string
 	// ClientTorrentCandidates are captured client artifacts available for policy selection.
 	ClientTorrentCandidates []ClientTorrentCandidate
+	// ConfirmedClientTorrent limits reuse to the export pinned during preparation.
+	ConfirmedClientTorrent *ClientTorrentCandidate
 	// ClientTorrentDataVerified records complete, source-path-bound client evidence.
 	// Ordinary artifact reuse does not require this evidence.
 	ClientTorrentDataVerified bool
@@ -2062,6 +2166,8 @@ type ClientSubject struct {
 	ClientOverrides ClientOverrides
 	// FindAllCandidates requests additional exports when current artifacts do not satisfy policy.
 	FindAllCandidates bool
+	// CompareSourceSizes checks all matching exports, including those rejected for reuse.
+	CompareSourceSizes bool
 }
 
 // RuleDisposition identifies how a failed tracker rule affects live upload.
@@ -2454,10 +2560,22 @@ type TMDBMetadata struct {
 	IMDbMismatch        bool
 	MismatchedIMDbID    int
 	Localized           map[string]TMDBLocalizedData
+	PTBRSeasons         []TMDBSeasonSummary `json:",omitempty"`
 
 	// SpokenLanguages is the normalized automatic title-level dialogue-language set.
 	// It does not identify release tracks or override explicit corrections.
 	SpokenLanguages []string `json:",omitempty"`
+
+	// AnimeSeason records the completed AniList ranking scope. It holds a TV season
+	// label, "none" for seasonless TV, or "movie". An empty scope has no completed ranking.
+	AnimeSeason string `json:",omitempty"`
+	// AnimeLookupPending records a failed automatic anime search that ordinary preparation can retry.
+	AnimeLookupPending bool `json:",omitempty"`
+
+	// LogoLanguagePreference identifies the order used for the retained artwork.
+	LogoLanguagePreference string `json:",omitempty"`
+	// LogoLookupPending records a failed artwork lookup that ordinary preparation can retry.
+	LogoLookupPending bool `json:",omitempty"`
 }
 
 type TMDBLocalizedData struct {
@@ -2469,6 +2587,16 @@ type TMDBLocalizedData struct {
 	Genres          string
 	ContentRating   string
 	Poster          string
+}
+
+// TMDBSeasonSummary is the localized season information used in tracker descriptions.
+type TMDBSeasonSummary struct {
+	Name         string
+	Overview     string
+	AirDate      string
+	Poster       string
+	SeasonNumber int
+	EpisodeCount *int
 }
 
 // ExtractTrackerLocalizedPTBR returns pt-BR provider data from a tracker-owned
@@ -2549,6 +2677,10 @@ type IMDBMetadata struct {
 	OriginalLanguage string
 	// SpokenLanguages contains IMDb's title-level language names for provider display.
 	SpokenLanguages []string `json:",omitempty"`
+	// EditionRuntimes retains each comparison row, including multiple editions
+	// in the same minute. Nil marks older snapshots; empty marks a title
+	// fetched with the runtime query but without conclusive rows.
+	EditionRuntimes []IMDBEditionDetail `json:",omitzero"`
 }
 
 type IMDBPerson struct {
@@ -2641,7 +2773,7 @@ type TVDBNameDisambiguation struct {
 type TVDBMetadata struct {
 	RemoteLinks     TVDBRemoteLinks
 	TVDBID          int
-	Name            string
+	Name            string // The title from the primary series record.
 	NameEnglish     string
 	Overview        string
 	OverviewEnglish string
@@ -2713,14 +2845,18 @@ type TVmazeMetadata struct {
 }
 
 type ClientSearchResult struct {
-	InfoHash            string
-	TrackerIDs          map[string]string
-	FoundTrackerMatch   bool
-	TorrentComments     []TorrentMatch
-	PieceSizeConstraint string
-	FoundPreferredPiece string
-	MatchedTrackers     []string
-	TorrentPath         string
+	SourceSizeInventory        WorkflowFingerprint
+	TorrentSourceSizes         []TorrentSourceSizeEvidence
+	SourceSizeSearchIncomplete bool
+	InfoHash                   string
+	TrackerIDs                 map[string]string
+	FoundTrackerMatch          bool
+	TorrentComments            []TorrentMatch
+	PieceSizeConstraint        string
+	FoundPreferredPiece        string
+	MatchedTrackers            []string
+	MetadataMatchedTrackers    []string
+	TorrentPath                string
 	// TorrentCandidates retains alternative captured exports for later policy selection.
 	TorrentCandidates []ClientTorrentCandidate
 	// TorrentDataVerified reports that TorrentPath was selected from a complete
@@ -2730,9 +2866,15 @@ type ClientSearchResult struct {
 
 // ClientTorrentCandidate binds a captured metainfo artifact to its client infohash and bytes.
 type ClientTorrentCandidate struct {
+	// Client identifies the exporting client when source-size comparison is requested.
+	Client        string
 	Path          string
 	InfoHash      string
 	ContentSHA256 string
+	// AlternativeLayout retains an export for a layout other than the requested layout.
+	AlternativeLayout bool
+	// NeedsTailHash means file extraction needs a new final piece hash.
+	NeedsTailHash bool
 }
 
 type TorrentMatch struct {
@@ -2807,6 +2949,8 @@ type TagOverride struct {
 
 // UploadSummary records completed tracker submissions and any returned registered-torrent authority.
 type UploadSummary struct {
+	// AcceptedAt is when the adapter confirmed success, before post-acceptance work.
+	AcceptedAt       time.Time `json:"-"`
 	Uploaded         int
 	UploadedTorrents []UploadedTorrent
 	// PendingPublication reports a successful submission awaiting tracker publication.
@@ -2840,6 +2984,8 @@ type TrackerQuestionnaireField struct {
 	Placeholder string
 	Help        string
 	Required    bool
+	// DuplicateOverrideInput marks a confirmation or follow-up for an explicit duplicate override.
+	DuplicateOverrideInput bool `json:"DuplicateOverrideInput,omitempty"`
 }
 
 // TorrentArtifact is an exact reusable base metainfo reference.
@@ -2866,6 +3012,10 @@ type TorrentResult struct {
 	// URL-only qBittorrent adds cannot provide that proof. Workflow callers set
 	// this explicitly; false preserves legacy qBittorrent add behavior.
 	VerifyInjection bool
+	// ExpectedContentSHA256 binds a dry-run injection to the admitted local metainfo bytes.
+	ExpectedContentSHA256 string `json:"-"`
+	// UploadAcceptedAt anchors the injection delay for a newly accepted upload.
+	UploadAcceptedAt time.Time `json:"-"`
 	// PendingPublication owns an unpublished generated file, never a reused artifact.
 	PendingPublication TorrentPublication `json:"-"`
 	// RehashedTrackers lists selected trackers whose preparation required the

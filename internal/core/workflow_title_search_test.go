@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/dupe"
@@ -104,12 +105,17 @@ func TestWorkflowTitleSearchDecisionsAndChangedEvidence(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
 			definition := &titleSearchTestDefinition{
-				workflowImageHostPolicyDefinition: workflowImageHostPolicyDefinition{name: "TITLE"},
-				result:                            test.result,
-				calls:                             &calls,
+				name:   "TITLE",
+				result: test.result,
+				calls:  &calls,
 			}
 			registry := trackers.NewRegistry()
-			validation := trackers.WithLanguageAssessment(trackers.NoExtraValidationPolicy("title-test-v1"), titleSearchTestFailures)
+			validation := trackers.WithLanguageAssessment(trackers.NoExtraValidationPolicy("title-test-v1"), func(subject api.TrackerValidationSubject) []api.RuleFailure {
+				if !subject.Internal || subject.PersonalRelease {
+					t.Error("title-evidence reevaluation lost internal status or the explicit personal opt-out")
+				}
+				return titleSearchTestFailures(subject)
+			})
 			if err := registry.RegisterDescriptor(trackers.Descriptor{
 				Name:       "TITLE",
 				Definition: definition,
@@ -117,12 +123,18 @@ func TestWorkflowTitleSearchDecisionsAndChangedEvidence(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			subject := api.UploadSubject{SourcePath: filepath.Join(t.TempDir(), "Example.mkv"), LanguageFacts: api.LanguageFacts{
-				OriginalLanguages:  []string{"Japanese"},
-				ProgrammeLanguages: []string{"Japanese"},
-				AudioStatus:        api.MetadataEvidenceStatusComplete,
-				SubtitleStatus:     api.MetadataEvidenceStatusComplete,
-			}}
+			personal := false
+			subject := api.UploadSubject{
+				SourcePath:              filepath.Join(t.TempDir(), "Example.mkv"),
+				Tag:                     "GRP",
+				PersonalReleaseOverride: &personal,
+				LanguageFacts: api.LanguageFacts{
+					OriginalLanguages:  []string{"Japanese"},
+					ProgrammeLanguages: []string{"Japanese"},
+					AudioStatus:        api.MetadataEvidenceStatusComplete,
+					SubtitleStatus:     api.MetadataEvidenceStatusComplete,
+				},
+			}
 			subject.Identity = api.ExternalIdentity{
 				SourcePath: subject.SourcePath,
 				Generation: 1,
@@ -145,6 +157,12 @@ func TestWorkflowTitleSearchDecisionsAndChangedEvidence(t *testing.T) {
 			}
 			initial := api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{projection}}
 			builder := workflowPreflightBuilder{
+				config: config.Config{Trackers: config.TrackersConfig{Trackers: map[string]config.TrackerConfig{
+					"TITLE": {
+						InternalGroups:        config.CSVList{"GRP"},
+						PersonalReleaseGroups: config.CSVList{"GRP"},
+					},
+				}}},
 				auth:     workflowPreflightAuthFake{},
 				registry: registry,
 				logger:   api.NopLogger{},
@@ -308,9 +326,9 @@ func TestTitleSearchSubtitleInspectionChangesEvidence(t *testing.T) {
 	rows := []api.DupeEntry{{ID: "one", EnglishSubtitlesKnown: true}, {ID: "two", EnglishSubtitlesKnown: true}}
 	complete := dupe.SearchEvidence{Complete: true, WorkScope: dupe.WorkScopeProviderID}
 	definition := &titleSearchTestDefinition{
-		workflowImageHostPolicyDefinition: workflowImageHostPolicyDefinition{name: "TITLE"},
-		result:                            dupe.ResolvedWithSearch(rows, nil, complete),
-		calls:                             &calls,
+		name:   "TITLE",
+		result: dupe.ResolvedWithSearch(rows, nil, complete),
+		calls:  &calls,
 	}
 	registry := trackers.NewRegistry()
 	if err := registry.RegisterDescriptor(trackers.Descriptor{Name: "TITLE", Definition: definition}); err != nil {
@@ -350,7 +368,7 @@ func TestTitleSearchRetainsFinalNameBoundReviews(t *testing.T) {
 		t.Run(finalName, func(t *testing.T) {
 			calls := 0
 			definition := &titleSearchTestDefinition{
-				workflowImageHostPolicyDefinition: workflowImageHostPolicyDefinition{name: "TITLE"},
+				name: "TITLE",
 				result: dupe.ResolvedWithSearch(
 					nil,
 					nil,
@@ -423,5 +441,53 @@ func TestTitleSearchRetainsFinalNameBoundReviews(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTitleSearchRetainsRequiredDiagnosticQuestionnaire(t *testing.T) {
+	calls := 0
+	definition := &titleSearchTestDefinition{
+		name:   "TITLE",
+		result: dupe.ResolvedWithSearch(nil, nil, dupe.SearchEvidence{Complete: true, WorkScope: dupe.WorkScopeProviderID}),
+		calls:  &calls,
+	}
+	registry := trackers.NewRegistry()
+	validation := trackers.WithLanguageAssessment(trackers.NoExtraValidationPolicy("required-input-test"), func(api.TrackerValidationSubject) []api.RuleFailure {
+		return []api.RuleFailure{{
+			Rule:        "policy",
+			Reason:      "policy restriction",
+			Disposition: api.RuleDispositionStrict,
+			DebugBypass: true,
+		}}
+	})
+	if err := registry.RegisterDescriptor(trackers.Descriptor{
+		Name:       "TITLE",
+		Definition: definition,
+		Validation: validation,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	initial := api.TrackerReleaseProjectionSet{
+		ExecutionMode: api.WorkflowExecutionModeDebug,
+		Projections: []api.TrackerReleaseProjection{{
+			TrackerID:       "TITLE",
+			Readiness:       api.ReadinessStatusBlocked,
+			RequiredActions: []api.RequiredAction{{Kind: api.RequiredActionAnswerQuestionnaire, TrackerID: "TITLE"}},
+			Questionnaire:   []api.TrackerQuestionnaireRequirement{{Key: "exception_note", Required: true}},
+		}},
+	}
+	builder := workflowPreflightBuilder{registry: registry, logger: api.NopLogger{}}
+	_, got, err := builder.assessTitleSearchRules(t.Context(), api.UploadSubject{Identity: api.ExternalIdentity{
+		SourcePath: filepath.Join(t.TempDir(), "example.mkv"),
+		Generation: 1,
+		TMDBID:     123,
+		Category:   api.CanonicalCategoryMovie,
+	}}, initial, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := got.Projections[0]
+	if calls != 1 || projection.DiagnosticReady || projection.UploadReady || len(projection.Questionnaire) != 1 || !slices.ContainsFunc(projection.RequiredActions, func(action api.RequiredAction) bool { return action.Kind == api.RequiredActionAnswerQuestionnaire }) {
+		t.Fatalf("title evidence removed required construction input: %+v calls=%d", projection, calls)
 	}
 }

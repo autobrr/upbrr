@@ -22,9 +22,9 @@ Display names may differ from imported configuration keys. Keys, saved values an
 | **Import** | Replaces persisted settings with an imported Python, YAML, or JSON configuration after warning. |
 | **Save**   | Validates edits and activates them when current operations have safely finished.                |
 
-Invalid configuration is rejected without replacing the active runtime. If an environment variable overrides a field, the stored value can save successfully while the environment value remains active.
+Save results appear below the configuration actions, above the settings sections. Invalid configuration is rejected without replacing the active runtime. If an environment variable overrides a field, the stored value can save successfully while the environment value remains active.
 
-A **Pending** save is not active yet. The Settings page checks for activation when opened and keeps checking while the save is pending. Another save while activation is pending returns busy and preserves your draft. If activation fails, the previous settings remain active; correct the settings and save again. Pending and failed status survive a restart.
+A **Pending** save is not active yet. The Settings page checks for activation when opened and keeps checking while the save is pending. Another save while activation is pending returns busy and preserves your draft. If activation fails, the previous settings remain active; correct the settings and save again. Pending and failed status survive a restart. To diagnose a deferred save, look for `settings activation:` in [Logging](../logging.md). The target generation and queue time connect the queued save to any conflict and its eventual outcome, without revealing settings values. Queued and applied details are logged at DEBUG; conflicts and failed activations are logged at WARN.
 
 Saving the same effective settings does not restart work. Documented compatibility-only controls still save and export, but changing only those controls does not rebuild the runtime or invalidate workflow stages. Active setting changes invalidate the affected stages, while compatible media and confirmed upload records remain available.
 
@@ -36,7 +36,7 @@ Export the current configuration first. Import replaces the configuration stored
 
 ## Test a connection
 
-Select **Test connection** beside an integration or configured instance to check the current form values without saving them. An unchanged `[REDACTED]` value uses its preserved secret; an edited credential is tested immediately. The request runs on the server with the integration's applicable proxy and TLS settings.
+Where offered, select **Test connection** beside an integration or configured instance to check the current form values without saving them. Torrent-client checks are available for qBittorrent/qui entries; watch-folder entries have no test button. An unchanged `[REDACTED]` value uses its preserved secret; an edited credential is tested immediately. The request runs on the server with the integration's applicable proxy and TLS settings.
 
 Wait for the result beside the button. Other instances can be tested independently. Editing the tested fields clears their result and cancels a pending test. Requests have a ten-second timeout; a denied response can also indicate account permissions, IP restrictions, or proxy access.
 

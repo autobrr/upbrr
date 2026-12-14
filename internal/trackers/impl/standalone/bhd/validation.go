@@ -14,7 +14,7 @@ import (
 
 func validationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.WithLanguageAssessment(trackers.ValidationPolicyBinding{
-		ID:    "standalone-bhd-constructibility-v7",
+		ID:    "standalone-bhd-constructibility-v8",
 		Check: checkRequirements,
 	}, languageAssessment)
 }

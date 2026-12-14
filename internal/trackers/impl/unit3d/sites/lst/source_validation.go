@@ -14,15 +14,16 @@ import (
 func sourceQuestionKey(subject api.TrackerValidationSubject, key string) string {
 	subject = primaryTechnicalSubject(subject)
 	fingerprint, _ := api.CanonicalWorkflowFingerprint(struct {
-		Resolution, Encoder, Codec string
-		Season, Episode            int
-		Pack                       bool
-		HasEncodeSettings          bool
-		Features                   []api.ReleaseFeature
-		Assessments                api.ReleaseAssessments
-		Files                      api.MediaFileFacts
-		Provider                   api.SourceScopedMetadata
-	}{subject.Release.Resolution, subject.VideoEncoder, subject.VideoCodec, subject.SeasonInt, subject.EpisodeInt, subject.TVPack, subject.HasEncodeSettings, subject.ReleaseFeatures, subject.Assessments, subject.MediaFileFacts, subject.ProviderMetadata})
+		Resolution, Encoder, Codec, Part string
+		Season, Episode                  int
+		Pack                             bool
+		AnimeKnown, Anime                bool
+		HasEncodeSettings                bool
+		Features                         []api.ReleaseFeature
+		Assessments                      api.ReleaseAssessments
+		Files                            api.MediaFileFacts
+		Provider                         api.SourceScopedMetadata
+	}{subject.Release.Resolution, subject.VideoEncoder, subject.VideoCodec, strings.TrimSpace(subject.EpisodeCoverage.Part), subject.SeasonInt, subject.EpisodeInt, subject.TVPack, subject.AnimeKnown, subject.Anime, subject.HasEncodeSettings, subject.ReleaseFeatures, subject.Assessments, subject.MediaFileFacts, subject.ProviderMetadata})
 	return trackers.LanguageQuestionKey(subject, key+"_"+string(fingerprint))
 }
 
@@ -71,6 +72,17 @@ func endedLSTSeries(subject api.TrackerValidationSubject) bool {
 		metadata.TVmaze != nil && strings.EqualFold(metadata.TVmaze.Status, "Ended")
 }
 
+func sourceResourcePrefix(file api.MediaFileFact) string {
+	switch {
+	case file.ResourceID != "":
+		return "Resource " + file.ResourceID + ": "
+	case file.Primary:
+		return "Primary video: "
+	default:
+		return "Unidentified resource: "
+	}
+}
+
 func sourceValidationFailures(subject api.TrackerValidationSubject) []api.RuleFailure {
 	subject = primaryTechnicalSubject(subject)
 	var failures []api.RuleFailure
@@ -91,21 +103,36 @@ func sourceValidationFailures(subject api.TrackerValidationSubject) []api.RuleFa
 		if prohibitedLSTSource(file.Source) {
 			add(
 				"resource_prohibited_source",
-				"Resource "+file.ResourceID+": the established source is not permitted",
+				sourceResourcePrefix(file)+"the established source is not permitted",
 				api.MetadataEvidenceStatusComplete,
 				api.RuleDispositionStrict,
 			)
 		}
 	}
-	if subject.Identity.Category == api.CanonicalCategoryTV && subject.EpisodeInt > 0 && !subject.TVPack {
-		if endedLSTSeries(subject) {
+	partialSeason := strings.TrimSpace(subject.EpisodeCoverage.Part) != ""
+	if subject.Identity.Category == api.CanonicalCategoryTV &&
+		!subject.EpisodeCoverage.CompleteSeason &&
+		(partialSeason || subject.EpisodeInt > 0 && !subject.TVPack) {
+		finale := subject.SeasonFinale
+		switch {
+		case subject.EpisodeCoverage.Status == api.MetadataEvidenceStatusContradictory:
+			add(
+				"episode_season",
+				"Season airing evidence conflicts; verify whether the selected season has finished before uploading an individual episode",
+				api.MetadataEvidenceStatusContradictory,
+				api.RuleDispositionAdvisory,
+			)
+		case subject.SeasonInt > 0 && (finale.Season == 0 || finale.Season == subject.SeasonInt) &&
+			(finale.Status == api.MetadataEvidenceStatusContradictory || finale.Status == api.MetadataEvidenceStatusComplete && finale.Episode > 0):
+			// The shared post-finale rule owns known and conflicting finale evidence.
+		case endedLSTSeries(subject):
 			add(
 				"finished_season_episode",
 				"The series has ended; upload a season pack instead of an individual episode",
 				api.MetadataEvidenceStatusComplete,
 				api.RuleDispositionWaivable,
 			)
-		} else {
+		default:
 			add(
 				"episode_season",
 				"Check the selected season's airing schedule before uploading an individual episode; current evidence does not establish that the season has finished",
@@ -165,14 +192,32 @@ func sourceValidationFailures(subject api.TrackerValidationSubject) []api.RuleFa
 				api.RuleDispositionWaivable,
 			)
 		}
-		if (lstBelowHD(resolution) || resolution == "720p") &&
-			(encoder == "x265" || encoder == "av1" || slices.Contains([]string{"h.265", "hevc", "av1"}, strings.ToLower(codec))) {
+		isAV1 := encoder == "av1" || strings.EqualFold(strings.TrimSpace(codec), "av1")
+		belowOr720 := lstBelowHD(resolution) || resolution == "720p"
+		if belowOr720 &&
+			(encoder == "x265" || isAV1 || slices.Contains([]string{"h.265", "hevc"}, strings.ToLower(codec))) {
 			add(
 				prefix+"encode_resolution_codec",
 				resource+"The inspected encode is 720p or below and requires x264",
 				api.MetadataEvidenceStatusComplete,
 				api.RuleDispositionWaivable,
 			)
+		} else if !belowOr720 && isAV1 {
+			if !subject.AnimeKnown {
+				add(
+					prefix+"encode_av1_anime_evidence",
+					resource+"AV1 encodes are reserved for anime titles; anime classification is unresolved",
+					api.MetadataEvidenceStatusPartial,
+					api.RuleDispositionAdvisory,
+				)
+			} else if !subject.Anime {
+				add(
+					prefix+"encode_av1_anime",
+					resource+"AV1 encodes are reserved for anime titles only",
+					api.MetadataEvidenceStatusComplete,
+					api.RuleDispositionWaivable,
+				)
+			}
 		}
 		if resolution == "" {
 			add(prefix+"encode_resolution_evidence", resource+"Encode resolution is unresolved", api.MetadataEvidenceStatusPartial, api.RuleDispositionAdvisory)
@@ -208,9 +253,10 @@ func sourceValidationFailures(subject api.TrackerValidationSubject) []api.RuleFa
 		}
 		for _, file := range subject.MediaFileFacts.Files {
 			if !singleLegacyContainerCandidate(containerFileSubject(subject, file)) {
+				resource := sourceResourcePrefix(file)
 				inspectEncode(
 					"resource_",
-					"Resource "+file.ResourceID+": ",
+					resource,
 					file.Resolution,
 					file.VideoEncoder,
 					file.VideoCodec,
@@ -225,21 +271,21 @@ func sourceValidationFailures(subject api.TrackerValidationSubject) []api.RuleFa
 				case api.VideoRateControlMultiPassVBR:
 					add(
 						"resource_encode_rate_control",
-						"Resource "+file.ResourceID+": settings report a final statistics-reading VBR pass, but do not establish the total pass count",
+						resource+"settings report a final statistics-reading VBR pass, but do not establish the total pass count",
 						api.MetadataEvidenceStatusPartial,
 						api.RuleDispositionAdvisory,
 					)
 				case api.VideoRateControlABR, api.VideoRateControlCBR, api.VideoRateControlCQP:
 					add(
 						"resource_encode_rate_control",
-						"Resource "+file.ResourceID+": encoder settings explicitly report "+string(file.RateControl)+" rate control; use CRF or two-pass VBR",
+						resource+"encoder settings explicitly report "+string(file.RateControl)+" rate control; use CRF or two-pass VBR",
 						api.MetadataEvidenceStatusComplete,
 						api.RuleDispositionWaivable,
 					)
 				default:
 					add(
 						"resource_encode_rate_control",
-						"Resource "+file.ResourceID+": rate control is not established by the inspected encoder settings; a generic VBR label does not prove CRF or two-pass encoding",
+						resource+"rate control is not established by the inspected encoder settings; a generic VBR label does not prove CRF or two-pass encoding",
 						api.MetadataEvidenceStatusPartial,
 						api.RuleDispositionAdvisory,
 					)

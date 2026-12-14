@@ -285,7 +285,7 @@ func TestPTPRemuxDefaultFlagEvidenceAndWaiver(t *testing.T) {
 			}
 			subject = ptpRemuxSubject(subject)
 			failures := ptpRemuxLanguageFailures(subject)
-			if tc.multilingual && ptpPrimaryProgrammeLanguage(subject.LanguageFacts) != "" {
+			if tc.multilingual && ptpPrimaryProgrammeLanguage(subject.LanguageFacts, trackers.ProgrammeLanguageStatus(subject)) != "" {
 				t.Fatal("default-track evidence invented a primary language")
 			}
 			if tc.outcome == "" {

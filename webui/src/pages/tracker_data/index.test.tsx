@@ -13,6 +13,7 @@ describe("TrackerDataPage", () => {
     const facet = {
       view: {
         sourceDraft: "",
+        sourceLookupURL: "",
         selectedSource: "",
         status: "idle",
         error: "",

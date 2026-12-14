@@ -2819,12 +2819,14 @@ func TestModuleDurableOperationProgressDoesNotAdvanceWorkflowRevision(t *testing
 		t.Fatalf("substep replaced aggregate stage order: %#v", progress)
 	}
 	if !slices.ContainsFunc(progress.Items, func(item api.WorkflowOperationItem) bool {
-		return item.Kind == "preparation_substep" && item.Phase == "media_facts" && item.Completed == 7 && item.Total == 100 && strings.Contains(item.Message, "10s elapsed")
+		return item.Kind == "preparation_substep" && item.Phase == "media_facts" && item.Completed == 7 && item.Total == 100 &&
+			strings.Contains(item.Message, "10s elapsed")
 	}) {
 		t.Fatalf("substep lost in durable operation: %#v", progress.Items)
 	}
 	if !slices.ContainsFunc(progress.Items, func(item api.WorkflowOperationItem) bool {
-		return item.Kind == "bluray_detail" && item.BlurayCandidate != nil && item.BlurayCandidate.ReleaseID == "101" && item.BlurayCandidate.ReleaseDate == "2026-01-02"
+		return item.Kind == "bluray_detail" && item.BlurayCandidate != nil && item.BlurayCandidate.ReleaseID == "101" &&
+			item.BlurayCandidate.ReleaseDate == "2026-01-02"
 	}) {
 		t.Fatal("progressive candidate details were not retained with the operation")
 	}
@@ -3970,7 +3972,16 @@ func TestModuleMediaMutationUsesOpaqueIDsAndInvalidatesDownstream(t *testing.T) 
 	if _, err := module.MediaArtifact(context.Background(), testOwnerID, mutated.Workflow.ID, mediaRef, "artifact-1"); !errors.Is(err, ErrRevisionConflict) {
 		t.Fatalf("stale media read error = %v, want revision conflict", err)
 	}
-	if _, err := module.MediaArtifact(context.Background(), "different-owner", mutated.Workflow.ID, *mutated.Workflow.Media, "artifact-1"); !errors.Is(err, ErrWorkflowNotFound) {
+	if _, err := module.MediaArtifact(
+		context.Background(),
+		"different-owner",
+		mutated.Workflow.ID,
+		*mutated.Workflow.Media,
+		"artifact-1",
+	); !errors.Is(
+		err,
+		ErrWorkflowNotFound,
+	) {
 		t.Fatalf("foreign-owner media read error = %v, want not found", err)
 	}
 
@@ -4500,6 +4511,103 @@ func TestRefreshMutatedMediaStatusRequiresHostedScreenshotsPerTracker(t *testing
 	}
 }
 
+func TestRefreshMutatedMediaStatusAcceptsLocalScreenshotsForLocalOnlyTrackers(t *testing.T) {
+	t.Parallel()
+
+	projections := make([]api.TrackerReleaseProjection, 1, 2)
+	projections[0] = api.TrackerReleaseProjection{
+		TrackerID: "LOCAL",
+		Artifacts: api.TrackerArtifactRequirements{ScreenshotCount: 2, LocalScreenshotsOnly: true},
+	}
+	snapshot := api.MediaArtifactSet{
+		ImageRequirementsPrepared: true,
+		Artifacts: []api.MediaArtifact{
+			{
+				ID:       "screen-1",
+				Kind:     api.MediaArtifactScreenshot,
+				Purpose:  api.ScreenshotPurposeFinal,
+				Selected: true,
+			},
+			{
+				ID:       "screen-2",
+				Kind:     api.MediaArtifactScreenshot,
+				Purpose:  api.ScreenshotPurposeFinal,
+				Selected: true,
+			},
+		},
+	}
+	refreshMutatedMediaStatus(&snapshot, projections, projections)
+	if snapshot.Status != api.StageStatusCompleted || len(snapshot.RequiredActions) != 0 {
+		t.Fatalf("local screenshots did not satisfy local-only requirements: %#v", snapshot)
+	}
+	second := snapshot.Artifacts[1]
+	packCapture := second
+	packCapture.PackMemberID = "member-1"
+	additionalDiscCapture := second
+	additionalDiscCapture.AdditionalDisc = true
+	for _, scopedCapture := range []api.MediaArtifact{packCapture, additionalDiscCapture} {
+		snapshot.Artifacts[1] = scopedCapture
+		refreshMutatedMediaStatus(&snapshot, projections, projections)
+		if snapshot.Status != api.StageStatusBlocked {
+			t.Errorf("a tracker-scoped capture satisfied the local minimum: %#v", scopedCapture)
+		}
+	}
+	snapshot.Artifacts[1] = second
+	snapshot.Artifacts[1].Selected = false
+	refreshMutatedMediaStatus(&snapshot, projections, projections)
+	if snapshot.Status != api.StageStatusBlocked {
+		t.Fatalf("one selected screenshot satisfied the local minimum of two: %#v", snapshot)
+	}
+	const localPrompt = "Capture or select more local final screenshots before upload (1 of 2 required)."
+	if len(snapshot.RequiredActions) != 1 || snapshot.RequiredActions[0].Kind != api.RequiredActionProvideTrackerInput ||
+		snapshot.RequiredActions[0].Prompt != localPrompt {
+		t.Fatalf("local screenshot requirement returned actions %#v, want %q", snapshot.RequiredActions, localPrompt)
+	}
+	snapshot.Artifacts[1].Selected = true
+	snapshot.Artifacts[1].Purpose = api.ScreenshotPurposePreview
+	for _, prepared := range []bool{false, true} {
+		for _, skipped := range []bool{false, true} {
+			snapshot.ImageRequirementsPrepared = prepared
+			snapshot.ImageHostUploadSkipped = skipped
+			refreshMutatedMediaStatus(&snapshot, projections, projections)
+			if snapshot.Status != api.StageStatusBlocked {
+				t.Fatalf("preview satisfied local minimum with prepared=%t skipped=%t: %#v", prepared, skipped, snapshot)
+			}
+		}
+	}
+	snapshot.ImageHostUploadSkipped = false
+	snapshot.Artifacts[1].Purpose = api.ScreenshotPurposeFinal
+	snapshot.Artifacts[1].SourceUnavailable = true
+	refreshMutatedMediaStatus(&snapshot, projections, projections)
+	if snapshot.Status != api.StageStatusBlocked {
+		t.Fatalf("missing local screenshot satisfied the minimum: %#v", snapshot)
+	}
+	hosted := api.MediaArtifact{
+		ID:       "hosted-screen",
+		Kind:     api.MediaArtifactHostedImage,
+		Purpose:  api.ScreenshotPurposeFinal,
+		Source:   string(snapshot.Artifacts[1].ID),
+		Selected: true,
+	}
+	hostedProjection := api.TrackerReleaseProjection{
+		TrackerID: "HOSTED",
+		Artifacts: api.TrackerArtifactRequirements{ScreenshotCount: 1},
+	}
+	snapshot.Artifacts = append(snapshot.Artifacts, hosted)
+	snapshot.HostAttempts = []api.HostedImageAttempt{{TrackerIDs: []api.TrackerID{"HOSTED"}, Results: []api.MediaArtifact{hosted}}}
+	refreshMutatedMediaStatus(&snapshot, []api.TrackerReleaseProjection{hostedProjection}, projections)
+	if snapshot.Status != api.StageStatusCompleted {
+		t.Fatalf("a usable hosted link was blocked by its missing local source: %#v", snapshot)
+	}
+	snapshot.Artifacts[1].SourceUnavailable = false
+	snapshot.HostAttempts = nil
+	projections = append(projections, hostedProjection)
+	refreshMutatedMediaStatus(&snapshot, projections, projections)
+	if snapshot.Status != api.StageStatusBlocked {
+		t.Fatalf("local-only selection waived another tracker's hosted minimum: %#v", snapshot)
+	}
+}
+
 func TestRefreshMutatedMediaStatusExcludesOnlyTrackerScopedHostFailures(t *testing.T) {
 	t.Parallel()
 
@@ -4694,6 +4802,49 @@ func TestRefreshMutatedMediaStatusExcludesOnlyTrackerScopedHostFailures(t *testi
 	}
 }
 
+func TestRefreshMutatedMediaStatusIgnoresObsoleteLocalImageHostFailure(t *testing.T) {
+	t.Parallel()
+
+	projections := []api.TrackerReleaseProjection{{
+		TrackerID: "LOCAL",
+		Artifacts: api.TrackerArtifactRequirements{ScreenshotCount: 1, LocalScreenshotsOnly: true},
+	}}
+	retainedFailure := api.WorkflowFailure{
+		TrackerID: "local",
+		Failure: api.OperationFailure{
+			Operation: api.OperationKindImageHosting,
+			Code:      api.OperationFailureImageHostUnavailable,
+		},
+	}
+	snapshot := api.MediaArtifactSet{
+		ImageRequirementsPrepared: true,
+		Artifacts: []api.MediaArtifact{{
+			ID:       "local-screen",
+			Kind:     api.MediaArtifactScreenshot,
+			Purpose:  api.ScreenshotPurposeFinal,
+			Selected: true,
+		}},
+		Failures: []api.WorkflowFailure{retainedFailure},
+	}
+	refreshMutatedMediaStatus(&snapshot, projections, projections)
+	if snapshot.Status != api.StageStatusCompleted || len(snapshot.Failures) != 0 {
+		t.Fatalf("obsolete local image hosting failure blocked media readiness: %#v", snapshot)
+	}
+	retainedFailure.TrackerID = ""
+	snapshot.Failures = []api.WorkflowFailure{retainedFailure}
+	refreshMutatedMediaStatus(&snapshot, projections, projections)
+	if snapshot.Status != api.StageStatusBlocked {
+		t.Fatalf("unscoped hosting failure did not block media readiness: %#v", snapshot)
+	}
+	retainedFailure.TrackerID = "LOCAL"
+	retainedFailure.Failure.Code = api.OperationFailureUnknownOutcome
+	snapshot.Failures = []api.WorkflowFailure{retainedFailure}
+	refreshMutatedMediaStatus(&snapshot, projections, projections)
+	if snapshot.Status != api.StageStatusBlocked {
+		t.Fatalf("unknown local hosting outcome did not block media readiness: %#v", snapshot)
+	}
+}
+
 func waitForWorkflowOperation(
 	t *testing.T,
 	module *Module,
@@ -4727,14 +4878,30 @@ func TestModuleCancelWorkflowClearsAuthorityAndIsIdempotent(t *testing.T) {
 		ExpectedRevision: created.Workflow.Revision,
 		Input:            api.PrepareInput{SourcePath: "C:\\releases\\Example.Release.2026.1080p-GRP"},
 	})
-	if err := module.private.Put(
-		testOwnerID,
-		prepared.Workflow.ID,
-		"retained-authority",
-		"private",
-		time.Date(2026, time.July, 20, 13, 0, 0, 0, time.UTC),
-	); err != nil {
-		t.Fatalf("retain private authority: %v", err)
+	state, err := module.repository.Load(t.Context(), testOwnerID, prepared.Workflow.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingImport := api.WorkflowResourceRef{ID: "pending-comparison-import"}
+	state.Composite = &compositeUploadSession{ManualMedia: compositeUploadManualMedia{
+		Comparisons: &api.ComparisonInstructions{Attachments: []api.MediaAttachment{{Resource: pendingImport}}},
+	}}
+	state.ComparisonMedia = &api.MediaArtifactSetRef{ID: "retained-comparison", Revision: 1}
+	if err := module.saveCompositeMetadata(t.Context(), testOwnerID, &state); err != nil {
+		t.Fatal(err)
+	}
+	prepared.Workflow.Revision = state.Workflow.Revision
+	retainedIDs := []string{"retained-authority", stagedMediaPrivateResourceID(pendingImport.ID), mediaPrivateResourceID(state.ComparisonMedia.ID)}
+	for _, resourceID := range retainedIDs {
+		if err := module.private.Put(
+			testOwnerID,
+			prepared.Workflow.ID,
+			resourceID,
+			"private",
+			time.Date(2026, time.July, 20, 13, 0, 0, 0, time.UTC),
+		); err != nil {
+			t.Fatalf("retain private authority: %v", err)
+		}
 	}
 	command := CancelWorkflowCommand{
 		WorkflowID:       prepared.Workflow.ID,
@@ -4746,19 +4913,25 @@ func TestModuleCancelWorkflowClearsAuthorityAndIsIdempotent(t *testing.T) {
 	if canceled.Workflow.Status != api.WorkflowStatusCanceled || canceled.Workflow.Release != nil {
 		t.Fatalf("canceled workflow = %#v", canceled.Workflow)
 	}
-	if _, err := module.private.Get(
-		testOwnerID,
-		prepared.Workflow.ID,
-		"retained-authority",
-		time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC),
-	); !errors.Is(err, ErrPrivateResourceUnavailable) {
-		t.Fatalf("canceled private authority error = %v, want %v", err, ErrPrivateResourceUnavailable)
+	state, err = module.repository.Load(t.Context(), testOwnerID, canceled.Workflow.ID)
+	if err != nil || state.ComparisonMedia != nil {
+		t.Fatalf("cancellation retained comparison intent: %v", err)
+	}
+	for _, resourceID := range retainedIDs {
+		if _, err := module.private.Get(
+			testOwnerID,
+			prepared.Workflow.ID,
+			resourceID,
+			time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC),
+		); !errors.Is(err, ErrPrivateResourceUnavailable) {
+			t.Fatalf("canceled private authority error = %v, want %v", err, ErrPrivateResourceUnavailable)
+		}
 	}
 	retried := executeCommand(t, module, command)
 	if retried.Workflow.Revision != canceled.Workflow.Revision || retried.Workflow.Status != api.WorkflowStatusCanceled {
 		t.Fatalf("cancel retry = %#v, want revision %d", retried.Workflow, canceled.Workflow.Revision)
 	}
-	_, err := module.Execute(context.Background(), testOwnerID, CancelWorkflowCommand{
+	_, err = module.Execute(context.Background(), testOwnerID, CancelWorkflowCommand{
 		WorkflowID:       canceled.Workflow.ID,
 		ExpectedRevision: canceled.Workflow.Revision,
 		Reason:           "second cancellation",
@@ -4781,7 +4954,12 @@ func TestModuleCancelWorkflowRetriesFailedPrivateResourceInvalidation(t *testing
 		Reason:           "operator request",
 		IdempotencyKey:   "cancel-invalidation-retry",
 	}
-	if _, err := module.execute(t.Context(), testOwnerID, command); err == nil || !strings.Contains(err.Error(), "synthetic private resource invalidation failure") {
+	if _, err := module.execute(
+		t.Context(),
+		testOwnerID,
+		command,
+	); err == nil ||
+		!strings.Contains(err.Error(), "synthetic private resource invalidation failure") {
 		t.Fatalf("cancel invalidation error = %v", err)
 	}
 	state, err := repository.Load(t.Context(), testOwnerID, created.Workflow.ID)
@@ -5139,7 +5317,8 @@ func TestResolveProjectionRuleAuthorizationReprojectsWithExactServerAuthority(t 
 	})
 	projection := result.Projections.Projections[0]
 	if result.Workflow.Status != api.WorkflowStatusBlocked || len(result.Workflow.RequiredActions) != 2 || result.Workflow.RequiredActions[0].Status != api.RequiredActionStatusResolved ||
-		projection.Readiness != api.ReadinessStatusReady || !projection.UploadReady ||
+		projection.Readiness != api.ReadinessStatusReady ||
+		!projection.UploadReady ||
 		projection.RuleAuthorizationFingerprint != waivableFingerprint {
 		t.Fatalf(
 			"resolved rule authorization: status=%s actions=%#v projection=%#v",
@@ -5568,7 +5747,13 @@ func TestResolveImageHostingReconciliationInvalidatesMissingPrivateMedia(t *test
 				}
 			}
 			if tc.available {
-				if err := module.private.Put(testOwnerID, workflowID, dupePrivateResourceID(state.Workflow.Dupes.ID), "current evidence", now.Add(time.Hour)); err != nil {
+				if err := module.private.Put(
+					testOwnerID,
+					workflowID,
+					dupePrivateResourceID(state.Workflow.Dupes.ID),
+					"current evidence",
+					now.Add(time.Hour),
+				); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -5933,8 +6118,13 @@ func TestUploadDryRunReportsPreserveLateQuestionnaireAndRecoveryAction(t *testin
 		t.Fatal("report shares questionnaire options")
 	}
 	module, _ := newTestModule(t, testPreparer())
-	actions, err := module.stampUploadPlanActions(api.UploadPlan{Trackers: []api.UploadPlanTracker{tracker}, ExpiresAt: time.Now().Add(time.Hour)}, 2, time.Now())
-	if err != nil || len(actions) != 1 || actions[0].Kind != api.RequiredActionAnswerQuestionnaire || actions[0].TrackerID != "SPD" || actions[0].Status != api.RequiredActionStatusPending {
+	actions, err := module.stampUploadPlanActions(
+		api.UploadPlan{Trackers: []api.UploadPlanTracker{tracker}, ExpiresAt: time.Now().Add(time.Hour)},
+		2,
+		time.Now(),
+	)
+	if err != nil || len(actions) != 1 || actions[0].Kind != api.RequiredActionAnswerQuestionnaire || actions[0].TrackerID != "SPD" ||
+		actions[0].Status != api.RequiredActionStatusPending {
 		t.Fatalf("late questionnaire recovery action=%+v error=%v", actions, err)
 	}
 }
@@ -5981,5 +6171,60 @@ func TestPreparationSubstepCountersDoNotMixWithStageOrder(t *testing.T) {
 	})
 	if status.Completed != 900 || status.Total != 1200 || status.Items[0].Completed != 900 || status.Items[0].Total != 1200 {
 		t.Fatalf("mixed counter units: %#v", status)
+	}
+}
+
+func TestUploadDryRunReportsRetainDiagnosticCheckFailuresWithPayload(t *testing.T) {
+	failure := api.WorkflowFailure{
+		TrackerID: "EXAMPLE",
+		Failure: api.OperationFailure{
+			Code:      api.OperationFailureInvalidInput,
+			Operation: api.OperationKindUploadDryRun,
+			Message:   "Final description rejected",
+			Recovery:  api.OperationRecoveryEditInput,
+		},
+	}
+	for _, injection := range []api.StageStatus{api.StageStatusSkipped, api.StageStatusCompleted} {
+		t.Run(string(injection), func(t *testing.T) {
+			reports := uploadDryRunReports([]api.UploadPlanTracker{{
+				TrackerID:             "EXAMPLE",
+				UploadReleaseName:     "Example",
+				SemanticFingerprint:   testFingerprint(t, "diagnostic-plan"),
+				Status:                api.StageStatusReady,
+				Eligible:              true,
+				ClientInjectionStatus: injection,
+				Fields:                []api.UploadPlanField{{Key: "name", Value: "Example"}},
+				Failures:              []api.WorkflowFailure{failure},
+				Warnings:              []string{"Diagnostic payload only"},
+			}})
+			if len(reports) != 1 || reports[0].Status != api.StageStatusFailed || len(reports[0].Fields) != 1 ||
+				len(reports[0].Failures) != 1 || reports[0].Failures[0] != failure || len(reports[0].Warnings) != 1 {
+				t.Fatalf("diagnostic report lost structured failed check or payload: %#v", reports)
+			}
+			succeeded, failed, skipped, status := reduceUploadDryRunReports(reports)
+			result := api.UploadDryRunResult{
+				ID:               "diagnostic-result",
+				WorkflowID:       "diagnostic-workflow",
+				Revision:         1,
+				ProjectionSet:    api.TrackerReleaseProjectionSetRef{ID: "projections", Revision: 1},
+				Dupes:            api.DupeAssessmentRef{ID: "dupes", Revision: 1},
+				Media:            api.MediaArtifactSetRef{ID: "media", Revision: 1},
+				Descriptions:     api.DescriptionSetRef{ID: "descriptions", Revision: 1},
+				InputFingerprint: testFingerprint(t, "diagnostic-input"),
+				TrackerIDs:       []api.TrackerID{"EXAMPLE"},
+				Reports:          reports,
+				SucceededCount:   succeeded,
+				FailedCount:      failed,
+				SkippedCount:     skipped,
+				Status:           status,
+				CreatedAt:        time.Now().UTC(),
+			}
+			if err := result.Validate(); err != nil {
+				t.Fatalf("diagnostic result cannot be published: %v", err)
+			}
+			if status != api.StageStatusFailed || failed != 1 || succeeded != 0 || skipped != 0 {
+				t.Fatalf("diagnostic outcome: status=%s succeeded=%d failed=%d skipped=%d", status, succeeded, failed, skipped)
+			}
+		})
 	}
 }

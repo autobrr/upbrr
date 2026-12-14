@@ -207,8 +207,9 @@ func lstTestLanguageFacts(original string, programme, subtitles []string) api.La
 			ID:               "subtitle-" + strconv.Itoa(index),
 			Kind:             api.MediaTrackSubtitle,
 			Languages:        []string{language},
-			Default:          index == 0,
+			Default:          index == 0 && original != "English" && !slices.Contains(programme, "English") && language == "English",
 			DefaultKnown:     true,
+			ForcedKnown:      true,
 			StreamOrder:      index + 1,
 			StreamOrderKnown: true,
 		})

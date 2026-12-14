@@ -49,16 +49,10 @@ func Coverage(season int, seasonKnown bool, source string, files []string, inven
 		}
 	}
 	reconcileSeason(source)
-	for _, match := range partPattern.FindAllStringSubmatch(strings.ReplaceAll(filepath.Base(source), "_", "."), -1) {
-		value, err := strconv.Atoi(match[1])
-		if err != nil || value <= 0 {
-			continue
-		}
-		part := "Part." + strconv.Itoa(value)
-		if facts.Part != "" && facts.Part != part {
-			facts.Status = api.MetadataEvidenceStatusContradictory
-		}
-		facts.Part = part
+	var contradictoryPart bool
+	facts.Part, contradictoryPart = SourcePart(source)
+	if contradictoryPart {
+		facts.Status = api.MetadataEvidenceStatusContradictory
 	}
 	sourceMembers, sourceStatus := coverageMembers(observedSeason, filepath.Base(source))
 	if facts.Part == "" && len(sourceMembers) > 1 && sourceStatus != api.MetadataEvidenceStatusContradictory {
@@ -129,6 +123,23 @@ func Coverage(season int, seasonKnown bool, source string, files []string, inven
 		}
 	}
 	return facts
+}
+
+// SourcePart reads a literal source part label without deriving episode membership.
+// Conflicting part labels are reported separately.
+func SourcePart(source string) (part string, contradictory bool) {
+	for _, match := range partPattern.FindAllStringSubmatch(strings.ReplaceAll(filepath.Base(source), "_", "."), -1) {
+		value, err := strconv.Atoi(match[1])
+		if err != nil || value <= 0 {
+			continue
+		}
+		label := "Part." + strconv.Itoa(value)
+		if part != "" && part != label {
+			contradictory = true
+		}
+		part = label
+	}
+	return part, contradictory
 }
 
 func coverageMembers(season int, name string) ([]int, api.MetadataEvidenceStatus) {

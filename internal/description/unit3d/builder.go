@@ -6,10 +6,13 @@ package unit3d
 import (
 	"context"
 	"fmt"
+	"html"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,11 +26,14 @@ import (
 
 const uaSignatureText = "Uploaded by upbrr"
 const uaSignatureLink = "https://github.com/autobrr/upbrr"
+
+// DefaultSignature is the attribution footer appended by the Unit3D composer.
+const DefaultSignature = "[right][url=" + uaSignatureLink + "][size=4]" + uaSignatureText + "[/size][/url][/right]"
+
 const dvdVOBMediaInfoHeader = "[spoiler=VOB MediaInfo][code]"
 const dvdVOBMediaInfoFooter = "[/code][/spoiler]"
 
-var collapseNewlines = regexp.MustCompile(`\n{3,}`)
-var bbcodeImageTag = regexp.MustCompile(`(?is)\[img(?:=[^\]]*)?\](.*?)\[/img\]`)
+var bbcodeImageTag = regexp.MustCompile(`(?is)\[img(?:[=\s][^\]]*)?\](.*?)\[/img\]`)
 
 var unit3DBotSignatureTag = regexp.MustCompile(
 	`(?is)(?:\[(?:center|right|align=right)\]\s*(?:\[img=\d+\]https://blutopia\.xyz/favicon\.ico\[/img\]\s*)?\[b\]?Uploaded\s+Using\s+\[url=https://github\.com/HDInnovations/UNIT3D\]UNIT3D\[/url\]\s+Auto\s+Uploader\[/b\]?(?:\s*\[img=\d+\]https://blutopia\.xyz/favicon\.ico\[/img\])?\s*\[/(?:center|right|align)\])|(?:\[center\]\s*\[url=https://github\.com/z-ink/uploadrr\]\[img=\d+\]https://i\.ibb\.co/2NVWb0c/uploadrr\.webp\[/img\]\[/url\]\s*\[/center\])|(?:\[center\]\s*\[url=https://github\.com/edge20200/Only-Uploader\]Powered\s+by\s+Only-Uploader\[/url\]\s*\[/center\])|(?:\[center\]\s*\[url=/torrents\?perPage=\d+&name=[^\]]*\]\s*\[/url\]\s*\[/center\])|(?:\[center\]\s*(?:\[b\]\s*(?:\[size=\d+\])?brush(?:\[/size\])?\s*\[/b\]\s*)?This is an internal release which was first released exclusively on Aither\.\s*Cheers to all the Aither(?:\s+users)?\s*\[/center\])|(?:\[(?:center|right|align=right)\]\s*(?:\[url=[^\]]+\]\s*)?(?:\[size=[^\]]+\]\s*)?(?:Created by(?:\s+[^[]*?)?\s*Upload Assistant(?:\s+v?\d+(?:\.\d+)*)?|Shared\s+with\s+Upload-Assistant\s+v\d+(?:\.\d+)*\s+\(fork\))(?:\s*\[/size\])?(?:\s*\[/url\])?\s*\[/(?:center|right|align)\])`,
@@ -36,6 +42,9 @@ var unit3DEmptyCenterTag = regexp.MustCompile(`(?is)\[center\]\s*\[/center\]`)
 var unit3DAlignBlockTag = regexp.MustCompile(`(?is)\[align=(center|left|right)\](.*?)\[/align\]`)
 var unit3DWrapperBlockTag = regexp.MustCompile(`(?is)\[(center|align=(?:center|left|right))\](.*?)\[/(center|align)\]`)
 var unit3DWidthImageTag = regexp.MustCompile(`(?i)\[img\s+width=(\d+)\]`)
+var unit3DSourceComparisonTag = regexp.MustCompile(
+	`(?is)\[spoiler=source_comparisons\]\s*(\[comparison=[^\]]*\].*?\[/comparison\])\s*\[/spoiler\]`,
+)
 
 var unit3DUASignatureTag = regexp.MustCompile(
 	`(?is)\[(?:right|align=right)\]\s*\[url=https://github\.com/(?:Audionut|autobrr)/upbrr\].*?\[/url\]\s*\[/(?:right|align)\]`,
@@ -78,8 +87,8 @@ func BuildDescription(
 // without applying Unit3D cleanup or tag conversion to tracker-owned content.
 // Callers own removal of stale signatures, NFO, and screenshot blocks. Composition
 // normalizes whitespace outside literal and comparison blocks, skips duplicate
-// parts and images, and appends the configured or default signature. A canceled
-// context returns an error.
+// parts and images, and appends the configured or default signature. Additional
+// disc reports precede the screenshot section. A canceled context returns an error.
 func ComposeDescription(
 	ctx context.Context,
 	meta api.DescriptionSubject,
@@ -97,22 +106,38 @@ func ComposeDescription(
 	if logger == nil {
 		logger = api.NopLogger{}
 	}
-	keptDescription, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(keptDescription)
+	keptDescription, discReports := description.SplitLeadingDiscReports(keptDescription)
+	keptDescription, analysisSections := description.SplitAnalysisSections(keptDescription)
+	keptDescription, comparisonBlock := description.SeparateGeneratedComparison(keptDescription, appConfig.Description, false)
+	if comparisonBlock != "" && description.MarkupLabel(appConfig.Description.Labels["comparison.heading"]) != "" {
+		comparisonBlock = description.MarkGeneratedSpoiler(comparisonBlock)
+	}
 
-	parts := make([]string, 0, 10)
-	seenParts := make(map[string]struct{}, 4)
+	parts := make([]description.Section, 0, 10)
+	seenParts := make(map[string]string, 4)
 	appendUniquePart := func(value string, logLabel string) {
 		normalized := strings.TrimSpace(value)
-		if normalized == "" {
+		if normalized == "" || description.SectionHidden(logLabel, appConfig.Description.ItemOptions) {
 			return
 		}
 		key := strings.ToLower(normalized)
-		if _, ok := seenParts[key]; ok {
+		if previous, ok := seenParts[key]; ok &&
+			(previous == logLabel || !description.IsAnalysisSection(previous) || !description.IsAnalysisSection(logLabel)) {
 			logger.Debugf("trackers: unit3d desc skipped duplicate part=%s", logLabel)
 			return
 		}
-		seenParts[key] = struct{}{}
-		parts = append(parts, normalized)
+		seenParts[key] = logLabel
+		id := logLabel
+		switch id {
+		case "menu_header", "menu_images":
+			id = "disc_menu"
+		case "additional_disc_reports", "screenshot_header", "screenshots":
+			id = "screenshots"
+		case "custom_signature", "signature":
+			// Signature is a fixed footer rather than a movable section.
+			id = ""
+		}
+		parts = description.AppendSection(parts, id, normalized)
 	}
 	if template := strings.TrimSpace(meta.DescriptionTemplate); template != "" {
 		appendUniquePart(template, "template")
@@ -122,6 +147,7 @@ func ComposeDescription(
 		appendUniquePart(kept, "kept")
 		logger.Tracef("trackers: unit3d desc part=kept len=%d imgs=%d", len(kept), countBBCodeImages(kept))
 	}
+	appendUniquePart(comparisonBlock, "comparison")
 	if header := strings.TrimSpace(appConfig.Description.CustomDescriptionHeader); header != "" {
 		appendUniquePart(header, "custom_header")
 		logger.Tracef("trackers: unit3d desc part=custom_header len=%d", len(header))
@@ -143,7 +169,7 @@ func ComposeDescription(
 		logger.Tracef("trackers: unit3d desc part=bluray")
 	}
 
-	if vobMediaInfo := DVDVOBMediaInfoBlock(meta); vobMediaInfo != "" {
+	if vobMediaInfo := dvdVOBMediaInfoBlock(meta, appConfig.Description.VOBReportLabel); vobMediaInfo != "" {
 		appendUniquePart(vobMediaInfo, "dvd_vob_mediainfo")
 		logger.Tracef("trackers: unit3d desc part=dvd_vob_mediainfo")
 	}
@@ -166,20 +192,44 @@ func ComposeDescription(
 	}
 
 	logger.Tracef("trackers: unit3d desc part=mediainfo skipped (sent via API)")
-	if audioAnalysis != "" {
+	if len(analysisSections) > 0 {
 		thumbnailSize := appConfig.Description.ThumbnailSize
 		if thumbnailSize <= 0 {
 			thumbnailSize = 350
 		}
-		audioAnalysis = strings.ReplaceAll(audioAnalysis, "[img]", fmt.Sprintf("[img=%d]", thumbnailSize))
-		appendUniquePart(audioAnalysis, "audio_analysis")
+		imgTag := fmt.Sprintf("[img=%d]", thumbnailSize)
+		// Match existing text against both the source and the rendered plots.
+		sourceSections := slices.Clone(analysisSections)
+		for i := range analysisSections {
+			text := description.RelabelGeneratedAnalysis(analysisSections[i].Text, appConfig.Description.AudioPlotsLabel, appConfig.Description.HDRPlotsLabel)
+			analysisSections[i].Text = strings.ReplaceAll(text, "[img]", imgTag)
+		}
+		if len(analysisSections) == 2 {
+			// Existing text can contain the exact pair that was previously one section.
+			first, second := analysisSections[0], analysisSections[1]
+			sourceKey := strings.ToLower(sourceSections[0].Text + "\n\n" + sourceSections[1].Text)
+			key := strings.ToLower(first.Text + "\n\n" + second.Text)
+			_, sourceDuplicate := seenParts[sourceKey]
+			if _, duplicate := seenParts[key]; duplicate || sourceDuplicate {
+				analysisSections = nil
+			} else if !description.SectionHidden(first.ID, appConfig.Description.ItemOptions) &&
+				!description.SectionHidden(second.ID, appConfig.Description.ItemOptions) {
+				seenParts[key] = ""
+			}
+		}
+		for i, section := range analysisSections {
+			sourceKey := strings.ToLower(sourceSections[i].Text)
+			if previous, duplicate := seenParts[sourceKey]; duplicate && !description.IsAnalysisSection(previous) {
+				continue
+			}
+			appendUniquePart(section.Text, section.ID)
+		}
 	}
 
 	filteredScreenshots := filterScreenshotDuplicates(screenshots, keptDescription, menuImages)
 	logger.Tracef("trackers: unit3d desc screenshots total=%d filtered=%d", len(screenshots), len(filteredScreenshots))
 	screenshotHeader := strings.TrimSpace(appConfig.Description.ScreenshotHeader)
-	screenshotSection := buildDiscScreenshotSections(
-		meta,
+	screenshotSection := buildScreenshotSection(
 		filteredScreenshots,
 		appConfig.Description.ThumbnailSize,
 		parseScreensPerRow(appConfig.Description.ScreensPerRow),
@@ -191,6 +241,7 @@ func ComposeDescription(
 		logger.Tracef("trackers: unit3d desc part=tonemap_header len=%d", len(tonemapHeader))
 	}
 
+	appendUniquePart(discReports, "additional_disc_reports")
 	if screenshotSection != "" && screenshotHeader != "" {
 		appendUniquePart(screenshotHeader, "screenshot_header")
 		logger.Tracef("trackers: unit3d desc part=screenshot_header len=%d", len(screenshotHeader))
@@ -203,12 +254,11 @@ func ComposeDescription(
 		appendUniquePart(customSignature, "custom_signature")
 		logger.Tracef("trackers: unit3d desc part=custom_signature len=%d", len(customSignature))
 	} else {
-		link, text := UppbrrSignatureLink()
-		appendUniquePart(fmt.Sprintf("[right][url=%s][size=4]%s[/size][/url][/right]", link, text), "signature")
+		appendUniquePart(DefaultSignature, "signature")
 		logger.Tracef("trackers: unit3d desc part=signature")
 	}
 
-	description := normalizeDescription(strings.Join(parts, "\n\n"))
+	description := strings.TrimSpace(description.FormatSections(parts, appConfig.Description))
 	if strings.TrimSpace(description) == "" {
 		return "", nil
 	}
@@ -263,7 +313,7 @@ func buildScreenshotSection(images []api.ScreenshotImage, thumbnailSize int, scr
 		screensPerRow = 2
 	}
 	rows := make([]string, 0)
-	rowParts := make([]string, 0, screensPerRow)
+	rowParts := make([]string, 0, min(screensPerRow, len(images)))
 	for _, image := range images {
 		imgTag := buildScreenshotTag(image, thumbnailSize)
 		if imgTag == "" {
@@ -316,10 +366,11 @@ func filterScreenshotDuplicates(images []api.ScreenshotImage, keptDescription st
 	if len(images) == 0 {
 		return images
 	}
-	seen := extractBBCodeImageURLs(comparison.RemoveComparisonBlocks(keptDescription))
-	if seen == nil {
-		seen = make(map[string]struct{})
-	}
+	seen := make(map[string]struct{})
+	description.MapOutsideLiteralBlocks(comparison.RemoveComparisonBlocks(keptDescription), func(fragment string) string {
+		maps.Copy(seen, extractBBCodeImageURLs(fragment))
+		return fragment
+	})
 	for _, img := range menuImages {
 		u := pickScreenshotURL(img)
 		if u != "" {
@@ -367,6 +418,7 @@ func extractBBCodeImageURLs(value string) map[string]struct{} {
 			continue
 		}
 		results[url] = struct{}{}
+		results[strings.TrimSpace(html.UnescapeString(url))] = struct{}{}
 	}
 	return results
 }
@@ -410,7 +462,7 @@ func StripScreenshotBlocks(value string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return normalizeDescription(comparison.MapOutsideBlocks(trimmed, stripScreenshotBlocksFragment))
+	return strings.TrimSpace(comparison.MapOutsideBlocks(trimmed, stripScreenshotBlocksFragment))
 }
 
 // PrepareSiteText keeps complete comparison blocks unchanged while applying
@@ -437,7 +489,7 @@ func stripUnit3DNFOBlocks(value string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return normalizeDescription(comparison.MapOutsideBlocks(trimmed, func(fragment string) string {
+	return strings.TrimSpace(comparison.MapOutsideBlocks(trimmed, func(fragment string) string {
 		return unit3DNFOBlockTag.ReplaceAllString(fragment, "")
 	}))
 }
@@ -598,55 +650,88 @@ func UppbrrSignatureLink() (string, string) {
 	return uaSignatureLink, uaSignatureText
 }
 
-// DVDVOBMediaInfoBlock renders MediaInfo for DVD VOB content.
-func DVDVOBMediaInfoBlock(meta api.DescriptionSubject) string {
+func dvdVOBMediaInfoBlock(meta api.DescriptionSubject, label string) string {
+	return renderDVDVOBMediaInfoBlock(dvdVOBMediaInfoReport(meta), label)
+}
+
+func dvdVOBMediaInfoReport(meta api.DescriptionSubject) string {
 	if !strings.EqualFold(strings.TrimSpace(meta.DiscType), "DVD") {
 		return ""
 	}
-	vobText := api.AggregateDVDVOBMediaInfo(meta.Discs, meta.DVDVOBMediaInfoText)
+	return api.AggregateDVDVOBMediaInfo(meta.Discs, meta.DVDVOBMediaInfoText)
+}
+
+func renderDVDVOBMediaInfoBlock(vobText, label string) string {
 	if vobText == "" {
 		return ""
+	}
+	if title := description.MarkupLabel(label); title != "" {
+		return "[spoiler=" + title + "][code]" + vobText + dvdVOBMediaInfoFooter
 	}
 	return dvdVOBMediaInfoHeader + vobText + dvdVOBMediaInfoFooter
 }
 
-// AppendDVDVOBMediaInfoBlock appends DVD VOB MediaInfo when meta contains it.
-func AppendDVDVOBMediaInfoBlock(description string, meta api.DescriptionSubject) string {
+var dvdVOBSpoiler = regexp.MustCompile(`(?s)\[spoiler=[^\[\]\r\n]+\]\[code\](.*?)\[/code\]\[/spoiler\]`)
+
+// ContainsDVDVOBMediaInfoBlock checks for the prepared VOB report in a
+// complete labelled spoiler without requiring a particular display heading.
+func ContainsDVDVOBMediaInfoBlock(value string, meta api.DescriptionSubject) bool {
+	return containsDVDVOBReport(value, dvdVOBMediaInfoReport(meta))
+}
+
+func containsDVDVOBReport(value, report string) bool {
+	if report == "" {
+		return false
+	}
+	for _, match := range dvdVOBSpoiler.FindAllStringSubmatch(value, -1) {
+		if match[1] == report {
+			return true
+		}
+	}
+	return false
+}
+
+// AppendDVDVOBMediaInfoBlock appends the DVD report unless it is already
+// included under a spoiler heading.
+func AppendDVDVOBMediaInfoBlock(description string, meta api.DescriptionSubject, label string) string {
 	trimmedDescription := strings.TrimSpace(description)
-	block := DVDVOBMediaInfoBlock(meta)
-	if block == "" {
+	vobText := dvdVOBMediaInfoReport(meta)
+	if vobText == "" || containsDVDVOBReport(trimmedDescription, vobText) {
 		return trimmedDescription
 	}
+	block := renderDVDVOBMediaInfoBlock(vobText, label)
 	if trimmedDescription == "" {
 		return block
 	}
-	if strings.Contains(trimmedDescription, block) {
-		return trimmedDescription
-	}
-	vobText := api.AggregateDVDVOBMediaInfo(meta.Discs, meta.DVDVOBMediaInfoText)
 	if strings.Contains(trimmedDescription, dvdVOBMediaInfoHeader) && strings.Contains(trimmedDescription, vobText) {
 		return trimmedDescription
 	}
-	return normalizeDescription(trimmedDescription + "\n\n" + block)
-}
-
-func normalizeDescription(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return ""
-	}
-	cleaned := description.MapOutsideLiteralBlocks(trimmed, func(value string) string {
-		return comparison.MapOutsideBlocks(value, func(fragment string) string {
-			return collapseNewlines.ReplaceAllString(fragment, "\n\n")
-		})
-	})
-	return strings.TrimSpace(cleaned)
+	return strings.TrimSpace(trimmedDescription + "\n\n" + block)
 }
 
 func finalizeUnit3DDescription(value string) string {
 	if strings.TrimSpace(value) == "" {
 		return ""
 	}
+	// Asset assembly retains the generated marker for replacement. Unit3D
+	// publishes the native comparison directly, preserving manual/literal blocks.
+	value = description.MapOutsideLiteralBlocks(value, func(fragment string) string {
+		protected := comparison.BlockRanges(fragment)
+		var result strings.Builder
+		last := 0
+		for _, section := range unit3DSourceComparisonTag.FindAllStringSubmatchIndex(fragment, -1) {
+			if slices.ContainsFunc(protected, func(span [2]int) bool {
+				return span[0] <= section[0] && span[1] >= section[1]
+			}) {
+				continue
+			}
+			result.WriteString(fragment[last:section[0]])
+			result.WriteString(fragment[section[2]:section[3]])
+			last = section[1]
+		}
+		result.WriteString(fragment[last:])
+		return result.String()
+	})
 	value = comparison.MapOutsideBlocks(value, func(fragment string) string {
 		fragment = strings.ReplaceAll(fragment, "[hide", "[spoiler")
 		fragment = strings.ReplaceAll(fragment, "[/hide]", "[/spoiler]")
@@ -665,9 +750,9 @@ func finalizeUnit3DDescription(value string) string {
 		for _, tag := range []string{"[user]", "[/user]", "[hr]", "[/hr]", "[ul]", "[/ul]", "[ol]", "[/ol]"} {
 			fragment = strings.ReplaceAll(fragment, tag, "")
 		}
-		return collapseNewlines.ReplaceAllString(fragment, "\n\n")
+		return fragment
 	})
-	return normalizeDescription(value)
+	return strings.TrimSpace(value)
 }
 
 // SaveDescriptionDebug best-effort writes a tracker description diagnostic

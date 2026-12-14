@@ -40,11 +40,12 @@ type workflowMediaSubjectResolver interface {
 }
 
 type workflowMediaBuilder struct {
-	config      config.Config
-	resolver    workflowMediaSubjectResolver
-	screenshots mediaScreenshotService
-	dvdMenus    mediaDVDMenuService
-	media       *mediaModule
+	comparisonRenderer comparisonFrameRenderer
+	config             config.Config
+	resolver           workflowMediaSubjectResolver
+	screenshots        mediaScreenshotService
+	dvdMenus           mediaDVDMenuService
+	media              *mediaModule
 }
 
 var errReusableMediaUnavailable = errors.New("workflow media reusable artifact is unavailable")
@@ -66,10 +67,11 @@ func (b workflowMediaBuilder) Plan(
 	requirements := make([]api.MediaCaptureRequirement, 0, len(projections.Projections))
 	for _, projection := range projections.Projections {
 		requirements = append(requirements, api.MediaCaptureRequirement{
-			TrackerID:       projection.TrackerID,
-			ScreenshotCount: projection.Artifacts.ScreenshotCount,
-			DVDMenuCount:    projection.Artifacts.DVDMenuCount,
-			Purpose:         api.ScreenshotPurposeFinal,
+			TrackerID:                projection.TrackerID,
+			ScreenshotCount:          projection.Artifacts.ScreenshotCount,
+			AutomaticPackScreenshots: projection.Artifacts.PackScreenshots != nil,
+			DVDMenuCount:             projection.Artifacts.DVDMenuCount,
+			Purpose:                  api.ScreenshotPurposeFinal,
 		})
 	}
 	screenshotCount, _ := projectedMediaRequirements(projections.Projections)
@@ -87,6 +89,7 @@ func (b workflowMediaBuilder) Plan(
 	if err != nil {
 		return api.MediaPlan{}, fmt.Errorf("workflow media resolve plan subject: %w", err)
 	}
+	subject.AdditionalDiscCount = projectedAdditionalDiscCount(projections.Projections)
 	plan, err := b.screenshots.Plan(ctx, subject, screenshotCount)
 	if err != nil {
 		return api.MediaPlan{}, fmt.Errorf("workflow media plan: %w", err)
@@ -100,6 +103,9 @@ func (b workflowMediaBuilder) Plan(
 			FrameRate:           disc.FrameRate,
 			SuggestedSelections: append([]api.ScreenshotSelection(nil), disc.SuggestedSelections...),
 		})
+	}
+	if subject.AdditionalDiscCount > 0 {
+		plan.TrackerImageLinks = nil
 	}
 	return api.MediaPlan{
 		DurationSeconds:      plan.DurationSeconds,
@@ -168,20 +174,26 @@ type workflowLegacyImageFormat struct {
 }
 
 type workflowMediaPrivateArtifacts struct {
-	Screenshots        []api.ScreenshotImage
-	DVDMenus           []api.DVDMenuCaptureImage
-	ArtifactImages     map[api.PublicResourceID]api.ScreenshotImage
-	DVDMenuImages      map[api.PublicResourceID]api.DVDMenuCaptureImage
-	HostedImages       map[api.PublicResourceID]api.UploadedImageLink
-	HostedSources      map[api.PublicResourceID]api.PublicResourceID
-	screenshotService  mediaScreenshotService
-	screenshotSubject  api.ScreenshotSubject
-	dvdMenuService     mediaDVDMenuService
-	dvdMenuSubject     api.DVDMenuSubject
-	hostedRepository   mediaRepository
-	mediaReuse         api.MediaReuseRepository
-	legacyImageFormats map[string]workflowLegacyImageFormat
-	commitState        *workflowMediaCommitState
+	ComparisonAnalysisExecutable string `json:"comparisonAnalysisExecutable,omitempty"`
+	ComparisonInventory          *comparisonSceneInventory
+	ComparisonSources            map[string]workflowComparisonSource
+	ComparisonCaptions           map[api.PublicResourceID]int
+	ComparisonRenderSettings     map[api.PublicResourceID]api.WorkflowFingerprint
+	Screenshots                  []api.ScreenshotImage
+	DVDMenus                     []api.DVDMenuCaptureImage
+	ArtifactImages               map[api.PublicResourceID]api.ScreenshotImage
+	DVDMenuImages                map[api.PublicResourceID]api.DVDMenuCaptureImage
+	HostedImages                 map[api.PublicResourceID]api.UploadedImageLink
+	HostedSources                map[api.PublicResourceID]api.PublicResourceID
+	imageHostingScope            string
+	screenshotService            mediaScreenshotService
+	screenshotSubject            api.ScreenshotSubject
+	dvdMenuService               mediaDVDMenuService
+	dvdMenuSubject               api.DVDMenuSubject
+	hostedRepository             mediaRepository
+	mediaReuse                   api.MediaReuseRepository
+	legacyImageFormats           map[string]workflowLegacyImageFormat
+	commitState                  *workflowMediaCommitState
 }
 
 // recordLegacyImageFormat retains exact old labels only for description compatibility.
@@ -254,17 +266,23 @@ func (a workflowMediaPrivateArtifacts) DeleteArtifacts(
 		deleted[artifactID] = struct{}{}
 	}
 	result := workflowMediaPrivateArtifacts{
-		screenshotService:  a.screenshotService,
-		screenshotSubject:  a.screenshotSubject,
-		dvdMenuService:     a.dvdMenuService,
-		dvdMenuSubject:     a.dvdMenuSubject,
-		hostedRepository:   a.hostedRepository,
-		mediaReuse:         a.mediaReuse,
-		ArtifactImages:     cloneScreenshotImageMap(a.ArtifactImages),
-		DVDMenuImages:      cloneDVDMenuImageMap(a.DVDMenuImages),
-		HostedImages:       cloneUploadedImageMap(a.HostedImages),
-		HostedSources:      cloneHostedSourceMap(a.HostedSources),
-		legacyImageFormats: maps.Clone(a.legacyImageFormats),
+		ComparisonSources:            cloneComparisonSources(a.ComparisonSources),
+		ComparisonCaptions:           maps.Clone(a.ComparisonCaptions),
+		ComparisonInventory:          cloneComparisonInventory(a.ComparisonInventory),
+		ComparisonAnalysisExecutable: a.ComparisonAnalysisExecutable,
+		ComparisonRenderSettings:     maps.Clone(a.ComparisonRenderSettings),
+		screenshotService:            a.screenshotService,
+		screenshotSubject:            a.screenshotSubject,
+		dvdMenuService:               a.dvdMenuService,
+		dvdMenuSubject:               a.dvdMenuSubject,
+		hostedRepository:             a.hostedRepository,
+		mediaReuse:                   a.mediaReuse,
+		ArtifactImages:               cloneScreenshotImageMap(a.ArtifactImages),
+		DVDMenuImages:                cloneDVDMenuImageMap(a.DVDMenuImages),
+		HostedImages:                 cloneUploadedImageMap(a.HostedImages),
+		HostedSources:                cloneHostedSourceMap(a.HostedSources),
+		imageHostingScope:            a.imageHostingScope,
+		legacyImageFormats:           maps.Clone(a.legacyImageFormats),
 	}
 	pending := a.pendingDeletes()
 	screenshotIndex, menuIndex := 0, 0
@@ -275,6 +293,8 @@ func (a workflowMediaPrivateArtifacts) DeleteArtifacts(
 		var image api.ScreenshotImage
 		var dvdMenu api.DVDMenuCaptureImage
 		switch artifact.Kind {
+		case api.MediaArtifactComparison:
+			image = a.ArtifactImages[artifact.ID]
 		case api.MediaArtifactScreenshot:
 			if screenshotIndex >= len(a.Screenshots) {
 				return nil, errors.New("workflow media screenshot resource is incomplete")
@@ -301,6 +321,8 @@ func (a workflowMediaPrivateArtifacts) DeleteArtifacts(
 				binding: workflowMediaBindingForKind(a, artifact.Kind),
 			})
 			delete(result.ArtifactImages, artifact.ID)
+			delete(result.ComparisonCaptions, artifact.ID)
+			delete(result.ComparisonRenderSettings, artifact.ID)
 			delete(result.DVDMenuImages, artifact.ID)
 			continue
 		}
@@ -309,7 +331,7 @@ func (a workflowMediaPrivateArtifacts) DeleteArtifacts(
 			result.Screenshots = append(result.Screenshots, image)
 		case api.MediaArtifactDVDMenu:
 			result.DVDMenus = append(result.DVDMenus, dvdMenu)
-		case api.MediaArtifactHostedImage:
+		case api.MediaArtifactHostedImage, api.MediaArtifactComparison:
 		}
 	}
 	for hostedID, sourceID := range result.HostedSources {
@@ -344,6 +366,11 @@ func (a workflowMediaPrivateArtifacts) Commit(ctx context.Context) error {
 		deletion := a.commitState.pending[0]
 		var err error
 		switch deletion.kind {
+		case api.MediaArtifactComparison:
+			err = os.Remove(deletion.path)
+			if errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
 		case api.MediaArtifactScreenshot:
 			if a.screenshotService == nil {
 				return errors.New("workflow screenshot deletion service is unavailable")
@@ -395,6 +422,10 @@ func (a workflowMediaPrivateArtifacts) imageForArtifact(
 	screenshotIndex, menuIndex := 0, 0
 	for _, artifact := range snapshot.Artifacts {
 		switch artifact.Kind {
+		case api.MediaArtifactComparison:
+			if artifact.ID == artifactID {
+				return api.ScreenshotImage{}, errors.New("workflow comparison image is unavailable")
+			}
 		case api.MediaArtifactScreenshot:
 			if screenshotIndex >= len(a.Screenshots) {
 				return api.ScreenshotImage{}, errors.New("workflow media screenshot resource is incomplete")
@@ -443,7 +474,7 @@ func indexWorkflowMediaArtifacts(a *workflowMediaPrivateArtifacts, snapshot api.
 				a.DVDMenuImages[artifact.ID] = a.DVDMenus[menuIndex]
 			}
 			menuIndex++
-		case api.MediaArtifactHostedImage:
+		case api.MediaArtifactHostedImage, api.MediaArtifactComparison:
 		}
 	}
 }
@@ -474,20 +505,26 @@ func cloneHostedSourceMap(values map[api.PublicResourceID]api.PublicResourceID) 
 
 func cloneWorkflowMediaPrivateArtifacts(value workflowMediaPrivateArtifacts) workflowMediaPrivateArtifacts {
 	return workflowMediaPrivateArtifacts{
-		Screenshots:        append([]api.ScreenshotImage(nil), value.Screenshots...),
-		DVDMenus:           append([]api.DVDMenuCaptureImage(nil), value.DVDMenus...),
-		ArtifactImages:     cloneScreenshotImageMap(value.ArtifactImages),
-		DVDMenuImages:      cloneDVDMenuImageMap(value.DVDMenuImages),
-		HostedImages:       cloneUploadedImageMap(value.HostedImages),
-		HostedSources:      cloneHostedSourceMap(value.HostedSources),
-		legacyImageFormats: maps.Clone(value.legacyImageFormats),
-		screenshotService:  value.screenshotService,
-		screenshotSubject:  value.screenshotSubject,
-		dvdMenuService:     value.dvdMenuService,
-		dvdMenuSubject:     value.dvdMenuSubject,
-		hostedRepository:   value.hostedRepository,
-		mediaReuse:         value.mediaReuse,
-		commitState:        &workflowMediaCommitState{pending: value.pendingDeletes()},
+		ComparisonSources:            cloneComparisonSources(value.ComparisonSources),
+		ComparisonCaptions:           maps.Clone(value.ComparisonCaptions),
+		ComparisonInventory:          cloneComparisonInventory(value.ComparisonInventory),
+		ComparisonAnalysisExecutable: value.ComparisonAnalysisExecutable,
+		ComparisonRenderSettings:     maps.Clone(value.ComparisonRenderSettings),
+		Screenshots:                  append([]api.ScreenshotImage(nil), value.Screenshots...),
+		DVDMenus:                     append([]api.DVDMenuCaptureImage(nil), value.DVDMenus...),
+		ArtifactImages:               cloneScreenshotImageMap(value.ArtifactImages),
+		DVDMenuImages:                cloneDVDMenuImageMap(value.DVDMenuImages),
+		HostedImages:                 cloneUploadedImageMap(value.HostedImages),
+		HostedSources:                cloneHostedSourceMap(value.HostedSources),
+		imageHostingScope:            value.imageHostingScope,
+		legacyImageFormats:           maps.Clone(value.legacyImageFormats),
+		screenshotService:            value.screenshotService,
+		screenshotSubject:            value.screenshotSubject,
+		dvdMenuService:               value.dvdMenuService,
+		dvdMenuSubject:               value.dvdMenuSubject,
+		hostedRepository:             value.hostedRepository,
+		mediaReuse:                   value.mediaReuse,
+		commitState:                  &workflowMediaCommitState{pending: value.pendingDeletes()},
 	}
 }
 
@@ -501,6 +538,17 @@ func (b workflowMediaBuilder) Build(
 	projections api.TrackerReleaseProjectionSet,
 	instructions api.MediaCaptureInstructions,
 	now time.Time,
+) (api.MediaArtifactSet, any, error) {
+	return b.build(ctx, release, projections, instructions, now, true)
+}
+
+func (b workflowMediaBuilder) build(
+	ctx context.Context,
+	release api.ReleaseRef,
+	projections api.TrackerReleaseProjectionSet,
+	instructions api.MediaCaptureInstructions,
+	now time.Time,
+	checkMinimums bool,
 ) (api.MediaArtifactSet, any, error) {
 	if err := ctx.Err(); err != nil {
 		return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media capture: %w", err)
@@ -529,17 +577,30 @@ func (b workflowMediaBuilder) Build(
 		Status:                  api.StageStatusCompleted,
 	}
 	projectedScreenshots, projectedDVDMenus := projectedMediaRequirements(projections.Projections)
+	projectedDiscCount := projectedAdditionalDiscCount(projections.Projections)
+	final := instructions.Purpose == "" || instructions.Purpose == api.ScreenshotPurposeFinal
+	additionalDiscCount := 0
+	if final {
+		additionalDiscCount = projectedDiscCount
+	}
 	screenshotCount, dvdMenuCount := 0, 0
 	switch instructions.Purpose {
 	case api.ScreenshotPurposeMenu:
 	case api.ScreenshotPurposeFinal:
 		screenshotCount = max(projectedScreenshots, instructions.ScreenshotCount)
-		screenshotCount = max(screenshotCount, len(instructions.Selections))
+		if additionalDiscCount > 0 && len(instructions.Selections) > 0 {
+			// The Web UI sends the total number of selected frames, including extras.
+			screenshotCount = projectedScreenshots
+		} else {
+			screenshotCount = max(screenshotCount, len(instructions.Selections))
+		}
 		screenshotCount = max(screenshotCount, len(instructions.ManualFrames))
 	case api.ScreenshotPurposePreview:
 		screenshotCount = max(projectedScreenshots, instructions.ScreenshotCount)
 	case api.ScreenshotPurposeAudioAnalysis, api.ScreenshotPurposeHDRAnalysis:
 		return api.MediaArtifactSet{}, nil, errors.New("workflow media capture: analysis is not a screenshot purpose")
+	case api.ScreenshotPurposeComparison:
+		return api.MediaArtifactSet{}, nil, errors.New("workflow media capture: use the structured comparison capture workflow")
 	default:
 		screenshotCount = max(projectedScreenshots, instructions.ScreenshotCount)
 	}
@@ -549,7 +610,18 @@ func (b workflowMediaBuilder) Build(
 			dvdMenuCount = b.config.ScreenshotHandling.ResolvedMaxMenuItems()
 		}
 	}
-	if screenshotCount == 0 && dvdMenuCount == 0 && projectedDVDMenus == 0 {
+	var pack *api.PackScreenshotRequirement
+	var packTracker api.TrackerID
+	if final {
+		for _, projection := range projections.Projections {
+			if projection.Artifacts.PackScreenshots != nil {
+				pack = projection.Artifacts.PackScreenshots
+				packTracker = projection.TrackerID
+				break
+			}
+		}
+	}
+	if screenshotCount == 0 && dvdMenuCount == 0 && projectedDVDMenus == 0 && pack == nil {
 		api.EmitWorkflowProgress(ctx, api.WorkflowProgressUpdate{
 			Phase:   "media",
 			ItemID:  "media",
@@ -605,6 +677,7 @@ func (b workflowMediaBuilder) Build(
 		if err != nil {
 			return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media resolve screenshot subject: %w", err)
 		}
+		subject.AdditionalDiscCount = additionalDiscCount
 		privateArtifacts.screenshotSubject = subject
 		selections := append([]api.ScreenshotSelection(nil), instructions.Selections...)
 		var existingScreenshots []api.ScreenshotImage
@@ -629,10 +702,14 @@ func (b workflowMediaBuilder) Build(
 				if planErr != nil {
 					return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media resolve saved image plan subject: %w", planErr)
 				}
+				reviewedSubject.AdditionalDiscCount = projectedDiscCount
 				reviewedPlan, err = b.screenshots.Plan(ctx, reviewedSubject, projectedScreenshots)
 				if err != nil {
 					return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media saved image plan: %w", err)
 				}
+			}
+			if projectedDiscCount > 0 {
+				reviewedPlan.TrackerImageLinks = nil
 			}
 			currentPlanID, planErr := api.MediaPlanContentID(release, projections, reviewedPlan.SuggestedSelections, mediaPlanSavedImages(reviewedPlan))
 			if planErr != nil {
@@ -643,10 +720,14 @@ func (b workflowMediaBuilder) Build(
 			}
 			importedScreenshots = importedTrackerScreenshots(reviewedPlan)
 		}
+		// Imported images carry no prepared disc identity and cannot fill disc slots.
+		if additionalDiscCount > 0 {
+			importedScreenshots = nil
+		}
 		if len(importedScreenshots) > 0 {
 			snapshot.SavedImagePlanID = instructions.SavedImagePlanID
 		}
-		importOnly := instructions.SavedImagePlanID != "" && instructions.ScreenshotCount == 0 &&
+		importOnly := additionalDiscCount == 0 && instructions.SavedImagePlanID != "" && instructions.ScreenshotCount == 0 &&
 			len(instructions.Selections) == 0 && len(instructions.ManualFrames) == 0
 		if len(selections) == 0 && !importOnly {
 			selections = append(selections, plan.SuggestedSelections...)
@@ -659,7 +740,7 @@ func (b workflowMediaBuilder) Build(
 			}
 		} else if len(selections) > 0 {
 			var mergeErr error
-			selections, existingScreenshots, mergeErr = mergeManualSelectionsWithDiscPlan(selections, plan)
+			selections, existingScreenshots, mergeErr = mergeManualSelectionsWithDiscPlan(selections, plan, additionalDiscCount)
 			if mergeErr != nil {
 				return failedMediaSnapshot(snapshot, "Screenshot selections must identify a prepared disc."), privateArtifacts, nil
 			}
@@ -705,6 +786,20 @@ func (b workflowMediaBuilder) Build(
 			}
 		}
 		images := mergeWorkflowScreenshotImages(existingScreenshots, capture.Images, plan.Discs, captureTotal)
+		if additionalDiscCount > 0 && len(plan.Discs) > 1 {
+			primaryDisc := plan.Discs[0].DiscID
+			perDisc := make(map[string]int)
+			images = slices.DeleteFunc(images, func(image api.ScreenshotImage) bool {
+				if image.DiscID == primaryDisc {
+					return false
+				}
+				perDisc[image.DiscID]++
+				return perDisc[image.DiscID] > additionalDiscCount
+			})
+			for index := range images {
+				images[index].AdditionalDisc = images[index].DiscID != "" && images[index].DiscID != primaryDisc
+			}
+		}
 		nextIndex := 0
 		for _, image := range images {
 			nextIndex = max(nextIndex, image.Index+1)
@@ -752,6 +847,41 @@ func (b workflowMediaBuilder) Build(
 				}
 			}
 		}
+	}
+	if pack != nil {
+		subject := privateArtifacts.screenshotSubject
+		if subject.SourcePath == "" {
+			var subjectErr error
+			subject, subjectErr = b.resolver.ResolveScreenshotSubject(ctx, api.MediaPlanInput{
+				Release: release,
+				Purpose: api.ScreenshotPurposeFinal,
+			})
+			if subjectErr != nil {
+				return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media resolve pack screenshot subject: %w", subjectErr)
+			}
+			privateArtifacts.screenshotSubject = subject
+		}
+		images, captureErr := b.captureWorkflowPackScreenshots(ctx, subject, *pack)
+		if captureErr != nil {
+			if ctx.Err() != nil || errors.Is(captureErr, internalerrors.ErrFrameCorruption) {
+				return api.MediaArtifactSet{}, nil, captureErr
+			}
+			failure := mediaFailure(fmt.Sprintf("%s pack screenshots are incomplete. Retry media capture.", packTracker))
+			failure.TrackerID = packTracker
+			snapshot.Failures = append(snapshot.Failures, failure)
+			snapshot.Status = api.StageStatusPartial
+		}
+		nextIndex := 0
+		for _, image := range privateArtifacts.Screenshots {
+			nextIndex = max(nextIndex, image.Index+1)
+		}
+		for i := range images {
+			images[i].Index = nextIndex + i
+			snapshot.Artifacts = append(snapshot.Artifacts, publicMediaArtifact(
+				captureFingerprint, "pack-screenshot", nextIndex+i, api.MediaArtifactScreenshot, api.ScreenshotPurposeFinal, images[i],
+			))
+		}
+		privateArtifacts.Screenshots = append(privateArtifacts.Screenshots, images...)
 	}
 	if dvdMenuCount > 0 {
 		api.EmitWorkflowProgress(ctx, api.WorkflowProgressUpdate{
@@ -831,25 +961,35 @@ func (b workflowMediaBuilder) Build(
 		}
 	}
 	indexWorkflowMediaArtifacts(&privateArtifacts, snapshot)
-	applyWorkflowMediaMinimums(&snapshot, projectedScreenshots, projectedDVDMenus)
+	if checkMinimums {
+		applyWorkflowMediaMinimums(&snapshot, projectedScreenshots, projectedDVDMenus,
+			additionalDiscCount == 0 || releaseworkflow.LocalScreenshotSourceRequirementsMet(snapshot.Artifacts, projections.Projections))
+	}
 	return snapshot, privateArtifacts, nil
 }
 
-func applyWorkflowMediaMinimums(snapshot *api.MediaArtifactSet, requiredScreenshots, requiredMenus int) {
+func applyWorkflowMediaMinimums(snapshot *api.MediaArtifactSet, requiredScreenshots, requiredMenus int, sourceCoverageReady bool) {
 	selectedScreenshots, selectedMenus := 0, 0
+	mainComparisons := releaseworkflow.ComparisonMainScreenshotIDs(snapshot.Comparisons)
 	for _, artifact := range snapshot.Artifacts {
 		if !artifact.Selected {
 			continue
 		}
 		switch artifact.Kind {
+		case api.MediaArtifactComparison:
+			if _, main := mainComparisons[artifact.ID]; main {
+				selectedScreenshots++
+			}
 		case api.MediaArtifactScreenshot:
-			selectedScreenshots++
+			if artifact.PackMemberID == "" && !artifact.AdditionalDisc {
+				selectedScreenshots++
+			}
 		case api.MediaArtifactDVDMenu:
 			selectedMenus++
 		case api.MediaArtifactHostedImage:
 		}
 	}
-	if selectedScreenshots >= requiredScreenshots && selectedMenus >= requiredMenus {
+	if selectedScreenshots >= requiredScreenshots && selectedMenus >= requiredMenus && sourceCoverageReady {
 		return
 	}
 	snapshot.Status = api.StageStatusBlocked
@@ -1010,6 +1150,7 @@ func mergeWorkflowScreenshotImages(
 func mergeManualSelectionsWithDiscPlan(
 	selections []api.ScreenshotSelection,
 	plan api.ScreenshotPlan,
+	additionalDiscLimit int,
 ) ([]api.ScreenshotSelection, []api.ScreenshotImage, error) {
 	if len(plan.Discs) == 0 {
 		return selections, nil, nil
@@ -1018,7 +1159,8 @@ func mergeManualSelectionsWithDiscPlan(
 	for _, disc := range plan.Discs {
 		discIDs[disc.DiscID] = struct{}{}
 	}
-	provided := make(map[string]struct{}, len(selections))
+	provided := make(map[string]int, len(selections))
+	filtered := make([]api.ScreenshotSelection, 0, len(selections))
 	replaced := make(map[discFrameKey]struct{}, len(selections))
 	for index := range selections {
 		discID := strings.TrimSpace(selections[index].DiscID)
@@ -1029,22 +1171,46 @@ func mergeManualSelectionsWithDiscPlan(
 		if _, ok := discIDs[discID]; !ok {
 			return nil, nil, internalerrors.ErrInvalidInput
 		}
-		provided[discID] = struct{}{}
-		replaced[discFrameKey{discID: discID, index: selections[index].Index}] = struct{}{}
-	}
-	for _, disc := range plan.Discs {
-		if _, ok := provided[disc.DiscID]; ok {
-			continue
+		key := discFrameKey{discID: discID, index: selections[index].Index}
+		if additionalDiscLimit > 0 && discID != plan.Discs[0].DiscID {
+			if _, duplicate := replaced[key]; duplicate || provided[discID] >= additionalDiscLimit {
+				continue
+			}
 		}
-		selections = append(selections, disc.SuggestedSelections...)
+		provided[discID]++
+		replaced[key] = struct{}{}
+		filtered = append(filtered, selections[index])
 	}
 	existing := make([]api.ScreenshotImage, 0, len(plan.ExistingScreenshots))
 	for _, image := range plan.ExistingScreenshots {
-		if _, ok := replaced[discFrameKey{discID: image.DiscID, index: image.Index}]; !ok {
-			existing = append(existing, image)
+		if _, replaced := replaced[discFrameKey{discID: image.DiscID, index: image.Index}]; replaced {
+			continue
+		}
+		if additionalDiscLimit > 0 && image.DiscID != plan.Discs[0].DiscID {
+			if provided[image.DiscID] >= additionalDiscLimit {
+				continue
+			}
+			provided[image.DiscID]++
+		}
+		existing = append(existing, image)
+	}
+	for index, disc := range plan.Discs {
+		if index > 0 && additionalDiscLimit > 0 {
+			count := provided[disc.DiscID]
+			for _, suggestion := range disc.SuggestedSelections {
+				if count >= additionalDiscLimit {
+					break
+				}
+				if _, duplicate := replaced[discFrameKey{discID: disc.DiscID, index: suggestion.Index}]; !duplicate {
+					filtered = append(filtered, suggestion)
+					count++
+				}
+			}
+		} else if provided[disc.DiscID] == 0 {
+			filtered = append(filtered, disc.SuggestedSelections...)
 		}
 	}
-	return selections, existing, nil
+	return filtered, existing, nil
 }
 
 // BuildIncremental keeps current media while capturing requested additions.
@@ -1062,6 +1228,7 @@ func (b workflowMediaBuilder) BuildIncremental(
 ) (api.MediaArtifactSet, releaseworkflow.RetainedMediaResource, error) {
 	var retained workflowMediaPrivateArtifacts
 	indexes := make(map[discFrameKey]struct{})
+	ordinaryCount := 0
 	if existing != nil {
 		var ok bool
 		retained, ok = privateExisting.(workflowMediaPrivateArtifacts)
@@ -1070,7 +1237,13 @@ func (b workflowMediaBuilder) BuildIncremental(
 		}
 		retained = cloneWorkflowMediaPrivateArtifacts(retained)
 		for _, artifact := range existing.Artifacts {
-			if artifact.Kind == api.MediaArtifactScreenshot && !isImportedWorkflowScreenshot(artifact, retained) {
+			if artifact.Kind != api.MediaArtifactScreenshot || artifact.PackMemberID != "" {
+				continue
+			}
+			if !artifact.AdditionalDisc {
+				ordinaryCount++
+			}
+			if !isImportedWorkflowScreenshot(artifact, retained) {
 				indexes[discFrameKey{discID: artifact.DiscID, index: artifact.Index}] = struct{}{}
 			}
 		}
@@ -1088,7 +1261,8 @@ func (b workflowMediaBuilder) BuildIncremental(
 		instructions.ScreenshotCount = len(filtered)
 		projectedScreenshots, projectedDVDMenus := projectedMediaRequirements(projections.Projections)
 		if len(filtered) == 0 && !instructions.CaptureDVDMenus &&
-			countMediaArtifacts(existing.Artifacts, api.MediaArtifactScreenshot) >= max(projectedScreenshots, requestedScreenshotCount) &&
+			ordinaryCount >= max(projectedScreenshots, requestedScreenshotCount) &&
+			releaseworkflow.LocalScreenshotSourceRequirementsMet(existing.Artifacts, projections.Projections) &&
 			countMediaArtifacts(existing.Artifacts, api.MediaArtifactDVDMenu) >= projectedDVDMenus {
 			snapshot, cloneErr := existing.Clone()
 			if cloneErr != nil {
@@ -1098,7 +1272,7 @@ func (b workflowMediaBuilder) BuildIncremental(
 			return snapshot, retained, nil
 		}
 	}
-	captured, privateCaptured, err := b.Build(ctx, release, projections, instructions, now)
+	captured, privateCaptured, err := b.build(ctx, release, projections, instructions, now, existing == nil)
 	if err != nil {
 		return api.MediaArtifactSet{}, nil, err
 	}
@@ -1109,7 +1283,10 @@ func (b workflowMediaBuilder) BuildIncremental(
 	if existing == nil {
 		return captured, capturedRetained, nil
 	}
-	_, projectedDVDMenus := projectedMediaRequirements(projections.Projections)
+	projectedScreenshots, projectedDVDMenus := projectedMediaRequirements(projections.Projections)
+	// Only evaluate coverage for a completed capture path, not an early
+	// failure or an optional-menu failure whose displayed status was restored.
+	checkCombinedCoverage := captured.Status == api.StageStatusCompleted || captured.Status == api.StageStatusPartial
 	optionalMenuAttempt := instructions.CaptureDVDMenus && projectedDVDMenus == 0
 	capturedMenuCount := countMediaArtifacts(captured.Artifacts, api.MediaArtifactDVDMenu)
 	if optionalMenuAttempt && capturedMenuCount == 0 && len(captured.Failures) > 0 {
@@ -1135,15 +1312,16 @@ func (b workflowMediaBuilder) BuildIncremental(
 		combined.RequiredActions = append([]api.RequiredAction(nil), captured.RequiredActions...)
 	}
 	known := make(map[api.PublicResourceID]struct{}, len(combined.Artifacts))
-	knownImportedPaths := make(map[string]api.PublicResourceID)
+	knownScreenshotPaths := make(map[string]api.PublicResourceID)
 	originalImportedURLs := make(map[api.PublicResourceID]string)
 	maxOrder := -1
 	for _, artifact := range combined.Artifacts {
 		known[artifact.ID] = struct{}{}
 		maxOrder = max(maxOrder, artifact.Order)
-		if artifact.Kind == api.MediaArtifactScreenshot && (artifact.Selected || isImportedWorkflowScreenshot(artifact, retained)) {
+		if artifact.Kind == api.MediaArtifactScreenshot &&
+			(artifact.PackMemberID != "" || artifact.Selected || isImportedWorkflowScreenshot(artifact, retained)) {
 			if image, ok := retained.ArtifactImages[artifact.ID]; ok {
-				knownImportedPaths[strings.ToLower(normalizedUploadImagePath(image.Path))] = artifact.ID
+				knownScreenshotPaths[strings.ToLower(normalizedUploadImagePath(image.Path))] = artifact.ID
 				if isImportedWorkflowScreenshot(artifact, retained) {
 					originalImportedURLs[artifact.ID] = image.RawURL
 				}
@@ -1157,7 +1335,15 @@ func (b workflowMediaBuilder) BuildIncremental(
 		capturedImportedURLs[link.RawURL] = struct{}{}
 	}
 	for _, artifact := range captured.Artifacts {
-		if artifact.Kind == api.MediaArtifactScreenshot && !isImportedWorkflowScreenshot(artifact, capturedRetained) {
+		if artifact.PackMemberID != "" {
+			if image, ok := capturedRetained.ArtifactImages[artifact.ID]; ok {
+				path := strings.ToLower(normalizedUploadImagePath(image.Path))
+				if knownScreenshotPaths[path] != "" {
+					continue
+				}
+			}
+		}
+		if artifact.Kind == api.MediaArtifactScreenshot && artifact.PackMemberID == "" && !isImportedWorkflowScreenshot(artifact, capturedRetained) {
 			key := discFrameKey{discID: artifact.DiscID, index: artifact.Index}
 			if _, exists := indexes[key]; exists {
 				continue
@@ -1167,7 +1353,7 @@ func (b workflowMediaBuilder) BuildIncremental(
 		if artifact.Kind == api.MediaArtifactScreenshot && artifact.Source == "tracker" {
 			if image, ok := capturedRetained.ArtifactImages[artifact.ID]; ok {
 				pathKey := strings.ToLower(normalizedUploadImagePath(image.Path))
-				existingID := knownImportedPaths[pathKey]
+				existingID := knownScreenshotPaths[pathKey]
 				if existingID == "" {
 					var matchErr error
 					existingID, matchErr = matchingRestoredImportedScreenshot(
@@ -1186,7 +1372,7 @@ func (b workflowMediaBuilder) BuildIncremental(
 					}
 					continue
 				}
-				knownImportedPaths[pathKey] = artifact.ID
+				knownScreenshotPaths[pathKey] = artifact.ID
 			}
 		}
 		if artifact.Kind == api.MediaArtifactHostedImage {
@@ -1247,6 +1433,12 @@ func (b workflowMediaBuilder) BuildIncremental(
 	combined.SavedImagePlanID = captured.SavedImagePlanID
 	if !noOp {
 		combined.Status = captured.Status
+		if checkCombinedCoverage {
+			final := instructions.Purpose == "" || instructions.Purpose == api.ScreenshotPurposeFinal
+			applyWorkflowMediaMinimums(&combined, projectedScreenshots, projectedDVDMenus,
+				!final || projectedAdditionalDiscCount(projections.Projections) == 0 ||
+					releaseworkflow.LocalScreenshotSourceRequirementsMet(combined.Artifacts, projections.Projections))
+		}
 	}
 	combined.CaptureFingerprint = captured.CaptureFingerprint
 	if len(capturedRetained.Screenshots) > 0 {
@@ -1380,6 +1572,11 @@ func (b workflowMediaBuilder) RestoreCompatible(
 		snapshot.RequirementsFingerprint = requirements
 		retained = cloneWorkflowMediaPrivateArtifacts(retained)
 		refreshMediaProcessing(&snapshot, retained)
+		if slices.ContainsFunc(projections.Projections, func(projection api.TrackerReleaseProjection) bool {
+			return projection.Artifacts.LocalScreenshotsOnly
+		}) {
+			refreshLocalScreenshotAvailability(&snapshot, retained)
+		}
 		if attempts, prepared := b.restoredHostedImageAttempts(ctx, release, snapshot, retained, projections.Projections); prepared {
 			snapshot.HostAttempts = slices.DeleteFunc(snapshot.HostAttempts, func(attempt api.HostedImageAttempt) bool {
 				return attempt.Status == api.StageStatusCompleted
@@ -1389,34 +1586,61 @@ func (b workflowMediaBuilder) RestoreCompatible(
 		}
 		return snapshot, retained, nil
 	}
+	snapshot, retained, err := b.restoreCachedMedia(ctx, release, projections, nil)
+	if err != nil || len(snapshot.Artifacts) == 0 {
+		return snapshot, nil, err
+	}
+	if attempts, prepared := b.restoredHostedImageAttempts(ctx, release, snapshot, retained, projections.Projections); prepared {
+		snapshot.HostAttempts = attempts
+		snapshot.ImageRequirementsPrepared = true
+	}
+	return snapshot, retained, nil
+}
+
+type retainedOrdinaryImage struct {
+	artifact api.MediaArtifact
+	image    api.ScreenshotImage
+}
+
+func (b workflowMediaBuilder) restoreCachedMedia(
+	ctx context.Context,
+	release api.ReleaseRef,
+	projections api.TrackerReleaseProjectionSet,
+	retainedOrdinary map[string]retainedOrdinaryImage,
+) (api.MediaArtifactSet, workflowMediaPrivateArtifacts, error) {
 	if b.media == nil || b.media.repo == nil || b.resolver == nil {
-		return api.MediaArtifactSet{}, nil, errors.New("workflow media restore service is unavailable")
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, errors.New("workflow media restore service is unavailable")
 	}
 	repository := b.media.mediaReuse
 	if repository == nil {
-		return api.MediaArtifactSet{}, nil, nil
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, nil
 	}
 	subject, err := b.resolver.ResolveScreenshotSubject(ctx, api.MediaPlanInput{
 		Release: release,
 		Purpose: api.ScreenshotPurposeFinal,
 	})
 	if err != nil {
-		return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media resolve restore subject: %w", err)
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, fmt.Errorf("workflow media resolve restore subject: %w", err)
 	}
 	binding := subject.MediaBinding
 	if !binding.Valid() || !binding.CompatibilityKey.Valid() {
-		return api.MediaArtifactSet{}, nil, errors.New("workflow media restore requires a verified source compatibility key")
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, errors.New("workflow media restore requires a verified source compatibility key")
 	}
-	assets, err := repository.LoadReusableMediaAssets(ctx, binding.CompatibilityKey)
+	var assets []api.ReusableMediaAsset
+	if retainedOrdinary == nil {
+		assets, err = repository.LoadReusableMediaAssets(ctx, binding.CompatibilityKey)
+	} else {
+		assets, err = repository.LoadReusableMediaAssetsForBinding(ctx, binding)
+	}
 	if err != nil {
-		return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media load reusable assets: %w", err)
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, fmt.Errorf("workflow media load reusable assets: %w", err)
 	}
 	if len(assets) == 0 {
-		return api.MediaArtifactSet{}, nil, nil
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, nil
 	}
 	snapshot, retained, err := b.mediaMutationBase(release, projections, nil, nil)
 	if err != nil {
-		return api.MediaArtifactSet{}, nil, err
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, err
 	}
 	retained.screenshotService = b.screenshots
 	retained.screenshotSubject = subject
@@ -1426,12 +1650,28 @@ func (b workflowMediaBuilder) RestoreCompatible(
 	for _, disc := range subject.Discs {
 		discNames[disc.ID] = disc.Name
 	}
+	limits := reusableScreenshotLaneLimits(projections.Projections)
+	counts := make(map[reusableScreenshotLane]int, len(limits))
 	for _, asset := range assets {
 		if err := ctx.Err(); err != nil {
-			return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media restore canceled: %w", err)
+			return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, fmt.Errorf("workflow media restore canceled: %w", err)
 		}
-		if !asset.Valid() || asset.CompatibilityKey != binding.CompatibilityKey {
+		if !asset.Valid() || asset.CompatibilityKey != binding.CompatibilityKey ||
+			(asset.Image.AdditionalDisc && asset.Image.DiscID == "") {
 			continue
+		}
+		lane := reusableScreenshotLaneFor(asset.Image)
+		scoped := lane != (reusableScreenshotLane{})
+		if scoped && (limits[lane] == 0 || asset.Selected && counts[lane] >= limits[lane]) {
+			continue
+		}
+		var prior retainedOrdinaryImage
+		if retainedOrdinary != nil {
+			var retained bool
+			prior, retained = retainedOrdinary[normalizedUploadImagePath(asset.Image.Path)]
+			if !retained || prior.artifact.Kind != asset.Kind {
+				continue
+			}
 		}
 		captureFingerprint, fingerprintErr := workflowMediaReuseCaptureFingerprint(b.config, binding.CompatibilityKey, asset.Kind, asset.Image)
 		if fingerprintErr != nil || captureFingerprint != asset.CaptureFingerprint {
@@ -1441,10 +1681,21 @@ func (b workflowMediaBuilder) RestoreCompatible(
 		image.DiscName = discNames[image.DiscID]
 		contentSHA256, hashErr := workflowMediaContentSHA256(ctx, image.Path)
 		localAvailable := hashErr == nil && strings.EqualFold(contentSHA256, asset.ContentSHA256)
-		if localAvailable {
+		if localAvailable && retainedOrdinary != nil {
+			// The current workflow still owns this verified file and its
+			// original capture record, including for future removal.
+			localAvailable = prior.image.ContentSHA256 == "" || strings.EqualFold(prior.image.ContentSHA256, contentSHA256)
+			if localAvailable {
+				image = prior.image
+				image.ContentSHA256 = contentSHA256
+				image.Processing = asset.Image.Processing
+				image.Tonemapping = asset.Image.Tonemapping
+				image.Format = reusableMediaImageFormat(image.Path)
+			}
+		} else if localAvailable {
 			materialized, materializeErr := b.materializeReusableMediaImage(ctx, binding, image, captureFingerprint, asset.ContentSHA256)
 			if materializeErr != nil && !errors.Is(materializeErr, errReusableMediaUnavailable) {
-				return api.MediaArtifactSet{}, nil, fmt.Errorf("workflow media materialize reusable artifact: %w", materializeErr)
+				return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, fmt.Errorf("workflow media materialize reusable artifact: %w", materializeErr)
 			}
 			localAvailable = materializeErr == nil
 			if localAvailable {
@@ -1452,22 +1703,33 @@ func (b workflowMediaBuilder) RestoreCompatible(
 				image = materialized
 			}
 		}
+		if scoped && !localAvailable {
+			continue
+		}
+		if scoped && asset.Selected {
+			counts[lane]++
+		}
 		sourceID := restoredUnavailableSourceID(snapshot.CaptureFingerprint, asset)
 		if localAvailable {
-			artifact := publicMediaArtifact(
-				snapshot.CaptureFingerprint,
-				"restored-"+string(asset.Kind),
-				len(snapshot.Artifacts),
-				asset.Kind,
-				image.Purpose,
-				image,
-			)
-			artifact.Order = asset.Order
-			artifact.Selected = asset.Selected
-			if asset.Kind == api.MediaArtifactDVDMenu {
-				artifact.Source = api.ScreenshotSelectionSourceDVDMenu
-			} else if asset.Imported {
-				artifact.Source = "tracker"
+			artifact := prior.artifact
+			if retainedOrdinary == nil {
+				artifact = publicMediaArtifact(
+					snapshot.CaptureFingerprint,
+					"restored-"+string(asset.Kind),
+					len(snapshot.Artifacts),
+					asset.Kind,
+					image.Purpose,
+					image,
+				)
+				artifact.Order = asset.Order
+				artifact.Selected = asset.Selected
+				if asset.Kind == api.MediaArtifactDVDMenu {
+					artifact.Source = api.ScreenshotSelectionSourceDVDMenu
+				} else if asset.Imported {
+					artifact.Source = "tracker"
+				}
+			} else if artifact.Processing != nil {
+				artifact.Processing = verifiedScreenshotProcessing(image)
 			}
 			snapshot.Artifacts = append(snapshot.Artifacts, artifact)
 			retained.ArtifactImages[artifact.ID] = image
@@ -1475,6 +1737,10 @@ func (b workflowMediaBuilder) RestoreCompatible(
 				retained.DVDMenuImages[artifact.ID] = api.DVDMenuCaptureImage{ScreenshotImage: image}
 			}
 			sourceID = artifact.ID
+		}
+		if retainedOrdinary != nil {
+			// The comparison restore preserves the workflow's own hosted variants.
+			continue
 		}
 		for linkIndex, link := range asset.HostedLinks {
 			if sourceOnlyHostedImageLink(link) {
@@ -1508,15 +1774,12 @@ func (b workflowMediaBuilder) RestoreCompatible(
 		}
 	}
 	if len(snapshot.Artifacts) == 0 {
-		return api.MediaArtifactSet{}, nil, nil
+		return api.MediaArtifactSet{}, workflowMediaPrivateArtifacts{}, nil
 	}
 	rebuildWorkflowMediaLocalSlices(&retained, snapshot)
 	requiredScreenshots, requiredMenus := projectedMediaRequirements(projections.Projections)
-	applyWorkflowMediaMinimums(&snapshot, requiredScreenshots, requiredMenus)
-	if attempts, prepared := b.restoredHostedImageAttempts(ctx, release, snapshot, retained, projections.Projections); prepared {
-		snapshot.HostAttempts = attempts
-		snapshot.ImageRequirementsPrepared = true
-	}
+	applyWorkflowMediaMinimums(&snapshot, requiredScreenshots, requiredMenus,
+		releaseworkflow.LocalScreenshotSourceRequirementsMet(snapshot.Artifacts, projections.Projections))
 	return snapshot, retained, nil
 }
 
@@ -1558,39 +1821,66 @@ func (b workflowMediaBuilder) restoredHostedImageAttemptsForSubject(
 	if b.media == nil || b.media.registry == nil {
 		return nil, false
 	}
+	if !releaseworkflow.ComparisonMediaReviewSatisfied(snapshot) {
+		return nil, false
+	}
 	requiredScreenshots, requiredMenus := projectedMediaRequirements(projections)
+	comparisonCells := workflowComparisonCells(snapshot.Comparisons)
+	mainComparisonImages := releaseworkflow.ComparisonMainScreenshotIDs(snapshot.Comparisons)
 	selectedSources := make(map[api.PublicResourceID]struct{})
 	selectedArtifactIDs := make([]api.PublicResourceID, 0, len(snapshot.Artifacts))
 	selectedScreenshots, selectedMenus := 0, 0
 	for _, artifact := range snapshot.Artifacts {
-		if !artifact.Selected || (artifact.Kind != api.MediaArtifactScreenshot && artifact.Kind != api.MediaArtifactDVDMenu) {
+		if !artifact.Selected {
+			continue
+		}
+		switch artifact.Kind {
+		case api.MediaArtifactScreenshot:
+			if artifact.PackMemberID == "" && !artifact.AdditionalDisc {
+				selectedScreenshots++
+			}
+		case api.MediaArtifactDVDMenu:
+			selectedMenus++
+		case api.MediaArtifactComparison:
+			if _, active := comparisonCells[artifact.ID]; !active {
+				continue
+			}
+			if _, main := mainComparisonImages[artifact.ID]; main {
+				selectedScreenshots++
+			}
+		case api.MediaArtifactHostedImage:
+			continue
+		default:
 			continue
 		}
 		selectedSources[artifact.ID] = struct{}{}
 		selectedArtifactIDs = append(selectedArtifactIDs, artifact.ID)
-		if artifact.Kind == api.MediaArtifactScreenshot {
-			selectedScreenshots++
-		} else {
-			selectedMenus++
-		}
 	}
 	if selectedScreenshots < requiredScreenshots || selectedMenus < requiredMenus {
 		return nil, false
 	}
 	attempts := make([]api.HostedImageAttempt, 0, len(projections))
 	for _, projection := range projections {
-		if projection.Artifacts.ScreenshotCount <= 0 && projection.Artifacts.DVDMenuCount <= 0 {
+		pack := projection.Artifacts.PackScreenshots
+		if projection.Artifacts.LocalScreenshotsOnly ||
+			(projection.Artifacts.ScreenshotCount <= 0 && projection.Artifacts.DVDMenuCount <= 0 && pack == nil &&
+				projection.Artifacts.DiscScreenshots == nil && len(comparisonCells) == 0) {
 			continue
 		}
 		tracker := strings.ToUpper(strings.TrimSpace(string(projection.TrackerID)))
 		if tracker == "" {
 			return nil, false
 		}
+		trackerSources := selectedTrackerImageSources(snapshot.Artifacts, selectedSources, projection.Artifacts)
+		trackerArtifactIDs := slices.DeleteFunc(slices.Clone(selectedArtifactIDs), func(id api.PublicResourceID) bool {
+			_, ok := trackerSources[id]
+			return !ok
+		})
 		trackerConfig, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, tracker)
 		configuredHost := strings.ToLower(strings.TrimSpace(trackerConfig.ImageHost))
-		hostedSources := make(map[api.PublicResourceID]struct{}, len(selectedSources))
-		eligibleSources := make(map[api.PublicResourceID]struct{}, len(selectedSources))
-		for _, candidate := range b.retainedHostedImageCandidates(snapshot, retained, selectedSources) {
+		hostedSources := make(map[api.PublicResourceID]struct{}, len(trackerSources))
+		eligibleSources := make(map[api.PublicResourceID]struct{}, len(trackerSources))
+		for _, candidate := range b.retainedHostedImageCandidates(snapshot, retained, trackerSources) {
 			host := strings.ToLower(strings.TrimSpace(candidate.link.Host))
 			if slices.Contains(snapshot.FailedHosts, host) {
 				continue
@@ -1602,7 +1892,7 @@ func (b workflowMediaBuilder) restoredHostedImageAttemptsForSubject(
 				eligibleSources[candidate.sourceID] = struct{}{}
 			}
 		}
-		for sourceID := range selectedSources {
+		for sourceID := range trackerSources {
 			if _, hosted := hostedSources[sourceID]; !hosted {
 				eligibleSources[sourceID] = struct{}{}
 			}
@@ -1628,10 +1918,10 @@ func (b workflowMediaBuilder) restoredHostedImageAttemptsForSubject(
 				attempt, targetCovered := b.restoredHostedImageAttempt(
 					snapshot,
 					retained,
-					selectedSources,
+					trackerSources,
 					eligibleSources,
-					selectedArtifactIDs,
-					projection.Artifacts.ScreenshotCount,
+					trackerArtifactIDs,
+					projection.Artifacts,
 					target.Host,
 					target.UsageScope,
 					target.Trackers,
@@ -1667,7 +1957,7 @@ func (b workflowMediaBuilder) restoredHostedImageAttempt(
 	selectedSources map[api.PublicResourceID]struct{},
 	eligibleSources map[api.PublicResourceID]struct{},
 	selectedArtifactIDs []api.PublicResourceID,
-	requiredScreenshots int,
+	requirements api.TrackerArtifactRequirements,
 	host string,
 	usageScope string,
 	trackers []string,
@@ -1690,6 +1980,7 @@ func (b workflowMediaBuilder) restoredHostedImageAttempt(
 		results = append(results, candidate.artifact)
 	}
 	coveredScreenshots, selectedMenus, coveredMenus := 0, 0, 0
+	mainComparisonImages := releaseworkflow.ComparisonMainScreenshotIDs(snapshot.Comparisons)
 	for _, artifact := range snapshot.Artifacts {
 		if _, selected := selectedSources[artifact.ID]; !selected {
 			continue
@@ -1705,10 +1996,18 @@ func (b workflowMediaBuilder) restoredHostedImageAttempt(
 			if covered {
 				coveredMenus++
 			}
+		case api.MediaArtifactComparison:
+			if !covered {
+				return api.HostedImageAttempt{}, false
+			}
+			if _, main := mainComparisonImages[artifact.ID]; main {
+				coveredScreenshots++
+			}
 		case api.MediaArtifactHostedImage:
 		}
 	}
-	if coveredScreenshots < requiredScreenshots || coveredMenus < selectedMenus {
+	if coveredScreenshots < requirements.ScreenshotCount || coveredMenus < selectedMenus ||
+		!scopedImageSourcesCoverRequirement(snapshot.Artifacts, coveredSources, requirements) {
 		return api.HostedImageAttempt{}, false
 	}
 	for sourceID := range eligibleSources {
@@ -1769,6 +2068,8 @@ func (b workflowMediaBuilder) preferReusableImageTargets(
 	type hostScope struct{ host, scope string }
 	sources := make(map[hostScope]map[api.PublicResourceID]struct{})
 	ordered := make([]hostScope, 0)
+	comparisonCells := workflowComparisonCells(snapshot.Comparisons)
+	mainComparisonImages := releaseworkflow.ComparisonMainScreenshotIDs(snapshot.Comparisons)
 	selectedKinds := make(map[api.PublicResourceID]api.MediaArtifactKind, len(selected))
 	for _, artifact := range snapshot.Artifacts {
 		if _, ok := selected[artifact.ID]; ok {
@@ -1801,9 +2102,12 @@ func (b workflowMediaBuilder) preferReusableImageTargets(
 	assigned := make(map[string]struct{})
 	for _, projection := range projections {
 		tracker := strings.ToUpper(strings.TrimSpace(string(projection.TrackerID)))
-		if tracker == "" || projection.Artifacts.ScreenshotCount <= 0 {
+		pack := projection.Artifacts.PackScreenshots
+		if tracker == "" || projection.Artifacts.LocalScreenshotsOnly ||
+			(projection.Artifacts.ScreenshotCount <= 0 && pack == nil && len(comparisonCells) == 0) {
 			continue
 		}
+		trackerSources := selectedTrackerImageSources(snapshot.Artifacts, selected, projection.Artifacts)
 		trackerConfig, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, tracker)
 		configuredHost := strings.ToLower(strings.TrimSpace(trackerConfig.ImageHost))
 		preserveConfiguredHost := configuredHost != "" && slices.ContainsFunc(targets, func(target trackers.ImageUploadTarget) bool {
@@ -1821,15 +2125,22 @@ func (b workflowMediaBuilder) preferReusableImageTargets(
 				usableKeys[key] = struct{}{}
 			}
 			for sourceID := range sources[key] {
+				if _, selected := trackerSources[sourceID]; !selected {
+					continue
+				}
 				hostedSources[sourceID] = struct{}{}
 				if usable {
 					eligibleSources[sourceID] = struct{}{}
 				}
 			}
 		}
-		for sourceID, kind := range selectedKinds {
-			if kind != api.MediaArtifactScreenshot && kind != api.MediaArtifactDVDMenu {
+		for sourceID := range trackerSources {
+			kind := selectedKinds[sourceID]
+			if kind != api.MediaArtifactScreenshot && kind != api.MediaArtifactDVDMenu && kind != api.MediaArtifactComparison {
 				continue
+			}
+			if _, comparison := comparisonCells[sourceID]; comparison {
+				eligibleSources[sourceID] = struct{}{}
 			}
 			if _, hosted := hostedSources[sourceID]; !hosted {
 				eligibleSources[sourceID] = struct{}{}
@@ -1841,18 +2152,32 @@ func (b workflowMediaBuilder) preferReusableImageTargets(
 			}
 			coveredScreenshots, coveredMenus := 0, 0
 			for sourceID := range sources[key] {
+				if _, selected := trackerSources[sourceID]; !selected {
+					continue
+				}
 				switch selectedKinds[sourceID] {
 				case api.MediaArtifactScreenshot:
 					coveredScreenshots++
 				case api.MediaArtifactDVDMenu:
 					coveredMenus++
+				case api.MediaArtifactComparison:
+					if _, main := mainComparisonImages[sourceID]; main {
+						coveredScreenshots++
+					}
 				case api.MediaArtifactHostedImage:
 				}
 			}
-			if coveredScreenshots < projection.Artifacts.ScreenshotCount || coveredMenus < selectedMenus {
+			if coveredScreenshots < projection.Artifacts.ScreenshotCount || coveredMenus < selectedMenus ||
+				!scopedImageSourcesCoverRequirement(snapshot.Artifacts, sources[key], projection.Artifacts) {
 				continue
 			}
-			missingSelected := coveredScreenshots+coveredMenus < len(eligibleSources)
+			missingSelected := false
+			for sourceID := range eligibleSources {
+				if _, covered := sources[key][sourceID]; !covered {
+					missingSelected = true
+					break
+				}
+			}
 			canUploadHere := imagehostpolicy.IsUploadHost(key.host) && slices.ContainsFunc(targets, func(target trackers.ImageUploadTarget) bool {
 				return strings.EqualFold(target.Host, key.host) && normalizeImageUploadUsageScope(target.UsageScope) == key.scope &&
 					slices.ContainsFunc(target.Trackers, func(candidate string) bool {
@@ -1907,12 +2232,29 @@ func (b workflowMediaBuilder) preferReusableImageTargets(
 	return preferred, nil
 }
 
+func workflowComparisonCells(plan *api.ComparisonPlan) map[api.PublicResourceID]api.ComparisonCell {
+	if plan == nil {
+		return nil
+	}
+	cells := make(map[api.PublicResourceID]api.ComparisonCell)
+	for _, row := range plan.Rows {
+		if row.Excluded {
+			continue
+		}
+		for _, cell := range row.Cells {
+			cells[cell.ArtifactID] = cell
+		}
+	}
+	return cells
+}
+
 func (b workflowMediaBuilder) retainedHostedImageCandidates(
 	snapshot api.MediaArtifactSet,
 	retained workflowMediaPrivateArtifacts,
 	selectedSources map[api.PublicResourceID]struct{},
 ) []retainedHostedImageCandidate {
 	candidates := make([]retainedHostedImageCandidate, 0, len(retained.HostedImages))
+	comparisonCells := workflowComparisonCells(snapshot.Comparisons)
 	for _, artifact := range snapshot.Artifacts {
 		if artifact.Kind != api.MediaArtifactHostedImage || !artifact.Selected {
 			continue
@@ -1926,6 +2268,17 @@ func (b workflowMediaBuilder) retainedHostedImageCandidates(
 			continue
 		}
 		if _, selected := selectedSources[sourceID]; !selected {
+			continue
+		}
+		if cell, comparison := comparisonCells[sourceID]; comparison {
+			image, exists := retained.ArtifactImages[sourceID]
+			if !exists || artifact.Purpose != api.ScreenshotPurposeComparison || image.Purpose != api.ScreenshotPurposeComparison ||
+				link.Purpose != api.ScreenshotPurposeComparison || cell.ContentSHA256 == "" ||
+				image.ContentSHA256 != cell.ContentSHA256 || link.ContentSHA256 != cell.ContentSHA256 ||
+				!strings.EqualFold(normalizedUploadImagePath(image.Path), normalizedUploadImagePath(link.ImagePath)) {
+				continue
+			}
+		} else if artifact.Purpose == api.ScreenshotPurposeComparison || link.Purpose == api.ScreenshotPurposeComparison {
 			continue
 		}
 		accountScope, err := workflowMediaHostAccountScope(b.config, link.Host)
@@ -1951,6 +2304,7 @@ func (b workflowMediaBuilder) retainedHostedImageLinks(
 ) ([]api.UploadedImageLink, []api.UploadedImageLink, []api.PublicResourceID) {
 	links := make([]api.UploadedImageLink, 0, len(retained.HostedImages))
 	valid := make(map[api.PublicResourceID]struct{}, len(retained.HostedImages))
+	comparisonCells := workflowComparisonCells(snapshot.Comparisons)
 	for _, candidate := range b.retainedHostedImageCandidates(snapshot, retained, selectedSources) {
 		pathKey := strings.ToLower(normalizedUploadImagePath(candidate.link.ImagePath))
 		if pathKey == "" || sourceByPath[pathKey] != candidate.sourceID {
@@ -1995,7 +2349,8 @@ func (b workflowMediaBuilder) retainedHostedImageLinks(
 			scopeErr == nil && link.AccountScope == accountScope &&
 			strings.EqualFold(normalizedUploadImagePath(link.ImagePath), normalizedUploadImagePath(currentPath)) &&
 			(!hostMatched || scopeMatched)
-		if validAssociation {
+		_, comparison := comparisonCells[sourceID]
+		if validAssociation && !comparison {
 			continue
 		}
 		if artifact.Selected {
@@ -2157,7 +2512,7 @@ func rebuildWorkflowMediaLocalSlices(a *workflowMediaPrivateArtifacts, snapshot 
 				menu = api.DVDMenuCaptureImage{ScreenshotImage: image}
 			}
 			a.DVDMenus = append(a.DVDMenus, menu)
-		case api.MediaArtifactHostedImage:
+		case api.MediaArtifactHostedImage, api.MediaArtifactComparison:
 		}
 	}
 }
@@ -2257,10 +2612,21 @@ func (b workflowMediaBuilder) UploadImages(
 	}
 	retained = cloneWorkflowMediaPrivateArtifacts(retained)
 	host = strings.ToLower(strings.TrimSpace(host))
+	if err := verifyWorkflowComparisons(ctx, snapshot, retained, &b.config.ScreenshotHandling); err != nil {
+		return api.MediaArtifactSet{}, nil, nil, err
+	}
+	localOnlySelection := len(projections.Projections) > 0 && !slices.ContainsFunc(projections.Projections, func(projection api.TrackerReleaseProjection) bool {
+		return !projection.Artifacts.LocalScreenshotsOnly
+	})
 	failedHost := slices.Contains(snapshot.FailedHosts, host)
-	if failedHost && !retry {
+	if !localOnlySelection && failedHost && !retry {
 		return api.MediaArtifactSet{}, nil, nil, errors.New("failed image host requires explicit retry")
 	}
+	hostingScope, err := workflowMediaHostAccountScope(b.config, "")
+	if err != nil {
+		return api.MediaArtifactSet{}, nil, nil, err
+	}
+	retained.imageHostingScope = hostingScope
 	selected := make(map[api.PublicResourceID]struct{}, len(artifactIDs))
 	for _, artifactID := range artifactIDs {
 		selected[artifactID] = struct{}{}
@@ -2273,7 +2639,7 @@ func (b workflowMediaBuilder) UploadImages(
 		if _, requested := selected[artifact.ID]; !requested {
 			continue
 		}
-		if artifact.Kind != api.MediaArtifactScreenshot && artifact.Kind != api.MediaArtifactDVDMenu {
+		if artifact.Kind != api.MediaArtifactScreenshot && artifact.Kind != api.MediaArtifactDVDMenu && artifact.Kind != api.MediaArtifactComparison {
 			return api.MediaArtifactSet{}, nil, nil, errors.New("only local workflow media can be hosted")
 		}
 		if !artifact.Selected {
@@ -2291,6 +2657,9 @@ func (b workflowMediaBuilder) UploadImages(
 	}
 	if len(images) != len(artifactIDs) {
 		return api.MediaArtifactSet{}, nil, nil, errors.New("workflow media upload selection is incomplete")
+	}
+	if localOnlySelection {
+		return snapshot, retained, nil, nil
 	}
 	trackerNames := make([]string, 0, len(projections.Projections))
 	for _, projection := range projections.Projections {
@@ -2378,7 +2747,9 @@ func (b workflowMediaBuilder) UploadImages(
 			Recovery:  api.OperationRecoveryConfirm,
 		}, api.ErrReleaseWorkflowEffectAlreadySucceeded)
 	}
-	result, err := b.media.uploadImagesToTargetsWithFallback(
+	uploader := *b.media
+	uploader.uploadProjections = projections.Projections
+	result, err := uploader.uploadImagesToTargetsWithFallback(
 		ctx,
 		subject,
 		imageInput.Host,
@@ -2522,11 +2893,6 @@ func (b workflowMediaBuilder) UploadImages(
 			currentFailures = append(currentFailures, hostedImageFailure(api.TrackerID(tracker), failure.Host, failure.Message))
 		}
 	}
-	if retry {
-		reconcileRetriedImageHostFailures(&snapshot, projections.Projections, attempts, currentFailures)
-	} else {
-		snapshot.Failures = append(snapshot.Failures, currentFailures...)
-	}
 	failedHosts := make(map[string]struct{}, len(snapshot.FailedHosts)+len(result.FailedHosts))
 	for _, failed := range snapshot.FailedHosts {
 		failedHosts[strings.ToLower(strings.TrimSpace(failed))] = struct{}{}
@@ -2541,6 +2907,11 @@ func (b workflowMediaBuilder) UploadImages(
 		delete(failedHosts, host)
 	}
 	snapshot.FailedHosts = sortedMapKeys(failedHosts)
+	if retry {
+		reconcileRetriedImageHostFailures(&snapshot, projections.Projections, attempts, currentFailures)
+	} else {
+		snapshot.Failures = append(snapshot.Failures, currentFailures...)
+	}
 	snapshot.Artifacts = slices.Clone(snapshot.Artifacts)
 	refreshMediaProcessing(&snapshot, retained)
 	return snapshot, retained, attempts, nil
@@ -2664,8 +3035,12 @@ func workflowMediaReuseCaptureFingerprint(
 		FFmpegCompression int
 		TonemapAlgorithm  string
 		Desat             float64
+		PackMemberID      string `json:",omitempty"`
+		AdditionalDisc    bool   `json:",omitempty"`
 	}{
 		Version:           "media-capture-v2",
+		PackMemberID:      image.PackMemberID,
+		AdditionalDisc:    image.AdditionalDisc,
 		CompatibilityKey:  compatibilityKey,
 		Kind:              kind,
 		Purpose:           image.Purpose,
@@ -2882,10 +3257,6 @@ func reconcileRetriedImageHostFailures(
 	attempts []api.HostedImageAttempt,
 	currentFailures []api.WorkflowFailure,
 ) {
-	artifacts := make(map[api.PublicResourceID]api.MediaArtifact, len(snapshot.Artifacts))
-	for _, artifact := range snapshot.Artifacts {
-		artifacts[artifact.ID] = artifact
-	}
 	allAttempts := make([]api.HostedImageAttempt, 0, len(snapshot.HostAttempts)+len(attempts))
 	allAttempts = append(allAttempts, snapshot.HostAttempts...)
 	allAttempts = append(allAttempts, attempts...)
@@ -2901,29 +3272,18 @@ func reconcileRetriedImageHostFailures(
 
 	satisfied := make(map[string]struct{}, len(projections))
 	for _, projection := range projections {
+		if projection.Artifacts.LocalScreenshotsOnly {
+			continue
+		}
 		tracker := strings.ToUpper(strings.TrimSpace(string(projection.TrackerID)))
-		required := projection.Artifacts.ScreenshotCount
 		if tracker == "" || !slices.ContainsFunc(attempts, func(attempt api.HostedImageAttempt) bool {
 			return attempt.Status == api.StageStatusCompleted && attemptApplies(attempt, tracker)
 		}) {
 			continue
 		}
-		sources := make(map[api.PublicResourceID]struct{}, required)
-		for _, attempt := range allAttempts {
-			if !attemptApplies(attempt, tracker) {
-				continue
-			}
-			for _, result := range attempt.Results {
-				hosted, hostedOK := artifacts[result.ID]
-				source, sourceOK := artifacts[api.PublicResourceID(strings.TrimSpace(hosted.Source))]
-				if hostedOK && sourceOK && hosted.Selected && hosted.Kind == api.MediaArtifactHostedImage &&
-					hosted.Purpose == api.ScreenshotPurposeFinal && source.Selected &&
-					source.Kind == api.MediaArtifactScreenshot && source.Purpose == api.ScreenshotPurposeFinal {
-					sources[source.ID] = struct{}{}
-				}
-			}
-		}
-		if len(sources) >= required {
+		coverage := *snapshot
+		coverage.HostAttempts = allAttempts
+		if releaseworkflow.HostedScreenshotRequirementsMet(coverage, []api.TrackerReleaseProjection{projection}) {
 			satisfied[tracker] = struct{}{}
 		}
 	}
@@ -3150,6 +3510,15 @@ func projectedMediaRequirements(projections []api.TrackerReleaseProjection) (int
 	return screenshots, dvdMenus
 }
 
+func projectedAdditionalDiscCount(projections []api.TrackerReleaseProjection) int {
+	for _, projection := range projections {
+		if requirement := projection.Artifacts.DiscScreenshots; requirement != nil {
+			return requirement.AdditionalCount
+		}
+	}
+	return 0
+}
+
 func workflowMediaRequirementsFingerprint(projections []api.TrackerReleaseProjection) (api.WorkflowFingerprint, error) {
 	type trackerRequirements struct {
 		TrackerID api.TrackerID
@@ -3179,6 +3548,8 @@ func publicMediaArtifact(
 	return api.MediaArtifact{
 		Processing:       verifiedScreenshotProcessing(image),
 		ID:               api.PublicResourceID("media_" + idFingerprint[:24]),
+		PackMemberID:     image.PackMemberID,
+		AdditionalDisc:   image.AdditionalDisc,
 		DiscID:           image.DiscID,
 		DiscName:         image.DiscName,
 		Kind:             kind,
@@ -3210,6 +3581,22 @@ func refreshMediaProcessing(snapshot *api.MediaArtifactSet, retained workflowMed
 		if artifact.Processing != nil {
 			artifact.Processing = verifiedScreenshotProcessing(retained.ArtifactImages[artifact.ID])
 		}
+	}
+}
+
+func refreshLocalScreenshotAvailability(snapshot *api.MediaArtifactSet, retained workflowMediaPrivateArtifacts) {
+	for index := range snapshot.Artifacts {
+		artifact := &snapshot.Artifacts[index]
+		if artifact.Kind != api.MediaArtifactScreenshot || artifact.Purpose != api.ScreenshotPurposeFinal {
+			continue
+		}
+		image, err := retained.imageForArtifact(*snapshot, artifact.ID)
+		if err != nil {
+			artifact.SourceUnavailable = true
+			continue
+		}
+		info, err := os.Stat(image.Path)
+		artifact.SourceUnavailable = err != nil || !info.Mode().IsRegular() || info.Size() == 0
 	}
 }
 

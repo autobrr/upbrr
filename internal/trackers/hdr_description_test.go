@@ -9,8 +9,48 @@ import (
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/config"
+	descriptionunit3d "github.com/autobrr/upbrr/internal/description/unit3d"
 	"github.com/autobrr/upbrr/pkg/api"
 )
+
+func TestRegeneratingUnit3DReplacesRelabeledGeneratedMedia(t *testing.T) {
+	t.Parallel()
+	const manual = "[spoiler=Custom analysis]Imported notes and image references[/spoiler]"
+	const previous = "\n\n[spoiler=Audio Plots]\n[code]old audio statistics[/code]\n[/spoiler]" +
+		"\n\n[spoiler=HDR plots]\n[img]https://images.example.invalid/old-hdr.png[/img]\n[/spoiler]" +
+		"\n\n[spoiler=source_comparisons]\n[comparison=Source, Encode]\nhttps://images.example.invalid/old-source.png\n" +
+		"https://images.example.invalid/old-encode.png\n[/comparison]\n[/spoiler]"
+	cfg := config.Config{Description: config.DescriptionSettingsConfig{
+		AudioPlotsLabel: "Custom analysis",
+		HDRPlotsLabel:   "Custom HDR",
+		Labels:          map[string]string{"comparison.heading": "Custom comparison"},
+		SectionOrder:    config.DescriptionSectionOrder{config.DescriptionHDRPlots, config.DescriptionAudioPlots},
+	}}
+	old, err := descriptionunit3d.BuildDescription(t.Context(), api.DescriptionSubject{}, cfg, config.TrackerConfig{}, api.NopLogger{}, manual+previous, nil, nil)
+	if err != nil || !strings.Contains(old, "old audio statistics") || !strings.Contains(old, "old-hdr.png") || !strings.Contains(old, "old-source.png") {
+		t.Fatalf("failed to generate prior evidence: %q, err=%v", old, err)
+	}
+	if strings.Index(old, "old-hdr.png") >= strings.Index(old, "old audio statistics") {
+		t.Fatalf("description did not put HDR evidence before audio: %q", old)
+	}
+	subject := api.UploadSubject{
+		SourcePath:          filepath.Join(t.TempDir(), "Synthetic.Release.mkv"),
+		ExactMedia:          &api.ExactMediaAssets{},
+		DescriptionOverride: old,
+	}
+	registry := descriptionAssetsTestRegistry(t)
+	assets, err := ResolveDescriptionAssets(t.Context(), "AITHER", subject, &stubRepo{}, api.NopLogger{}, registry)
+	if err != nil || !strings.Contains(assets.Description, manual) || strings.Contains(assets.Description, "old audio statistics") ||
+		strings.Contains(assets.Description, "old-hdr.png") || strings.Contains(assets.Description, "old-source.png") {
+		t.Fatalf("regenerated media=%q, err=%v", assets.Description, err)
+	}
+	subject.DescriptionGroupsFinal = true
+	subject.DescriptionGroups = []api.DescriptionBuilderGroup{{Trackers: []string{"AITHER"}, RawDescription: old}}
+	assets, err = ResolveDescriptionAssets(t.Context(), "AITHER", subject, &stubRepo{}, api.NopLogger{}, registry)
+	if err != nil || assets.Description != old {
+		t.Fatalf("final description changed: %q, err=%v", assets.Description, err)
+	}
+}
 
 func TestCombinedHDRAudioStatsRemainInDescriptionsWithoutHosting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "waveform.png")

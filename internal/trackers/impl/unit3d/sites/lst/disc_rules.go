@@ -21,6 +21,9 @@ func discReviewFailures(subject api.TrackerValidationSubject) []api.RuleFailure 
 		api.RuleDispositionAdvisory,
 		api.MetadataEvidenceStatusPartial,
 	)
+	if promotedRules(subject) {
+		guidance.Reason += " Verify that any extras-only disc sold with the main feature is included and that a primary retail box set stays together."
+	}
 	failures := []api.RuleFailure{guidance}
 
 	if trackers.IsFullDiscUpload(subject.DiscType, subject.Type) && slices.Contains(subject.PackageFacts.Extensions, ".iso") &&

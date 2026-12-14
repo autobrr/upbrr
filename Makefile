@@ -1,4 +1,4 @@
-.PHONY: help build backend frontend frontend-bundle dev dev-frontend test test-go test-go-fast test-frontend e2e e2e-build e2e-web e2e-cli lint lint-json logpolicy pathpolicy literalpolicy architecturepolicy workflow-contracts workflow-contracts-check correction-choices correction-choices-check literalpolicy-fix precommit prepush fmt fmt-go fmt-frontend gofix gofix-check gofix-changed gofix-check-changed commitmsg-check clean
+.PHONY: help build backend frontend frontend-bundle dev dev-frontend test test-go test-go-fast test-frontend e2e e2e-build e2e-web e2e-cli lint lint-json logpolicy pathpolicy literalpolicy architecturepolicy workflow-contracts workflow-contracts-check correction-choices correction-choices-check literalpolicy-fix fmt fmt-go fmt-frontend gofix gofix-check gofix-changed gofix-check-changed commitmsg-check clean
 
 ifeq ($(OS),Windows_NT)
 EXE := .exe
@@ -16,11 +16,12 @@ endif
 
 CLI_OUT := dist/upbrr$(EXE)
 E2E_CLI_OUT := dist/upbrr-e2e$(EXE)
-GO_TEST_FLAGS := -race -v -timeout 20m
-# Per-binary limits; package test concurrency remains Go's default -p.
-GO_TEST_SCHEDULER_FLAGS := -cpu=4 -parallel=4
+GO_TEST_FLAGS := -race -timeout 20m
+# Bound both package concurrency and per-binary workers to avoid GOMAXPROCS*4 oversubscription.
+GO_TEST_SCHEDULER_FLAGS := -p=4 -cpu=4 -parallel=4
 GO_TEST_FAST_FLAGS := -timeout 20m
 GOLANGCI_FLAGS := --timeout=5m
+LINT_JOBS ?= 5
 help:
 	@echo Build
 	@echo   make build              Full native build: WebUI, embedded assets, CLI
@@ -37,9 +38,9 @@ help:
 	@echo   make test-go            Run full Go test suite with race detector
 	@echo   make test-go-fast       Run full Go test suite without race detector
 	@echo   make test-frontend      Run frontend lint/type/format/dead-code/unit checks
-	@echo   make e2e                Run all Playwright E2E projects
-	@echo   make e2e-web            Run embedded web E2E projects
-	@echo   make e2e-cli            Run CLI full-upload E2E project
+	@echo   make e2e                Run all Vitest process integration tests
+	@echo   make e2e-web            Run embedded HTTP integration tests
+	@echo   make e2e-cli            Run CLI full-upload integration tests
 	@$(BLANK)
 	@echo Linting
 	@echo   make lint               Run architecture/path/literal policies and full Go lint
@@ -51,10 +52,6 @@ help:
 	@echo   make lint-json          Write Go lint JSON to lint-report.json
 	@echo   make logpolicy          Run logging policy check
 	@echo   make pathpolicy         Run path portability policy check
-	@$(BLANK)
-	@echo Pre-commit
-	@echo   make precommit          Run Lefthook pre-commit
-	@echo   make prepush            Run Lefthook pre-push
 	@$(BLANK)
 	@echo Formatting
 	@echo   make fmt                Run Go formatter and frontend Prettier
@@ -90,13 +87,12 @@ dev-frontend:
 
 test: test-go test-frontend
 
-# GO_TEST_SCHEDULER_FLAGS limits each package's test binary, not package concurrency.
+# GO_TEST_SCHEDULER_FLAGS bounds package concurrency and per-binary workers.
 test-go:
 	go test $(GO_TEST_SCHEDULER_FLAGS) $(GO_TEST_FLAGS) ./...
 
-# Keep the fast suite on Go's default per-binary and package concurrency.
 test-go-fast:
-	go test $(GO_TEST_FAST_FLAGS) ./...
+	go test $(GO_TEST_SCHEDULER_FLAGS) $(GO_TEST_FAST_FLAGS) ./...
 
 test-frontend:
 	pnpm --dir webui run lint
@@ -106,7 +102,7 @@ test-frontend:
 	pnpm --dir webui run format:check
 
 e2e: e2e-build
-	pnpm --dir webui run test:e2e:full
+	pnpm --dir webui run test:integration
 
 e2e-build:
 	node --test webui/e2e/helpers/appReadiness.test.mjs
@@ -121,12 +117,13 @@ endif
 	go build -tags e2e -o $(E2E_CLI_OUT) ./cmd/upbrr
 
 e2e-web: e2e-build
-	pnpm --dir webui run test:e2e:web
+	pnpm --dir webui run test:integration embedded-http
 
 e2e-cli: e2e-build
-	pnpm --dir webui exec playwright test --project=cli-full-upload
+	pnpm --dir webui run test:integration cli-full-upload
 
-lint: architecturepolicy pathpolicy literalpolicy workflow-contracts-check correction-choices-check
+lint:
+	$(MAKE) -j$(LINT_JOBS) architecturepolicy pathpolicy literalpolicy workflow-contracts-check correction-choices-check
 	golangci-lint run $(GOLANGCI_FLAGS) ./...
 
 lint-json:
@@ -159,17 +156,6 @@ correction-choices-check:
 literalpolicy-fix:
 	go run ./cmd/literalpolicy -fix
 	golangci-lint fmt
-
-precommit:
-	lefthook run pre-commit
-	git diff --check
-	$(MAKE) gofix-check-changed
-	$(MAKE) lint
-	$(MAKE) logpolicy
-	$(MAKE) test-frontend
-
-prepush:
-	lefthook run pre-push
 
 fmt: fmt-go fmt-frontend
 

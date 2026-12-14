@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/autobrr/upbrr/internal/logging"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
@@ -87,6 +88,7 @@ func submitPreparedUpload(
 	apiKey string,
 	artifactPath string,
 ) (api.UploadSummary, error) {
+	req.Logger = logging.FromContext(ctx, req.Logger)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, strings.NewReader(string(body)))
 	if err != nil {
 		return api.UploadSummary{}, submission.NewError(submission.NotSent, fmt.Errorf("trackers: SPD build upload request: %w", err))
@@ -112,6 +114,7 @@ func submitPreparedUpload(
 		return api.UploadSummary{}, fmt.Errorf("trackers: SPD decode response: %s", commonhttp.RedactErrorDetail(err.Error()))
 	}
 	if result.Success && decoded.Status != nil && *decoded.Status && !decoded.Error {
+		acceptedAt := time.Now()
 		torrentID := commonhttp.PositiveTorrentID(decoded.Torrent.ID)
 		torrentURL, downloadURL := "", ""
 		if torrentID != "" {
@@ -128,7 +131,8 @@ func submitPreparedUpload(
 			artifactPath = ""
 		}
 		return api.UploadSummary{
-			Uploaded: 1,
+			AcceptedAt: acceptedAt,
+			Uploaded:   1,
 			UploadedTorrents: []api.UploadedTorrent{{
 				Tracker:     "SPD",
 				TorrentID:   torrentID,

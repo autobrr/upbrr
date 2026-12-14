@@ -4,9 +4,11 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/services/db"
@@ -14,6 +16,56 @@ import (
 	dupechecking "github.com/autobrr/upbrr/internal/trackers/dupe"
 	"github.com/autobrr/upbrr/pkg/api"
 )
+
+// RecoverInterruptedWorkflows settles expired local effects before a new
+// runtime is activated. The maintenance module has no external services.
+func RecoverInterruptedWorkflows(ctx context.Context, repo *db.SQLiteRepository, logger api.Logger) (result error) {
+	scopes, err := repo.ListReleaseWorkflowRecoveryScopes(ctx)
+	if err != nil {
+		return fmt.Errorf("list interrupted workflows: %w", err)
+	}
+	if len(scopes) == 0 {
+		return nil
+	}
+	persistent, err := releaseworkflow.NewPersistentRepository(repo)
+	if err != nil {
+		return fmt.Errorf("open retained workflow state: %w", err)
+	}
+	vault, err := NewRecoveryPrivateArtifactVault(repo)
+	if err != nil {
+		return err
+	}
+	recovery, err := releaseworkflow.NewRecovery(persistent, repo, vault)
+	if err != nil {
+		return fmt.Errorf("open interrupted workflow recovery: %w", err)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		result = errors.Join(result, recovery.Shutdown(cleanup))
+	}()
+	var recoveryErr error
+	for _, scope := range scopes {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(recoveryErr, err)
+		}
+		if err := recovery.RecoverAutomatically(ctx, scope, logger); err != nil {
+			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("recover interrupted workflow %s: %w", scope.WorkflowID, err))
+		}
+	}
+	if recoveryErr != nil {
+		return recoveryErr
+	}
+	scopes, err = repo.ListReleaseWorkflowRecoveryScopes(ctx)
+	if err != nil {
+		return fmt.Errorf("inspect remaining interrupted workflows: %w", err)
+	}
+	if len(scopes) != 0 {
+		return fmt.Errorf("workflow %s still has an interrupted effect without an exact recovery action: %w",
+			scopes[0].WorkflowID, api.ErrReleaseWorkflowEffectOutcomeUnknown)
+	}
+	return nil
+}
 
 // NewRecoveryPrivateArtifactVault opens retained workflow resources without
 // activating configuration or constructing external services.
@@ -104,14 +156,21 @@ func decodeWorkflowDupePrivateEvidence(payload []byte) (any, error) {
 }
 
 type persistedWorkflowMediaArtifacts struct {
-	Screenshots       []api.ScreenshotImage                          `json:"screenshots,omitempty"`
-	DVDMenus          []api.DVDMenuCaptureImage                      `json:"dvdMenus,omitempty"`
-	ArtifactImages    map[api.PublicResourceID]api.ScreenshotImage   `json:"artifactImages,omitempty"`
-	HostedImages      map[api.PublicResourceID]api.UploadedImageLink `json:"hostedImages,omitempty"`
-	HostedSources     map[api.PublicResourceID]api.PublicResourceID  `json:"hostedSources,omitempty"`
-	ScreenshotSubject api.ScreenshotSubject                          `json:"screenshotSubject"`
-	DVDMenuSubject    api.DVDMenuSubject                             `json:"dvdMenuSubject"`
-	PendingDeletes    []persistedWorkflowMediaPendingDelete          `json:"pendingDeletes,omitempty"`
+	ComparisonAnalysisExecutable string                                           `json:"comparisonAnalysisExecutable,omitempty"`
+	ComparisonInventory          *comparisonSceneInventory                        `json:"comparisonInventory,omitempty"`
+	HostedAccountScopes          map[api.PublicResourceID]string                  `json:"hostedAccountScopes,omitempty"`
+	ImageHostingScope            string                                           `json:"imageHostingScope,omitempty"`
+	ComparisonSources            map[string]workflowComparisonSource              `json:"comparisonSources,omitempty"`
+	ComparisonCaptions           map[api.PublicResourceID]int                     `json:"comparisonCaptions,omitempty"`
+	ComparisonRenderSettings     map[api.PublicResourceID]api.WorkflowFingerprint `json:"comparisonRenderSettings,omitempty"`
+	Screenshots                  []api.ScreenshotImage                            `json:"screenshots,omitempty"`
+	DVDMenus                     []api.DVDMenuCaptureImage                        `json:"dvdMenus,omitempty"`
+	ArtifactImages               map[api.PublicResourceID]api.ScreenshotImage     `json:"artifactImages,omitempty"`
+	HostedImages                 map[api.PublicResourceID]api.UploadedImageLink   `json:"hostedImages,omitempty"`
+	HostedSources                map[api.PublicResourceID]api.PublicResourceID    `json:"hostedSources,omitempty"`
+	ScreenshotSubject            api.ScreenshotSubject                            `json:"screenshotSubject"`
+	DVDMenuSubject               api.DVDMenuSubject                               `json:"dvdMenuSubject"`
+	PendingDeletes               []persistedWorkflowMediaPendingDelete            `json:"pendingDeletes,omitempty"`
 }
 
 type persistedWorkflowMediaPendingDelete struct {
@@ -124,6 +183,12 @@ type persistedWorkflowMediaPendingDelete struct {
 }
 
 func (a workflowMediaPrivateArtifacts) MarshalPrivateResource() (string, []byte, error) {
+	accountScopes := make(map[api.PublicResourceID]string, len(a.HostedImages))
+	for id, link := range a.HostedImages {
+		if link.AccountScope != "" {
+			accountScopes[id] = link.AccountScope
+		}
+	}
 	pending := a.pendingDeletes()
 	persistedPending := make([]persistedWorkflowMediaPendingDelete, 0, len(pending))
 	for _, deletion := range pending {
@@ -137,14 +202,21 @@ func (a workflowMediaPrivateArtifacts) MarshalPrivateResource() (string, []byte,
 		})
 	}
 	payload, err := json.Marshal(persistedWorkflowMediaArtifacts{
-		Screenshots:       append([]api.ScreenshotImage(nil), a.Screenshots...),
-		DVDMenus:          append([]api.DVDMenuCaptureImage(nil), a.DVDMenus...),
-		ArtifactImages:    cloneScreenshotImageMap(a.ArtifactImages),
-		HostedImages:      cloneUploadedImageMap(a.HostedImages),
-		HostedSources:     cloneHostedSourceMap(a.HostedSources),
-		ScreenshotSubject: a.screenshotSubject,
-		DVDMenuSubject:    a.dvdMenuSubject,
-		PendingDeletes:    persistedPending,
+		HostedAccountScopes:          accountScopes,
+		ImageHostingScope:            a.imageHostingScope,
+		ComparisonSources:            a.ComparisonSources,
+		ComparisonCaptions:           a.ComparisonCaptions,
+		ComparisonInventory:          cloneComparisonInventory(a.ComparisonInventory),
+		ComparisonAnalysisExecutable: a.ComparisonAnalysisExecutable,
+		ComparisonRenderSettings:     a.ComparisonRenderSettings,
+		Screenshots:                  append([]api.ScreenshotImage(nil), a.Screenshots...),
+		DVDMenus:                     append([]api.DVDMenuCaptureImage(nil), a.DVDMenus...),
+		ArtifactImages:               cloneScreenshotImageMap(a.ArtifactImages),
+		HostedImages:                 cloneUploadedImageMap(a.HostedImages),
+		HostedSources:                cloneHostedSourceMap(a.HostedSources),
+		ScreenshotSubject:            a.screenshotSubject,
+		DVDMenuSubject:               a.dvdMenuSubject,
+		PendingDeletes:               persistedPending,
 	})
 	if err != nil {
 		return "", nil, fmt.Errorf("marshal workflow media artifacts: %w", err)
@@ -156,6 +228,12 @@ func decodeWorkflowMediaPrivateArtifacts(builder workflowMediaBuilder, payload [
 	var persisted persistedWorkflowMediaArtifacts
 	if err := json.Unmarshal(payload, &persisted); err != nil {
 		return workflowMediaPrivateArtifacts{}, fmt.Errorf("decode workflow media artifacts: %w", err)
+	}
+	for id, scope := range persisted.HostedAccountScopes {
+		if link, ok := persisted.HostedImages[id]; ok {
+			link.AccountScope = scope
+			persisted.HostedImages[id] = link
+		}
 	}
 	pending := make([]workflowMediaPendingDelete, 0, len(persisted.PendingDeletes))
 	for _, deletion := range persisted.PendingDeletes {
@@ -194,18 +272,24 @@ func decodeWorkflowMediaPrivateArtifacts(builder workflowMediaBuilder, payload [
 		commitState = &workflowMediaCommitState{pending: pending}
 	}
 	return workflowMediaPrivateArtifacts{
-		Screenshots:       append([]api.ScreenshotImage(nil), persisted.Screenshots...),
-		DVDMenus:          append([]api.DVDMenuCaptureImage(nil), persisted.DVDMenus...),
-		ArtifactImages:    cloneScreenshotImageMap(persisted.ArtifactImages),
-		HostedImages:      cloneUploadedImageMap(persisted.HostedImages),
-		HostedSources:     cloneHostedSourceMap(persisted.HostedSources),
-		screenshotService: builder.screenshots,
-		screenshotSubject: persisted.ScreenshotSubject,
-		dvdMenuService:    builder.dvdMenus,
-		dvdMenuSubject:    persisted.DVDMenuSubject,
-		hostedRepository:  builder.media.repo,
-		mediaReuse:        builder.media.mediaReuse,
-		commitState:       commitState,
+		ComparisonSources:            persisted.ComparisonSources,
+		ComparisonCaptions:           persisted.ComparisonCaptions,
+		ComparisonInventory:          cloneComparisonInventory(persisted.ComparisonInventory),
+		ComparisonAnalysisExecutable: persisted.ComparisonAnalysisExecutable,
+		ComparisonRenderSettings:     persisted.ComparisonRenderSettings,
+		Screenshots:                  append([]api.ScreenshotImage(nil), persisted.Screenshots...),
+		DVDMenus:                     append([]api.DVDMenuCaptureImage(nil), persisted.DVDMenus...),
+		ArtifactImages:               cloneScreenshotImageMap(persisted.ArtifactImages),
+		HostedImages:                 cloneUploadedImageMap(persisted.HostedImages),
+		HostedSources:                cloneHostedSourceMap(persisted.HostedSources),
+		imageHostingScope:            persisted.ImageHostingScope,
+		screenshotService:            builder.screenshots,
+		screenshotSubject:            persisted.ScreenshotSubject,
+		dvdMenuService:               builder.dvdMenus,
+		dvdMenuSubject:               persisted.DVDMenuSubject,
+		hostedRepository:             builder.media.repo,
+		mediaReuse:                   builder.media.mediaReuse,
+		commitState:                  commitState,
 	}, nil
 }
 

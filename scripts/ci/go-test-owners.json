@@ -1,0 +1,6 @@
+{
+  "core": "/internal/core$",
+  "workflow": "/internal/(releaseworkflow|preparedrelease|webserver)(/|$)",
+  "media": "/internal/(services/(audioanalysis|hdranalysis|screenshots|dvdmenus)|imagehosting|imageevidence)(/|$)",
+  "metadata": "/internal/(metadata|externalidentity|configstore|config|services/db)(/|$)"
+}

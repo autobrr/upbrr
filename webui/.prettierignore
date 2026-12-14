@@ -15,7 +15,6 @@ yarn.lock
 coverage/
 .cache/
 .eslintcache
-playwright-report/
 test-results/
 
 # Instruction-file aliases are link placeholders in Windows worktrees.

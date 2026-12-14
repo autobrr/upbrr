@@ -32,6 +32,7 @@ export type RouteViewContextValue = Readonly<{
   applicationInfoLoading: boolean;
   applicationInfoError: string;
   sourcePathHistory: SourcePathHistoryEntry[];
+  rememberSourcePath: (path: string, mode: SourcePathMode) => void;
   trackerUploadItems: Parameters<typeof InputPage>[0]["trackerUploadItems"];
   trackerIconSrcByName: Parameters<typeof InputPage>[0]["trackerIconSrcByName"];
   useFavicons: boolean;
@@ -110,6 +111,7 @@ function InputRoute() {
   const {
     session,
     sourcePathHistory,
+    rememberSourcePath,
     openHostBrowser,
     trackerUploadItems,
     setLightboxImage,
@@ -122,6 +124,7 @@ function InputRoute() {
     <InputPage
       facet={session.input}
       sourcePathHistory={sourcePathHistory}
+      onRememberSourcePath={rememberSourcePath}
       handleBrowseFile={() => openHostBrowser("file")}
       handleBrowseFolder={() => openHostBrowser("folder")}
       trackerUploadItems={trackerUploadItems}
@@ -359,6 +362,11 @@ function HistoryRoute() {
 const SettingsRoute = lazy(() =>
   import("./SettingsRoutes").then(({ SettingsRoute }) => ({ default: SettingsRoute })),
 );
+const DescriptionDefaultsRoute = lazy(() =>
+  import("./SettingsRoutes").then(({ DescriptionDefaultsRoute }) => ({
+    default: DescriptionDefaultsRoute,
+  })),
+);
 const LoggingRoute = lazy(() =>
   import("./SettingsRoutes").then(({ LoggingRoute }) => ({ default: LoggingRoute })),
 );
@@ -395,4 +403,5 @@ export const routeComponents: Record<ScreenId, () => ReactNode> = {
   history: withLoading(HistoryRoute),
   settings: withLoading(() => <SettingsRoute />),
   logging: withLoading(() => <LoggingRoute />),
+  description_defaults: withLoading(() => <DescriptionDefaultsRoute />),
 };

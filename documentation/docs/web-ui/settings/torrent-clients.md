@@ -47,6 +47,8 @@ Stored proxy URLs and credentials are encrypted in configuration transport and a
 | **Cross-seed category** / **Cross-seed tags** | Overrides category or tag for torrents marked as cross-seeds. |
 | **Use tracker name when tags are empty**      | Uses the tracker name only when no configured tag applies.    |
 
+upbrr requests seed mode on qBittorrent 5.3.0 and newer and uses the older skip-check option on earlier versions. It checks each client's Web API version, including through a qui proxy. If that version is unavailable or unrecognized, upbrr uses the older option and the client may verify the data before seeding.
+
 ## Link staging and path mapping
 
 **File linking method** can stage source files as `hardlink`, `reflink`, or `symlink` before injection. Leave it as **None** for direct source-path injection.
@@ -65,4 +67,6 @@ Hardlinks require source and destination on the same filesystem. Reflinks requir
 
 ## Verify the entry
 
-Save, select it under **Clients searched for existing torrents**, and prepare a known source to test read-only discovery. There is no connection-test button. Injection writes or links data, so verify mappings and permissions before the first controlled upload.
+For qBittorrent/qui entries, use **Test connection** to read service information using the draft connection without saving or adding a torrent. Success does not prove write permission, successful injection, or media-path mapping. See [connection-test behavior](./index.md#test-a-connection). Save, select it under **Clients searched for existing torrents**, and prepare a known source to test discovery.
+
+Watch-folder entries have no **Test connection** button. Check that the configured directory exists and is writable by the upbrr process, including inside its container when applicable, and that the receiving client watches that same directory. Injection writes or links data, so verify mappings and permissions before the first controlled upload.

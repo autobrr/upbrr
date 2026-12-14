@@ -5,6 +5,7 @@ package preparationstate
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -41,8 +42,13 @@ func CloneClientEvidenceSnapshot(value ClientEvidenceSnapshot) ClientEvidenceSna
 	value.Policy.Client = cloneClientEvidenceString(value.Policy.Client)
 	value.Result.TrackerIDs = cloneClientEvidenceStringMap(value.Result.TrackerIDs)
 	value.Result.MatchedTrackers = append([]string(nil), value.Result.MatchedTrackers...)
+	value.Result.MetadataMatchedTrackers = slices.Clone(value.Result.MetadataMatchedTrackers)
 	value.Result.TorrentComments = cloneClientEvidenceTorrentMatches(value.Result.TorrentComments)
 	value.Result.TorrentCandidates = append([]api.ClientTorrentCandidate(nil), value.Result.TorrentCandidates...)
+	value.Result.TorrentSourceSizes = slices.Clone(value.Result.TorrentSourceSizes)
+	for index := range value.Result.TorrentSourceSizes {
+		value.Result.TorrentSourceSizes[index].Differences = slices.Clone(value.Result.TorrentSourceSizes[index].Differences)
+	}
 	return value
 }
 

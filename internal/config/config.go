@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,6 +219,17 @@ func (c *ScreenshotHandlingConfig) ResolvedMinSuccessfulUploads() int {
 	return c.MinSuccessfulUploads
 }
 
+// DescriptionSectionOrder is an optional layout override; an empty list clears it.
+type DescriptionSectionOrder []string
+
+const (
+	DescriptionAudioPlots = "audio_plots"
+	DescriptionHDRPlots   = "hdr_plots"
+)
+
+// IsZero preserves a deliberately empty order during YAML export.
+func (o DescriptionSectionOrder) IsZero() bool { return o == nil }
+
 type DescriptionSettingsConfig struct {
 	AddLogo                 bool   `yaml:"add_logo"`
 	LogoSize                int    `yaml:"logo_size"`
@@ -226,11 +238,6 @@ type DescriptionSettingsConfig struct {
 	ScreensPerRow           string `yaml:"screens_per_row"`
 	EpisodeOverview         bool   `yaml:"episode_overview"`
 	TonemappedHeader        string `yaml:"tonemapped_header"`
-	MultiScreens            int    `yaml:"multiScreens"`
-	PackThumbSize           int    `yaml:"pack_thumb_size"`
-	CharLimit               int    `yaml:"charLimit"`
-	FileLimit               int    `yaml:"fileLimit"`
-	ProcessLimit            int    `yaml:"processLimit"`
 	CustomDescriptionHeader string `yaml:"custom_description_header"`
 	ScreenshotHeader        string `yaml:"screenshot_header"`
 	DiscMenuHeader          string `yaml:"disc_menu_header"`
@@ -238,6 +245,79 @@ type DescriptionSettingsConfig struct {
 	AddBlurayLink           bool   `yaml:"add_bluray_link"`
 	UseBlurayImages         bool   `yaml:"use_bluray_images"`
 	BlurayImageSize         int    `yaml:"bluray_image_size"`
+
+	AudioPlotsLabel string `yaml:"audio_plots_label,omitempty" json:",omitempty"`
+	HDRPlotsLabel   string `yaml:"hdr_plots_label,omitempty" json:",omitempty"`
+	VOBReportLabel  string `yaml:"vob_report_label,omitempty" json:",omitempty"`
+	ScreenshotLabel string `yaml:"screenshot_label,omitempty" json:",omitempty"`
+
+	Labels map[string]string `yaml:"labels,omitempty" json:",omitempty"`
+
+	ItemOptions map[string]DescriptionItemOptions `yaml:"item_options,omitempty" json:",omitempty"`
+
+	SectionOrder DescriptionSectionOrder `yaml:"section_order,omitempty" json:",omitzero"`
+
+	TrackerSectionOrders TrackerDescriptionSectionOrders `yaml:"tracker_section_orders,omitempty" json:",omitempty"`
+}
+
+// TrackerDescriptionSectionOrders stores layout overrides under canonical tracker names.
+type TrackerDescriptionSectionOrders map[string]DescriptionSectionOrder
+
+// UnmarshalJSON normalizes tracker keys before the settings reach the runtime or editor.
+func (o *TrackerDescriptionSectionOrders) UnmarshalJSON(data []byte) error {
+	var raw map[string]DescriptionSectionOrder
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("config: decode tracker description orders: %w", err)
+	}
+	*o = canonicalDescriptionSectionOrders(raw)
+	return nil
+}
+
+// UnmarshalYAML accepts the same tracker names as the JSON settings.
+func (o *TrackerDescriptionSectionOrders) UnmarshalYAML(node *yaml.Node) error {
+	var raw map[string]DescriptionSectionOrder
+	if err := node.Decode(&raw); err != nil {
+		return fmt.Errorf("config: decode tracker description orders: %w", err)
+	}
+	*o = canonicalDescriptionSectionOrders(raw)
+	return nil
+}
+
+func canonicalDescriptionSectionOrders(raw map[string]DescriptionSectionOrder) TrackerDescriptionSectionOrders {
+	if raw == nil {
+		return nil
+	}
+	orders := make(TrackerDescriptionSectionOrders, len(raw))
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
+		name := strings.ToUpper(strings.TrimSpace(key))
+		if _, exists := orders[name]; !exists || key == name {
+			orders[name] = raw[key]
+		}
+	}
+	return orders
+}
+
+// ForTracker applies tracker-specific layout and analysis headings over the shared defaults.
+func (d DescriptionSettingsConfig) ForTracker(tracker string) DescriptionSettingsConfig {
+	name := strings.TrimSpace(tracker)
+	if order, ok := d.TrackerSectionOrders[strings.ToUpper(name)]; ok {
+		d.SectionOrder = order
+	}
+	d.TrackerSectionOrders = nil
+	labelPrefix := strings.ToLower(name) + "."
+	if label := strings.TrimSpace(d.Labels[labelPrefix+DescriptionAudioPlots]); label != "" {
+		d.AudioPlotsLabel = label
+	}
+	if label := strings.TrimSpace(d.Labels[labelPrefix+DescriptionHDRPlots]); label != "" {
+		d.HDRPlotsLabel = label
+	}
+	return d
+}
+
+// DescriptionItemOptions changes spacing or suppresses an optional section.
+type DescriptionItemOptions struct {
+	Hidden  bool `yaml:"hidden,omitempty" json:",omitempty"`
+	Compact bool `yaml:"compact,omitempty" json:",omitempty"`
 }
 
 type ClientSetupConfig struct {
@@ -265,8 +345,6 @@ type ArrIntegrationConfig struct {
 	RadarrAPIKey2 string `yaml:"radarr_api_key_2"`
 	RadarrURL3    string `yaml:"radarr_url_3"`
 	RadarrAPIKey3 string `yaml:"radarr_api_key_3"`
-	EmbyDir       string `yaml:"emby_dir"`
-	EmbyTVDir     string `yaml:"emby_tv_dir"`
 }
 
 // TorrentCreationConfig controls torrent construction and reuse scheduling.
@@ -321,7 +399,6 @@ type TrackerConfig struct {
 	FaviconURL          string `yaml:"favicon_url" json:"FaviconURL"`
 	GuruTrump           bool   `yaml:"guru_trump" json:"GuruTrump"`
 	UploaderStatus      bool   `yaml:"uploader_status" json:"UploaderStatus"`
-	CustomLayout        string `yaml:"custom_layout" json:"CustomLayout"`
 	TagForCustomRelease string `yaml:"tag_for_custom_release" json:"TagForCustomRelease"`
 	CheckForRules       bool   `yaml:"check_for_rules" json:"CheckForRules"`
 	ModQ                bool   `yaml:"modq" json:"ModQ"`
@@ -342,8 +419,8 @@ type TrackerConfig struct {
 	SkipIfRehash        bool   `yaml:"skip_if_rehash" json:"SkipIfRehash"`
 	PTGenAPI            string `yaml:"ptgen_api" json:"PTGenAPI"`
 	AddWebSourceToDesc  bool   `yaml:"add_web_source_to_desc" json:"AddWebSourceToDesc"`
+	ScreenshotBlankLine *bool  `yaml:"screenshot_blank_line,omitempty" json:"ScreenshotBlankLine,omitempty"`
 	UseMetadataName     bool   `yaml:"use_metadata_name" json:"UseMetadataName"`
-	InjectDelay         *int   `yaml:"inject_delay" json:"InjectDelay"`
 	ImageCount          int    `yaml:"image_count" json:"ImageCount"`
 	Channel             string `yaml:"channel" json:"Channel"`
 	ImgAPI              string `yaml:"img_api" json:"ImgAPI"`
@@ -352,6 +429,10 @@ type TrackerConfig struct {
 	LoginQuestion       string `yaml:"login_question" json:"LoginQuestion"`
 	LoginAnswer         string `yaml:"login_answer" json:"LoginAnswer"`
 	UserID              string `yaml:"user_id" json:"UserID"`
+
+	// InjectDelay overrides the global client injection delay in seconds when set.
+	InjectDelay *float64 `yaml:"inject_delay" json:"InjectDelay"`
+
 	// Internal is a deprecated compatibility field. Group-list matches alone
 	// determine tracker-specific internal handling.
 	Internal              bool           `yaml:"internal" json:"Internal"`
@@ -359,6 +440,11 @@ type TrackerConfig struct {
 	PersonalReleaseGroups CSVList        `yaml:"personal_release_groups" json:"PersonalReleaseGroups"`
 	InternalGroups        CSVList        `yaml:"internal_groups" json:"InternalGroups"`
 	Unknown               map[string]any `yaml:"-" json:"-"`
+}
+
+// ScreenshotBlankLineEnabled preserves the original spacing when the setting is absent.
+func (c TrackerConfig) ScreenshotBlankLineEnabled() bool {
+	return c.ScreenshotBlankLine == nil || *c.ScreenshotBlankLine
 }
 
 type trackerConfigAlias TrackerConfig
@@ -430,6 +516,7 @@ func trackerAllowedYAMLKeys(trackerName string) map[string]struct{} {
 		keys["favicon_url"] = struct{}{}
 		keys["image_host"] = struct{}{}
 		keys["torrent_client"] = struct{}{}
+		keys["inject_delay"] = struct{}{}
 		keys["internal"] = struct{}{}
 		keys["dupe_bypass_groups"] = struct{}{}
 		keys["personal_release_groups"] = struct{}{}
@@ -1244,6 +1331,11 @@ func MergeMissingTrackerDefaultsWithReport(cfg *Config) (TrackerDefaultsMergeRep
 			cfg.Trackers.Trackers[trackerName] = cloneEmbeddedTrackerConfig(trackerCfg)
 			report.markChanged("Trackers")
 			continue
+		}
+		if trackerCfg.ScreenshotBlankLine != nil && existing.ScreenshotBlankLine == nil {
+			existing.ScreenshotBlankLine = cloneDefaultPointer(trackerCfg.ScreenshotBlankLine)
+			cfg.Trackers.Trackers[existingName] = existing
+			report.markChanged("Trackers")
 		}
 		if asciiEqualFold(trackerName, "CZT") {
 			if strings.TrimSpace(existing.APIKey) != "" || strings.TrimSpace(existing.AnnounceURL) != "" {

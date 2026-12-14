@@ -47,6 +47,9 @@ import type {
   RequiredAction,
   ReleaseWorkflowCurrent,
   ScreenshotProcessing,
+  ComparisonInstructions,
+  ComparisonPlan,
+  FramePreview,
   TrackerLaneOutcome,
   SubmissionExclusion,
   TrackerPreflightAssessment,
@@ -55,6 +58,7 @@ import type {
   TrackerProjectionInstructions,
   UploadDryRunResult,
   UploadResult,
+  UploadResultRef,
   WorkflowOperationItem,
 } from "../api/generated/release-workflow";
 
@@ -137,6 +141,7 @@ export type NavigationFacet = Readonly<{
 export type InputFacet = Readonly<{
   view: Readonly<{
     sourceDraft: string;
+    sourceLookupURL: string;
     selectedSource: string;
     status: PreparationStatus;
     error: string;
@@ -279,14 +284,27 @@ export type DuplicatesFacet = Readonly<{
   setIgnored(tracker: string, ignored: boolean): void;
 }>;
 
+/** The active screenshot-page intent; unrelated controls remain disabled without claiming activity. */
+export type ScreenshotAction =
+  | "plan"
+  | "capture"
+  | "preview_capture"
+  | "preview"
+  | "comparison"
+  | "edit";
+
 /** Screenshot planning, generation, preview, removal, ordering, and final selection state. */
 export type ScreenshotsFacet = Readonly<{
+  comparisons: ComparisonsFacet;
   view: Readonly<{
     revision: number;
     status: FacetStatus;
+    activeAction?: ScreenshotAction | null;
     plan: ScreenshotPlan | null;
     artifacts?: MediaArtifactSet | null;
     workflowMode?: boolean;
+    /** Optional comparisons do not enable automatic ordinary screenshot planning. */
+    autoLoadPlan?: boolean;
     selections: readonly ScreenshotSelection[];
     finalSelectionArtifactIDs: readonly string[];
     previewImage: string;
@@ -314,6 +332,38 @@ export type ScreenshotsFacet = Readonly<{
   selectArtifact(artifactID: string, selected: boolean): Promise<boolean>;
   deleteArtifacts(artifactIDs: readonly string[]): Promise<boolean>;
   readImage(artifactID: string): Promise<string>;
+}>;
+
+/** Retained comparison rows, source previews and explicit review intents. */
+export type ComparisonsFacet = Readonly<{
+  view: Readonly<{
+    workflowID: string;
+    restorePending?: boolean;
+    mainSourceCapabilities?: import("../api/generated/release-workflow").ComparisonSourceCapabilities;
+    plan: ComparisonPlan | null;
+    artifacts: MediaArtifactSet | null;
+    previews: Readonly<Record<string, FramePreview>>;
+    previewPositions: Readonly<Record<string, number>>;
+    busy: boolean;
+    blockedReason: string;
+    error: string;
+  }>;
+  edit(instructions: ComparisonInstructions): Promise<boolean>;
+  discover(
+    sourceID: string,
+    path: string,
+  ): Promise<import("../api/generated/release-workflow").ComparisonSourceDiscovery | null>;
+  preview(
+    sourceID: string,
+    timestampSeconds: number,
+    stepDirection?: -1 | 0 | 1,
+    startingPreviewID?: string,
+  ): Promise<FramePreview | null>;
+  importImages(
+    files: readonly File[],
+    plan: ComparisonPlan,
+    replacement?: Readonly<{ rowID: string; sourceID: string; artifactID?: string }>,
+  ): Promise<boolean>;
 }>;
 
 /** Exact prepared-resource selection submitted for one audio-analysis attempt. */
@@ -422,6 +472,12 @@ export type UploadedImagesFacet = Readonly<{
   remove(artifactID: string, host: string): Promise<boolean>;
 }>;
 
+export type DescriptionDraft = Readonly<{
+  groupKey: string;
+  trackerIds: readonly string[];
+  raw: string;
+}>;
+
 export type DescriptionsFacet = Readonly<{
   view: Readonly<{
     revision: number;
@@ -429,13 +485,14 @@ export type DescriptionsFacet = Readonly<{
     artifact?: DescriptionSet | null;
     rawByGroup: Readonly<Record<string, string>>;
     renderedByGroup: Readonly<Record<string, string>>;
-    dirtyGroups: readonly string[];
+    unmatchedDrafts: Readonly<Record<string, DescriptionDraft>>;
     staleReason: string;
     notice: string;
     error: string;
   }>;
   load(): Promise<boolean>;
   edit(groupKey: string, raw: string): void;
+  discardDraft(draftKey: string): void;
   render(groupKey: string): Promise<boolean>;
   save(groupKey: string): Promise<boolean>;
   reset(groupKey: string): Promise<boolean>;
@@ -448,6 +505,8 @@ export type UploadFacet = Readonly<{
     projections: TrackerReleaseProjectionSet | null;
     /** Local edits differ from the exact reviewed tracker answers. */
     questionnaireDirty: boolean;
+    /** Backend reason a new dry run or upload cannot start yet; empty when it can. */
+    uploadBlockedReason: string;
     /** A workflow command currently owns execution, so another action cannot start. */
     workflowBusy: boolean;
     options: UploadRunOptions;
@@ -459,6 +518,8 @@ export type UploadFacet = Readonly<{
     uploadStatus: FacetStatus;
     dryRunResult: UploadDryRunResult | null;
     result: UploadResult | null;
+    /** Earlier upload outcomes that still allow only a client injection retry, newest first. */
+    clientRetryResults: readonly UploadResult[];
     /** Backend-owned per-tracker downstream decision; never derived in views. */
     trackerOutcomes: readonly TrackerLaneOutcome[];
     /** Backend evidence for tracker lanes excluded because submission was already recorded. */
@@ -471,7 +532,7 @@ export type UploadFacet = Readonly<{
   start(): Promise<boolean>;
   cancel(): Promise<boolean>;
   retry(): Promise<boolean>;
-  retryClientInjection(): Promise<boolean>;
+  retryClientInjection(resultRef?: UploadResultRef): Promise<boolean>;
 }>;
 
 /** Authoritative backend workflow state and intent-only transition methods. */
@@ -501,8 +562,9 @@ export type WorkflowFacet = Readonly<{
   executeUploads(): Promise<boolean>;
   /** Resolves a supported upload action and resumes the workflow. */
   confirmAction(action: RequiredAction, confirmed?: boolean): Promise<boolean>;
+  /** Settles the current torrent-source decision without submitting an upload. */
   retryFailedUploads(): Promise<boolean>;
-  retryClientInjections(): Promise<boolean>;
+  retryClientInjections(resultRef?: UploadResultRef): Promise<boolean>;
   invalidateTrackers(trackerIDs: readonly string[], reason: string): Promise<boolean>;
 }>;
 

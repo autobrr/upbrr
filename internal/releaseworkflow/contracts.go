@@ -7,6 +7,7 @@ package releaseworkflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,8 +34,18 @@ type MediaArtifactContent struct {
 // MediaPreviewContent retains one non-authoritative frame preview without
 // exposing image bytes or filesystem identity in workflow snapshots.
 type MediaPreviewContent struct {
-	Processing       api.ScreenshotProcessing
-	TimestampSeconds float64
+	ObservedIdentity    *api.ComparisonFrameIdentity
+	ComparisonWitness   json.RawMessage
+	WorkflowID          api.WorkflowID
+	WorkflowRevision    api.WorkflowRevision
+	Media               *api.MediaArtifactSetRef
+	ComparisonSourceID  string
+	PictureType         string
+	ObservedPTS         *int64
+	TimeBaseNumerator   int
+	TimeBaseDenominator int
+	Processing          api.ScreenshotProcessing
+	TimestampSeconds    float64
 	// DiscID identifies the prepared disc used for this preview.
 	DiscID string
 	// DiscName is the safe page-facing label for DiscID.
@@ -263,6 +274,12 @@ type TrackerPreflightBuilder interface {
 // the current tracker-owned catalog without preparation or remote work.
 type TrackerProjectionCatalogChecker interface {
 	CatalogCurrent(api.TrackerCatalogSnapshot) (bool, error)
+}
+
+// TrackerProjectionPolicyChecker checks retained selected lanes during restart
+// recovery without preparing metadata or contacting trackers.
+type TrackerProjectionPolicyChecker interface {
+	StaleTrackerPolicies(api.TrackerCatalogSnapshot, []api.TrackerID) ([]api.TrackerID, error)
 }
 
 // DupeAssessmentBuilder executes projection-bound duplicate checks and returns
@@ -512,6 +529,14 @@ type RetainedUploadExecution interface {
 	Release() error
 }
 
+// ResolvedDryRunClientInjection keeps injection separate from answering an
+// upload preparation question. The caller must commit the exact answer before
+// completing injection, and must not substitute another artifact or destination.
+type ResolvedDryRunClientInjection interface {
+	DryRunInjectionEffect(api.TrackerID) (api.WorkflowExternalEffect, bool)
+	CompleteDryRunInjection(context.Context, api.TrackerID, api.WorkflowExternalEffect) (api.UploadPlanTracker, error)
+}
+
 // RegisteredArtifactAuthority retains private exact-torrent authority after a
 // successful tracker submission. It must never enter public workflow snapshots.
 type RegisteredArtifactAuthority struct {
@@ -594,6 +619,17 @@ type DurabilityRepository interface {
 	// for reconciliation; an error never admits another external attempt.
 	BeginEffect(context.Context, api.ReleaseWorkflowEffectRecord) (api.ReleaseWorkflowEffectRecord, bool, error)
 	CompleteEffect(context.Context, api.WorkflowEffectStatus, api.ReleaseWorkflowEffectRecord) error
+	// LoadLatestEffect prefers an unresolved scope fence, then an exact dry-run client
+	// injection success, then the newest terminal receipt. Other effects only
+	// use exact success to break terminal timestamp ties.
+	LoadLatestEffect(
+		context.Context,
+		string,
+		api.WorkflowID,
+		api.WorkflowExternalEffectKind,
+		string,
+		api.WorkflowFingerprint,
+	) (api.ReleaseWorkflowEffectRecord, error)
 	MarkOperationEffectsUnknown(context.Context, string, api.WorkflowID, api.WorkflowOperationID, time.Time) error
 	RecoverLegacyEffects(context.Context, string, api.WorkflowID, time.Time) ([]api.ReleaseWorkflowEffectRecord, error)
 	ListLegacyRecoveryWorkflowIDs(context.Context, string) ([]api.WorkflowID, error)
@@ -671,21 +707,24 @@ type State struct {
 	InputReview *inputReviewReferences `json:",omitempty"`
 	// PreparationDemand retains normalized metadata requirements separately because
 	// PrepareInput omits its internal-only requirements from persisted JSON used for hydration.
-	PreparationDemand            api.MetadataRequirementSet
-	TrackerInputAnswers          map[api.TrackerID]map[string]string
-	FactInstructions             map[api.ReleaseFactInstructionSnapshotID]api.ReleaseFactInstructionSnapshot
-	Releases                     map[api.ReleaseSnapshotID]api.ReleaseSnapshot
-	InputReadiness               map[api.InputReadinessSnapshotID]api.InputReadinessSnapshot
-	Catalogs                     map[api.TrackerCatalogSnapshotID]api.TrackerCatalogSnapshot
-	Runtimes                     map[api.TrackerRuntimeSnapshotID]api.TrackerRuntimeSnapshot
-	Selections                   map[api.TrackerSelectionID]api.TrackerSelection
-	ProjectionInstructions       map[api.TrackerProjectionInstructionSnapshotID]api.TrackerProjectionInstructionSnapshot
-	Projections                  map[api.TrackerReleaseProjectionSetID]api.TrackerReleaseProjectionSet
-	Preflights                   map[api.TrackerPreflightAssessmentID]api.TrackerPreflightAssessment
-	Dupes                        map[api.DupeAssessmentID]api.DupeAssessment
-	PendingDuplicateReuse        *PendingDuplicateReuse
-	TrackerApprovals             map[api.TrackerApprovalSnapshotID]api.TrackerApprovalSnapshot
-	Media                        map[api.MediaArtifactSetID]api.MediaArtifactSet
+	PreparationDemand      api.MetadataRequirementSet
+	TrackerInputAnswers    map[api.TrackerID]map[string]string
+	FactInstructions       map[api.ReleaseFactInstructionSnapshotID]api.ReleaseFactInstructionSnapshot
+	Releases               map[api.ReleaseSnapshotID]api.ReleaseSnapshot
+	InputReadiness         map[api.InputReadinessSnapshotID]api.InputReadinessSnapshot
+	Catalogs               map[api.TrackerCatalogSnapshotID]api.TrackerCatalogSnapshot
+	Runtimes               map[api.TrackerRuntimeSnapshotID]api.TrackerRuntimeSnapshot
+	Selections             map[api.TrackerSelectionID]api.TrackerSelection
+	ProjectionInstructions map[api.TrackerProjectionInstructionSnapshotID]api.TrackerProjectionInstructionSnapshot
+	Projections            map[api.TrackerReleaseProjectionSetID]api.TrackerReleaseProjectionSet
+	Preflights             map[api.TrackerPreflightAssessmentID]api.TrackerPreflightAssessment
+	Dupes                  map[api.DupeAssessmentID]api.DupeAssessment
+	PendingDuplicateReuse  *PendingDuplicateReuse
+	TrackerApprovals       map[api.TrackerApprovalSnapshotID]api.TrackerApprovalSnapshot
+	Media                  map[api.MediaArtifactSetID]api.MediaArtifactSet
+	// ComparisonMedia retains comparison intent and private inputs across metadata
+	// invalidation. It grants no current-generation capture or upload authority.
+	ComparisonMedia              *api.MediaArtifactSetRef `json:",omitempty"`
 	HDRAnalyses                  map[api.HDRAnalysisResultID]api.HDRAnalysisResult
 	HDRExtractions               map[api.HDRExtractionID]HDRExtractionRecord
 	HDRMeasurements              map[string]HDRMeasurementRecord
@@ -699,10 +738,20 @@ type State struct {
 	PendingAudioAnalysisWorkflowID api.WorkflowID
 	Descriptions                   map[api.DescriptionSetID]api.DescriptionSet
 	DryRuns                        map[api.UploadDryRunResultID]api.UploadDryRunResult
+	PendingDryRunInjection         *pendingDryRunInjection `json:",omitempty"`
 	UploadResults                  map[api.UploadResultID]api.UploadResult
 	Operations                     map[api.WorkflowOperationID]api.WorkflowOperationStatus
 	Receipts                       map[string]commandReceipt
 	Composite                      *compositeUploadSession
+}
+
+// pendingDryRunInjection binds one answered checkpoint to its exact effect.
+type pendingDryRunInjection struct {
+	Ref         api.UploadDryRunResultRef
+	TrackerID   api.TrackerID
+	OperationID api.WorkflowOperationID
+	ReceiptKey  string
+	Effect      api.WorkflowExternalEffect
 }
 
 type commandReceipt struct {
@@ -1199,8 +1248,10 @@ type UploadMediaImagesCommand struct {
 	WorkflowID       api.WorkflowID
 	ExpectedRevision api.WorkflowRevision
 	Media            api.MediaArtifactSetRef
-	// ArtifactIDs defaults to selected local screenshots and DVD menus. With an
-	// empty Host, explicit IDs replace local selection without changing hosted selection.
+	// ArtifactIDs defaults to selected local screenshots, menus and comparison
+	// images. With an empty Host, explicit IDs replace ordinary local selection
+	// while retaining selected comparisons. A named Host keeps the explicit
+	// subset and does not change selection state, including for partial retries.
 	ArtifactIDs []api.PublicResourceID
 	// Host selects one host; an empty value prepares all required image hosts.
 	Host string

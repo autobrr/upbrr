@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import { pageStyle } from "../../components/ui/pageStyle";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { hostBrowser as hostBrowserClient } from "../../api/app";
-import type { BrowseDirectoryRequest, BrowseDirectoryResponse } from "../../types";
+import type { BrowseDirectoryRequest } from "../../types";
 import { filterBrowseEntries, type SourcePathMode } from "../../utils/inputHistory";
+import { useHostBrowseRequest } from "./useHostBrowseRequest";
 
 type Props = Readonly<{
   /** Null closes the dialog; file mode permits video-file selection and folder mode selects directories. */
@@ -24,74 +24,30 @@ type Props = Readonly<{
  * Each request has a 15-second client deadline, including response reads and authentication retries.
  */
 export function HostBrowserDialog({ mode, initialPath, onClose, onSelect }: Props) {
-  const [directory, setDirectory] = useState<BrowseDirectoryResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const { directory, loading, error, cancelPending, clearDirectory, load, schedule, retry } =
+    useHostBrowseRequest();
   const [search, setSearch] = useState("");
   const [scope, setScope] = useState<"roots" | "directory">("roots");
-  const requestRevision = useRef(0);
-  const requestController = useRef<AbortController | null>(null);
-  const lastRequest = useRef<BrowseDirectoryRequest | null>(null);
-  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const cancelPending = useCallback(() => {
-    requestRevision.current += 1;
-    requestController.current?.abort();
-    if (searchTimer.current !== null) clearTimeout(searchTimer.current);
-    searchTimer.current = null;
-  }, []);
 
   const loadDirectory = useCallback(
-    async (request: BrowseDirectoryRequest) => {
-      cancelPending();
-      const revision = requestRevision.current;
-      const controller = new AbortController();
-      requestController.current = controller;
-      lastRequest.current = request;
-      // One deadline covers the response body and any authentication refresh/retry.
-      const deadline = setTimeout(() => {
-        if (requestRevision.current !== revision) return;
-        requestRevision.current += 1;
-        const timeout = new DOMException(
-          "Host browser request timed out after 15 seconds. Retry, or choose another path or a narrower search.",
-          "TimeoutError",
-        );
-        controller.abort(timeout);
-        setError(timeout.message);
-        setLoading(false);
-      }, 15_000);
-      const clearDeadline = () => clearTimeout(deadline);
-      controller.signal.addEventListener("abort", clearDeadline, { once: true });
+    (request: BrowseDirectoryRequest) => {
       setScope(request.scope ?? "directory");
-      setLoading(true);
-      setError("");
-      try {
-        const result = await hostBrowserClient.list(request, controller.signal);
-        if (requestRevision.current === revision) setDirectory(result);
-      } catch (cause) {
-        if (requestRevision.current === revision) {
-          setError(cause instanceof Error ? cause.message : String(cause));
-        }
-      } finally {
-        clearDeadline();
-        controller.signal.removeEventListener("abort", clearDeadline);
-        if (requestRevision.current === revision) setLoading(false);
-      }
+      void load(request);
     },
-    [cancelPending],
+    [load],
   );
 
   useEffect(() => {
     if (mode) {
-      setDirectory(null);
+      clearDirectory();
       setSearch("");
       const path = initialPath.trim();
-      void loadDirectory({ path, mode, scope: path ? "directory" : "roots" });
+      loadDirectory({ path, mode, scope: path ? "directory" : "roots" });
     }
     return cancelPending;
     // Opening a browser captures the input draft; later edits do not restart the listing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, loadDirectory, cancelPending]);
+  }, [mode, clearDirectory, loadDirectory, cancelPending]);
 
   const recursiveSearch = scope === "roots" && Boolean(search.trim());
   const entries = useMemo(
@@ -104,19 +60,18 @@ export function HostBrowserDialog({ mode, initialPath, onClose, onSelect }: Prop
   const navigate = (path: string, nextScope: "roots" | "directory") => {
     if (!mode) return;
     setSearch("");
-    setDirectory(null);
-    void loadDirectory({ path, mode, scope: nextScope });
+    clearDirectory();
+    loadDirectory({ path, mode, scope: nextScope });
   };
   const changeSearch = (value: string) => {
     setSearch(value);
     if (!mode || scope !== "roots") return;
-    cancelPending();
-    setDirectory(null);
-    setLoading(true);
-    setError("");
     const request: BrowseDirectoryRequest = { path: "", mode, scope: "roots", query: value };
-    if (value.trim()) searchTimer.current = setTimeout(() => void loadDirectory(request), 250);
-    else void loadDirectory(request);
+    if (value.trim()) schedule(request);
+    else {
+      clearDirectory();
+      loadDirectory(request);
+    }
   };
   const close = () => {
     cancelPending();
@@ -203,13 +158,7 @@ export function HostBrowserDialog({ mode, initialPath, onClose, onSelect }: Prop
               <p className={pageStyle.error} role="alert">
                 {error}
               </p>
-              <button
-                className="ghost"
-                type="button"
-                onClick={() => {
-                  if (lastRequest.current) void loadDirectory(lastRequest.current);
-                }}
-              >
+              <button className="ghost" type="button" onClick={retry}>
                 Retry
               </button>
             </div>

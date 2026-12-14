@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/providerid"
@@ -38,6 +39,16 @@ func printMetadataPreview(output io.Writer, preview api.MetadataPreview, release
 		}
 	}
 	warnings := make([]string, 0)
+	if sources := preview.Display.ClientTorrents; sources != nil {
+		if slices.ContainsFunc(sources.Groups, func(group api.ClientTorrentGroup) bool {
+			return group.Status == api.TorrentSourceSizeMismatched || group.Status == api.TorrentSourceSizeUnavailable
+		}) {
+			fmt.Fprintln(output)
+			printCLIClientTorrents(output, "Client torrents (* = pinned for upload)", sources)
+		} else if sources.SearchIncomplete {
+			warnings = append(warnings, cliTorrentSearchIncompleteWarning)
+		}
+	}
 	for _, diagnostic := range preview.Diagnostics {
 		if diagnostic.Severity == api.DiagnosticSeverityWarning && strings.TrimSpace(diagnostic.Message) != "" {
 			warnings = append(warnings, diagnostic.Message)

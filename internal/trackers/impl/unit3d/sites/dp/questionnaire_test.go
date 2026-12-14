@@ -137,7 +137,7 @@ func TestDPUnknownTitleDubsRequireExplicitUncoveredMarker(t *testing.T) {
 			meta := dpManualMarkerSubject(t, []string{tc.original}, tc.languages...)
 			meta.LanguageFacts.OriginalLanguagesKnown = false
 			meta.LanguageFacts.OriginalLanguages = nil
-			if marker, established, err := audioLabelForFacts(meta); err != nil || established || marker != "" {
+			if marker, established, err := audioLabelForFacts(api.NewTrackerValidationSubject(meta, "DP")); err != nil || established || marker != "" {
 				t.Fatalf("unknown title language silently established an empty marker: %q/%t/%v", marker, established, err)
 			}
 			field := dpManualMarkerField(t, meta)

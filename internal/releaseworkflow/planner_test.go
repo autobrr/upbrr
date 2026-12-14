@@ -1771,6 +1771,7 @@ func TestContinuationPreparationSatisfiedAfterFreshOpen(t *testing.T) {
 	continued.Controls.ConfirmBDMVRescan = false
 	continued.Controls.ForceRecheck = nil
 	continued.Controls.CaptureHDRMetadata = false
+	continued.Instructions.SourceLookup = "  " + opened.Instructions.SourceLookup + "  "
 	continued.Instructions.TrackerIDs = map[string]string{}
 	if !continuationPreparationSatisfied(current, &continued) {
 		t.Fatal("fresh prepared generation was not retained for continuation")
@@ -2448,6 +2449,39 @@ func TestContinuationPlannerCapturesEachNewExplicitScreenshotIndex(t *testing.T)
 	command, stage = planContinuationCommand(request, current, now)
 	if command != nil || stage != "capture-media" {
 		t.Fatalf("retained explicit screenshot plan: stage=%q command=%#v", stage, command)
+	}
+}
+
+func TestContinuationIgnoresPackCaptureForDuplicateExcludedTracker(t *testing.T) {
+	current := readyContinuationPlannerResult(t, time.Now())
+	current.Projections.Projections = append(current.Projections.Projections, api.TrackerReleaseProjection{
+		TrackerID:   "PACK",
+		Readiness:   api.ReadinessStatusReady,
+		UploadReady: true,
+		DupeReady:   true,
+		Artifacts:   api.TrackerArtifactRequirements{PackScreenshots: &api.PackScreenshotRequirement{MemberIDs: []string{"member-a", "member-b"}, CountPerMember: 2}},
+	})
+	current.Dupes.Results = append(current.Dupes.Results, api.TrackerDupeAssessment{
+		TrackerID: "PACK",
+		Status:    api.StageStatusCompleted,
+		Decision:  api.DupeDecisionAccepted,
+	})
+	current.Media = &api.MediaArtifactSet{
+		Status: api.StageStatusCompleted,
+		Artifacts: []api.MediaArtifact{{
+			ID:       "ordinary",
+			Kind:     api.MediaArtifactScreenshot,
+			Selected: true,
+			Index:    3,
+		}},
+	}
+	explicit := &api.MediaCaptureInstructions{Purpose: api.ScreenshotPurposeFinal, Selections: []api.ScreenshotSelection{{Index: 3}}}
+	if !continuationMediaCaptureSatisfied(current, explicit) {
+		t.Fatal("duplicate-excluded pack tracker caused ordinary capture to repeat")
+	}
+	current.Dupes.Results[1].Decision = api.DupeDecisionNoMatch
+	if continuationMediaCaptureSatisfied(current, explicit) {
+		t.Fatal("eligible pack tracker was not checked for missing pack media")
 	}
 }
 

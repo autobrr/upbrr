@@ -14,7 +14,7 @@ import (
 )
 
 func namePolicy() trackers.ReleaseNamePolicyBinding {
-	return trackers.StructuredReleaseNamePolicy("unit3d/ldu/v2", trackers.StructuredNamePolicy{Defaults: applyLDUNameDefaults})
+	return trackers.StructuredReleaseNamePolicy("unit3d/ldu/v3", trackers.StructuredNamePolicy{Defaults: applyLDUNameDefaults})
 }
 
 func applyLDUNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ config.TrackerConfig) error {

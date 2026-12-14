@@ -18,12 +18,11 @@ const minimumKeyedElements = 3
 const allowDirective = "//literalpolicy:allow"
 
 var skippedDirectories = map[string]struct{}{
-	".git":              {},
-	"dist":              {},
-	"node_modules":      {},
-	"playwright-report": {},
-	"test-results":      {},
-	"tmp":               {},
+	".git":         {},
+	"dist":         {},
+	"node_modules": {},
+	"test-results": {},
+	"tmp":          {},
 }
 
 // Violation describes a keyed composite literal that is not consistently multiline.
@@ -118,7 +117,7 @@ type insertion struct {
 
 func inspectFile(root string, path string, source []byte, fix bool) ([]Violation, []byte, error) {
 	files := token.NewFileSet()
-	parsed, err := parser.ParseFile(files, path, source, parser.ParseComments)
+	parsed, err := parser.ParseFile(files, path, source, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -126,7 +125,7 @@ func inspectFile(root string, path string, source []byte, fix bool) ([]Violation
 	var insertions []insertion
 	ast.Inspect(parsed, func(node ast.Node) bool {
 		literal, ok := node.(*ast.CompositeLit)
-		if !ok || !substantialKeyedLiteral(literal) || hasAllowDirective(files, literal, source) || consistentLayout(files, literal) {
+		if !ok || !substantialKeyedLiteral(literal) || consistentLayout(files, literal) || hasAllowDirective(files, literal, source) {
 			return true
 		}
 		position := files.Position(literal.Lbrace)

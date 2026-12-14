@@ -8,6 +8,8 @@ package torrentclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -29,6 +32,7 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 
 	qbittorrent "github.com/autobrr/go-qbittorrent"
+	"golang.org/x/mod/semver"
 )
 
 // Service coordinates torrent-client injection and search operations.
@@ -45,13 +49,26 @@ type Service struct {
 const (
 	qbitInjectHTTPTimeout       = 30 * time.Second
 	qbitInjectHTTPRetryAttempts = 1
+	qbitVersionProbeTimeout     = 3 * time.Second
 	qbitLoginResponseMaxBytes   = 4 << 10
 )
 
+// errQbitLoginRejected marks a qBittorrent login that the client refused.
+var errQbitLoginRejected = errors.New("qbit login rejected")
+
+// qbitLoginTracker records successful logins and the status of a rejected
+// login seen by qbitLoginValidatingTransport.
+type qbitLoginTracker struct {
+	succeeded      atomic.Int32
+	rejectedStatus atomic.Int32
+}
+
 // qbitLoginValidatingTransport verifies direct qBittorrent login responses
-// before net/http can persist response cookies in the client's jar.
+// before net/http can persist response cookies in the client's jar, and
+// records login outcomes in logins.
 type qbitLoginValidatingTransport struct {
-	base http.RoundTripper
+	base   http.RoundTripper
+	logins *qbitLoginTracker
 }
 
 // RoundTrip requires the exact qBittorrent success body for HTTP 200 login
@@ -61,7 +78,19 @@ func (t qbitLoginValidatingTransport) RoundTrip(req *http.Request) (*http.Respon
 	if err != nil {
 		return nil, fmt.Errorf("qbit HTTP request: %w", err)
 	}
-	if !strings.HasSuffix(req.URL.Path, "/api/v2/auth/login") || resp.StatusCode != http.StatusOK {
+	if !strings.HasSuffix(req.URL.Path, "/api/v2/auth/login") {
+		return resp, nil
+	}
+	// qBittorrent 5.2+ accepts with 204 and refuses credentials with 401; any
+	// version answers a banned address with 403. Older versions answer 200
+	// "Ok." or "Fails.".
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		t.logins.succeeded.Add(1)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		t.logins.rejectedStatus.Store(int32(resp.StatusCode))
+	}
+	if resp.StatusCode != http.StatusOK {
 		return resp, nil
 	}
 
@@ -77,8 +106,10 @@ func (t qbitLoginValidatingTransport) RoundTrip(req *http.Request) (*http.Respon
 		return nil, errors.New("qbit login response exceeds limit")
 	}
 	if string(body) != "Ok." {
+		t.logins.rejectedStatus.Store(http.StatusOK)
 		return nil, errors.New("qbit login response was not successful")
 	}
+	t.logins.succeeded.Add(1)
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return resp, nil
 }
@@ -125,6 +156,7 @@ func NewServiceWithRegistry(cfg config.Config, logger api.Logger, registry *trac
 // qBittorrent add is removed when owned by that attempt.
 // VerifyInjection requires readback of the local artifact's infohash and announce
 // URLs. Uncertain adds retain staging and return ErrReleaseWorkflowEffectOutcomeUnknown.
+// ExpectedContentSHA256 requires the bytes dispatched to match the admitted digest.
 func (s *Service) Inject(ctx context.Context, meta api.ClientSubject, torrent api.TorrentResult) (err error) {
 	if err := s.liveTest.RejectMutation(api.OperationKindClientInjection); err != nil {
 		s.logger.Warnf("clients: injection state=blocked reason=live_test")
@@ -187,6 +219,7 @@ func (s *Service) Inject(ctx context.Context, meta api.ClientSubject, torrent ap
 		}
 	}()
 	skippedURLOnlyClients := 0
+	delayApplied := false
 	for _, name := range clientNames {
 		client := applyClientOverrides(clients[name], clientOverrides)
 		clientType := strings.ToLower(strings.TrimSpace(client.ClientType()))
@@ -199,15 +232,18 @@ func (s *Service) Inject(ctx context.Context, meta api.ClientSubject, torrent ap
 			skippedURLOnlyClients++
 			continue
 		}
-		if err := s.waitInjectDelay(ctx, torrent.Tracker); err != nil {
-			return err
+		if !delayApplied && (clientType == "watch" || clientType == "qbit" || clientType == "qbittorrent" || clientType == "qui") {
+			if err := s.waitInjectDelay(ctx, torrent); err != nil {
+				return err
+			}
+			delayApplied = true
 		}
 		switch clientType {
 		case "none", "disabled":
 			logger.Debugf("clients: skipping disabled client %s", name)
 			continue
 		case "watch":
-			if err := s.injectWatchFolder(ctx, name, client.WatchFolder, torrent.Path); err != nil {
+			if err := s.injectWatchFolder(ctx, name, client.WatchFolder, torrentPath, torrent.ExpectedContentSHA256); err != nil {
 				return err
 			}
 			injected = true
@@ -306,18 +342,29 @@ func (s *Service) trackerConfig(tracker string) (config.TrackerConfig, bool) {
 	return config.TrackerConfig{}, false
 }
 
-func (s *Service) waitInjectDelay(ctx context.Context, tracker string) error {
+func (s *Service) waitInjectDelay(ctx context.Context, torrent api.TorrentResult) error {
 	logger := logging.FromContext(ctx, s.logger)
-	delay := s.cfg.PostUpload.InjectDelay
-	if trackerCfg, ok := s.trackerConfig(tracker); ok && trackerCfg.InjectDelay != nil {
+	delay := float64(s.cfg.PostUpload.InjectDelay)
+	if trackerCfg, ok := s.trackerConfig(torrent.Tracker); ok && trackerCfg.InjectDelay != nil {
 		delay = *trackerCfg.InjectDelay
 	}
 	if delay <= 0 {
 		return nil
 	}
+	nanoseconds := delay * float64(time.Second)
+	if !(nanoseconds < float64(1<<63)) {
+		return fmt.Errorf("clients: injection delay is out of range: %w", internalerrors.ErrInvalidInput)
+	}
+	remaining := time.Duration(nanoseconds)
+	if !torrent.UploadAcceptedAt.IsZero() {
+		remaining = time.Until(torrent.UploadAcceptedAt.Add(remaining))
+	}
+	if remaining <= 0 {
+		return nil
+	}
 
-	logger.Debugf("clients: waiting %ds before injection for tracker %s", delay, strings.TrimSpace(tracker))
-	timer := time.NewTimer(time.Duration(delay) * time.Second)
+	logger.Debugf("clients: waiting %s before injection for tracker %s", remaining, strings.TrimSpace(torrent.Tracker))
+	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 
 	select {
@@ -328,7 +375,7 @@ func (s *Service) waitInjectDelay(ctx context.Context, tracker string) error {
 	}
 }
 
-func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPath string) error {
+func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPath, expectedDigest string) error {
 	logger := logging.FromContext(ctx, s.logger)
 	if strings.TrimSpace(folder) == "" {
 		return fmt.Errorf("clients: %s watch_folder is required", name)
@@ -357,14 +404,24 @@ func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPa
 	default:
 	}
 
-	source, err := os.Open(absTorrent)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("clients: %s torrent: %w", name, internalerrors.ErrNotFound)
+	var source io.Reader
+	if expectedDigest != "" {
+		payload, err := readAdmittedTorrent(ctx, absTorrent, expectedDigest)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("clients: %s torrent: %w", name, err)
+		source = bytes.NewReader(payload)
+	} else {
+		file, err := os.Open(absTorrent)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("clients: %s torrent: %w", name, internalerrors.ErrNotFound)
+			}
+			return fmt.Errorf("clients: %s torrent: %w", name, err)
+		}
+		defer file.Close()
+		source = file
 	}
-	defer source.Close()
 
 	destPath := filepath.Join(folder, filepath.Base(absTorrent))
 	dest, err := os.Create(destPath)
@@ -388,6 +445,25 @@ func (s *Service) injectWatchFolder(ctx context.Context, name, folder, torrentPa
 	return nil
 }
 
+// readAdmittedTorrent retains only the exact bytes associated with the durable effect.
+func readAdmittedTorrent(ctx context.Context, path, expectedDigest string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("clients: read admitted torrent: %w", err)
+	}
+	payload, err := os.ReadFile(strings.TrimSpace(path))
+	if contextErr := ctx.Err(); contextErr != nil {
+		return nil, fmt.Errorf("clients: read admitted torrent: %w", contextErr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("clients: read admitted torrent: %w: %w", api.ErrClientInjectionArtifactChanged, err)
+	}
+	sum := sha256.Sum256(payload)
+	if hex.EncodeToString(sum[:]) != expectedDigest {
+		return nil, api.ErrClientInjectionArtifactChanged
+	}
+	return payload, nil
+}
+
 func (s *Service) injectQbit(
 	ctx context.Context,
 	name string,
@@ -396,9 +472,16 @@ func (s *Service) injectQbit(
 	torrent api.TorrentResult,
 ) (err error) {
 	defer func() { err = safeClientError(err, client.QbitHost()) }()
+	var payload []byte
+	if torrent.ExpectedContentSHA256 != "" {
+		payload, err = readAdmittedTorrent(ctx, torrent.Path, torrent.ExpectedContentSHA256)
+		if err != nil {
+			return err
+		}
+	}
 	var verification *qbitInjectionArtifact
 	if torrent.VerifyInjection {
-		verification, err = loadQbitInjectionArtifact(torrent.Path)
+		verification, err = loadQbitInjectionArtifact(torrent.Path, payload)
 		if err != nil {
 			return err
 		}
@@ -425,11 +508,12 @@ func (s *Service) injectQbit(
 	}
 	// The transport sees the response before http.Client stores Set-Cookie
 	// values, so a transient body cannot create an authenticated session.
-	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport}
+	var qbitLogins qbitLoginTracker
+	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &qbitLogins}
 
 	var staging linkStagingResult
 	if verification == nil {
-		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent)
+		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent, payload)
 		if err != nil {
 			return err
 		}
@@ -457,21 +541,18 @@ func (s *Service) injectQbit(
 	if verification != nil {
 		// Reuse installed state before creating any staging for a new add.
 		if installed, _ := verification.installed(qbitCtx, qbit); installed {
+			logger.Debugf("clients: qbit injection verification client=%s tracker=%s state=reused", name, logTracker(torrent.Tracker))
 			return nil
 		}
 		cancel()
-		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent)
+		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent, payload)
 		if err != nil {
 			return err
 		}
-		// Local staging must not consume the add/readback HTTP deadline or session.
+		// Local staging must not consume the add/readback HTTP deadline. Keep
+		// the session: go-qbittorrent logs in again if a request gets HTTP 403.
 		qbitCtx, cancel = context.WithTimeout(ctx, qbitInjectHTTPTimeout)
 		defer cancel()
-		if !client.UsesQuiProxy() {
-			if err := qbit.LoginCtx(qbitCtx); err != nil {
-				return fmt.Errorf("clients: %s qbit login: %w", name, err)
-			}
-		}
 	}
 
 	options := qbittorrent.TorrentAddOptions{}
@@ -481,12 +562,11 @@ func (s *Service) injectQbit(
 	if staging.Linked {
 		options.SavePath = staging.SavePath
 		logger.Debugf(
-			"clients: qbit link staging selected client=%s tracker=%s files=%d layout_validated=%t save_path=%s",
+			"clients: qbit link staging selected client=%s tracker=%s files=%d layout_validated=%t save_path=[REDACTED]",
 			name,
 			strings.TrimSpace(torrent.Tracker),
 			staging.FileCount,
 			staging.LayoutValidated,
-			staging.SavePath,
 		)
 	} else {
 		// Without link staging, save beside the prepared source unless a
@@ -496,7 +576,7 @@ func (s *Service) injectQbit(
 			return fmt.Errorf("clients: %s resolve qBittorrent save path: %w", name, err)
 		}
 		options.SavePath = savePath
-		logger.Debugf("clients: qbit save path ready client=%s mapped=%t save_path=%s", name, mapped, savePath)
+		logger.Debugf("clients: qbit save path ready client=%s mapped=%t save_path=[REDACTED]", name, mapped)
 	}
 	if category := strings.TrimSpace(client.QbitCrossCategory); torrent.CrossSeed && category != "" {
 		options.Category = category
@@ -513,6 +593,25 @@ func (s *Service) injectQbit(
 	autoManagement := !staging.Linked && qbitAutomaticManagementEnabled(meta, client.AutomaticManagementPaths)
 	addOptions := options.Prepare()
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
+	if options.SkipHashCheck {
+		// Only a verified add reuses a session that may have expired during staging.
+		sessionMayBeStale := verification != nil && !client.UsesQuiProxy()
+		version, loginErr := qbitWebAPIVersion(qbitCtx, qbitVersionProbeTimeout, qbit, &qbitLogins, sessionMayBeStale)
+		if loginErr != nil {
+			// No add was sent. Stop here rather than send it on a dead session
+			// or spend more failed logins toward the client's ban threshold.
+			if verification == nil {
+				s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
+			}
+			return fmt.Errorf("clients: %s qbit login: %w", name, loginErr)
+		}
+		if semver.Compare("v"+version, "v2.16.0") >= 0 {
+			delete(addOptions, "skip_checking")
+			addOptions["seedMode"] = "true"
+		}
+		// Keep the legacy form if the version cannot be determined. Do not
+		// try a second add with a different field after a client response.
+	}
 	logger.Debugf(
 		"clients: qbit add options ready client=%s auto_tmm=%t skip_hash_check=%t elapsed=%s",
 		name,
@@ -521,13 +620,35 @@ func (s *Service) injectQbit(
 		time.Since(optionsStart).Round(time.Millisecond),
 	)
 
+	// Nothing has reached the client yet, so a cancellation or expired deadline
+	// here is a plain failure rather than an unknown add outcome.
+	if err := qbitCtx.Err(); err != nil {
+		if verification == nil {
+			s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
+		}
+		return fmt.Errorf("clients: %s qbit add not sent: %w", name, err)
+	}
+
 	if torrentPath := strings.TrimSpace(torrent.Path); torrentPath != "" {
 		logger.Debugf("clients: adding torrent file to qbit client %s for %s", name, meta.SourcePath)
-		_, addErr := qbit.AddTorrentFromFileCtx(qbitCtx, torrentPath, addOptions)
+		var response *qbittorrent.TorrentAddResponse
+		var addErr error
+		if payload != nil {
+			response, addErr = qbit.AddTorrentFromMemoryCtx(qbitCtx, payload, addOptions)
+		} else {
+			response, addErr = qbit.AddTorrentFromFileCtx(qbitCtx, torrentPath, addOptions)
+		}
+		logQbitAddResponse(logger, name, torrent.Tracker, response, safeClientError(addErr, host))
 		if verification != nil {
 			// Neither an HTTP success nor a duplicate-add failure proves which
 			// trackers the client retained. Never resubmit while verifying.
-			return verification.waitInstalled(qbitCtx, qbit)
+			err := verification.waitInstalled(qbitCtx, qbit)
+			state := "verified"
+			if err != nil {
+				state = "unconfirmed"
+			}
+			logger.Debugf("clients: qbit injection verification client=%s tracker=%s state=%s", name, logTracker(torrent.Tracker), state)
+			return err
 		}
 		if addErr != nil {
 			s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
@@ -546,7 +667,9 @@ func (s *Service) injectQbit(
 
 	if torrentURL := strings.TrimSpace(torrent.URL); torrentURL != "" {
 		logger.Debugf("clients: adding tracker torrent URL to qbit client %s for %s", name, meta.SourcePath)
-		if _, err := qbit.AddTorrentFromUrlCtx(qbitCtx, torrentURL, addOptions); err != nil {
+		response, err := qbit.AddTorrentFromUrlCtx(qbitCtx, torrentURL, addOptions)
+		logQbitAddResponse(logger, name, torrent.Tracker, response, safeClientError(err, host))
+		if err != nil {
 			s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
 			return fmt.Errorf("clients: %s qbit add torrent URL: %w", name, err)
 		}
@@ -561,6 +684,66 @@ func (s *Service) injectQbit(
 	}
 
 	return internalerrors.ErrInvalidInput
+}
+
+// qbitWebAPIVersion returns the WebAPI version, or "" when it is unknown, with
+// each request bounded by probeTimeout. go-qbittorrent logs in again when a
+// request gets HTTP 403 but, with one HTTP attempt, never resends it. When
+// sessionMayBeStale and the first probe is inconclusive without a completed
+// re-login, log in under ctx before sending the add. After a re-login, probe
+// once more under a separate deadline to leave time for the add. A non-nil
+// error means a rejected login (errQbitLoginRejected) or a failed explicit login.
+func qbitWebAPIVersion(
+	ctx context.Context,
+	probeTimeout time.Duration,
+	qbit *qbittorrent.Client,
+	logins *qbitLoginTracker,
+	sessionMayBeStale bool,
+) (string, error) {
+	probe := func() string {
+		probeCtx, stop := context.WithTimeout(ctx, probeTimeout)
+		defer stop()
+		version, err := qbit.GetWebAPIVersionCtx(probeCtx)
+		version = strings.TrimSpace(version)
+		if err != nil || !semver.IsValid("v"+version) {
+			return ""
+		}
+		return version
+	}
+	succeeded := logins.succeeded.Load()
+	// Ignore login responses from the earlier installed-state check.
+	logins.rejectedStatus.Store(0)
+	version := probe()
+	if version == "" && sessionMayBeStale && logins.rejectedStatus.Load() == 0 && ctx.Err() == nil {
+		if logins.succeeded.Load() == succeeded {
+			// A live qBittorrent 5.2+ session answers 204 without a cookie,
+			// which go-qbittorrent reports as an error; the transport saw it succeed.
+			if loginErr := qbit.LoginCtx(ctx); loginErr != nil && logins.succeeded.Load() == succeeded && logins.rejectedStatus.Load() == 0 {
+				return "", fmt.Errorf("refresh session: %w", loginErr)
+			}
+		}
+		if logins.rejectedStatus.Load() == 0 {
+			version = probe()
+		}
+	}
+	switch logins.rejectedStatus.Load() {
+	case 0:
+		return version, nil
+	case http.StatusForbidden:
+		return "", fmt.Errorf("%w: %w", errQbitLoginRejected, qbittorrent.ErrIPBanned)
+	default:
+		return "", errQbitLoginRejected
+	}
+}
+
+func logQbitAddResponse(logger api.Logger, name, tracker string, response *qbittorrent.TorrentAddResponse, err error) {
+	if err != nil {
+		logger.Debugf("clients: qbit add response client=%s tracker=%s error=%q", name, logTracker(tracker), logging.SanitizeMessage(err.Error()))
+	}
+	if response != nil {
+		logger.Debugf("clients: qbit add response client=%s tracker=%s success_count=%d pending_count=%d failure_count=%d",
+			name, logTracker(tracker), response.SuccessCount, response.PendingCount, response.FailureCount)
+	}
 }
 
 // qbitAutomaticManagementEnabled reports whether the original local save path

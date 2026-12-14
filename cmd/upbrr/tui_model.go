@@ -250,12 +250,15 @@ func (m *cliTUIModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.field.Focus()
 		items := make([]list.Item, len(msg.prompt.Options))
 		for i, option := range msg.prompt.Options {
-			items[i] = cliChoiceItem{label: option.Label, value: option.Value}
+			label := option.Label
+			if msg.prompt.NumberedOptions {
+				label = option.Value + ". " + label
+			}
+			items[i] = cliChoiceItem{label: label, value: option.Value}
 		}
 		m.choices.SetItems(items)
 		m.choices.ResetSelected()
-		m.evidence.SetContent(msg.prompt.Question + "\n" + msg.prompt.Evidence + "\n" + msg.prompt.Help)
-		m.evidence.GotoTop()
+		m.refreshQuestionEvidence()
 		if !m.launch {
 			m.focus = cliPanelFlow
 		}
@@ -371,6 +374,21 @@ func (m *cliTUIModel) clearQuestion() {
 	m.evidence.SetContent("")
 }
 
+func (m *cliTUIModel) refreshQuestionEvidence() {
+	prompt := m.question.prompt
+	content := prompt.Question + "\n"
+	if index := m.choices.Index(); prompt.NumberedOptions && index >= 0 && index < len(prompt.Options) {
+		option := prompt.Options[index]
+		content += option.Value + ". " + option.Label + "\n"
+		if option.Detail != "" {
+			content += option.Detail + "\n"
+		}
+		content += "\n"
+	}
+	m.evidence.SetContent(content + prompt.Evidence + "\n" + prompt.Help)
+	m.evidence.GotoTop()
+}
+
 func (m *cliTUIModel) updateQuestion(msg tea.KeyPressMsg) tea.Cmd {
 	prompt := m.question.prompt
 	stroke := msg.String()
@@ -422,7 +440,11 @@ func (m *cliTUIModel) updateQuestion(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		var command tea.Cmd
+		index := m.choices.Index()
 		m.choices, command = m.choices.Update(msg)
+		if prompt.NumberedOptions && m.choices.Index() != index {
+			m.refreshQuestionEvidence()
+		}
 		return command
 	}
 	if stroke == "enter" {

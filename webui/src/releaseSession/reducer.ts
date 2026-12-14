@@ -24,6 +24,7 @@ import type {
   ScreenshotProcessing,
 } from "../api/generated/release-workflow";
 import type {
+  DescriptionDraft,
   FacetStatus,
   HostedImageView,
   MenuImagePreview,
@@ -70,9 +71,8 @@ type UploadedImageState = WorkflowState<{
 type DescriptionState = WorkflowState<never> &
   Readonly<{
     inputRevision: number;
-    rawByGroup: Readonly<Record<string, string>>;
+    drafts: Readonly<Record<string, DescriptionDraft>>;
     renderedByGroup: Readonly<Record<string, string>>;
-    dirtyGroups: readonly string[];
     notice: string;
   }>;
 type PlaylistState = Readonly<{
@@ -118,6 +118,7 @@ export type SessionState = Readonly<{
   sessionRevision: number;
   commandRevision: number;
   sourceDraft: string;
+  draftSourceLookup: string;
   selectedSource: string;
   preparation: PreparationAttemptState;
   sourceVerification: SourceVerificationProgress | null;
@@ -313,6 +314,11 @@ export type SessionAction =
       finalSelectionArtifactIDs?: readonly string[];
     }>
   | Readonly<{
+      type: "comparison_previewed" | "comparison_discovered";
+      sessionRevision: number;
+      revision: number;
+    }>
+  | Readonly<{
       type: "screenshot_previewed";
       processing?: ScreenshotProcessing;
       timestampSeconds?: number;
@@ -355,14 +361,19 @@ export type SessionAction =
     }>
   | Readonly<{ type: "upload_image_selected"; artifactID: string; selected: boolean }>
   | Readonly<{ type: "upload_images_selected_all"; selected: boolean }>
-  | Readonly<{ type: "description_edited"; groupKey: string; raw: string }>
-  | Readonly<{ type: "description_dirty_cleared"; groupKey?: string; notice?: string }>
+  | Readonly<{ type: "description_edited"; draftKey: string; draft: DescriptionDraft }>
+  | Readonly<{
+      type: "description_draft_cleared";
+      draftKey: string;
+      expectedDraft?: DescriptionDraft | null;
+      notice?: string;
+    }>
   | Readonly<{
       type: "description_rendered";
       sessionRevision: number;
       revision: number;
       inputRevision: number;
-      groupKey: string;
+      draftKey: string;
       html: string;
     }>;
 
@@ -393,7 +404,7 @@ const clonePreparationIntent = (intent: PreparationIntent): PreparationIntent =>
   search: { ...intent.search },
 });
 
-const emptyOptions = (): UploadRunOptions => ({ noSeed: false, runLogLevel: "info" });
+const emptyOptions = (): UploadRunOptions => ({ noSeed: false, runLogLevel: "" });
 
 const emptyWorkflow = <T>(): WorkflowState<T> => ({
   revision: 0,
@@ -417,6 +428,7 @@ export const initialSessionState = (): SessionState => ({
   sessionRevision: 0,
   commandRevision: 0,
   sourceDraft: "",
+  draftSourceLookup: "",
   selectedSource: "",
   preparation: {
     correlationID: "",
@@ -478,9 +490,8 @@ export const initialSessionState = (): SessionState => ({
   descriptions: {
     ...emptyWorkflow<never>(),
     inputRevision: 0,
-    rawByGroup: {},
+    drafts: {},
     renderedByGroup: {},
-    dirtyGroups: [],
     notice: "",
   },
 });
@@ -521,7 +532,26 @@ const invalidate = <T>(
   error: "",
 });
 
-// Saved-image plan IDs bind exact release/projection authority, unlike reusable media.
+export const sameScreenshotPlanAuthority = (
+  previous: ReleaseWorkflowCurrent | null,
+  current: ReleaseWorkflowCurrent,
+) =>
+  previous?.workflow.id === current.workflow.id &&
+  (
+    [
+      "release",
+      "selection",
+      "trackerProjections",
+      "trackerPreflight",
+      "dupes",
+      "trackerApproval",
+    ] as const
+  ).every(
+    (key) =>
+      previous.workflow[key]?.id === current.workflow[key]?.id &&
+      previous.workflow[key]?.revision === current.workflow[key]?.revision,
+  );
+
 const invalidateStaleScreenshotPlan = (state: SessionState, current: ReleaseWorkflowCurrent) => {
   if (
     !state.screenshots.value &&
@@ -532,12 +562,10 @@ const invalidateStaleScreenshotPlan = (state: SessionState, current: ReleaseWork
   const previous = state.workflowView.current;
   const release = workflowReleaseRef(current);
   const previousRelease = workflowReleaseRef(previous);
-  const projections = current.workflow.trackerProjections;
   if (
     previousRelease?.SourcePath === release?.SourcePath &&
     previousRelease?.Generation === release?.Generation &&
-    previous?.workflow.trackerProjections?.id === projections?.id &&
-    previous?.workflow.trackerProjections?.revision === projections?.revision
+    sameScreenshotPlanAuthority(previous, current)
   ) {
     return state.screenshots;
   }
@@ -552,9 +580,8 @@ const invalidateAssetConsumers = (state: SessionState) => ({
   descriptions: {
     ...invalidate(state.descriptions, "Image assets changed.", false),
     inputRevision: state.descriptions.inputRevision + 1,
-    rawByGroup: state.descriptions.rawByGroup,
+    drafts: state.descriptions.drafts,
     renderedByGroup: state.descriptions.renderedByGroup,
-    dirtyGroups: state.descriptions.dirtyGroups,
     notice: "",
   },
 });
@@ -562,9 +589,8 @@ const invalidateAssetConsumers = (state: SessionState) => ({
 const invalidateDescriptions = (previous: DescriptionState, reason: string): DescriptionState => ({
   ...invalidate(previous, reason, true),
   inputRevision: previous.inputRevision + 1,
-  rawByGroup: {},
+  drafts: {},
   renderedByGroup: {},
-  dirtyGroups: [],
   notice: "",
 });
 
@@ -842,6 +868,11 @@ const withoutCorrection = (
   const metadataKey = metadataFieldKeys[ref.field as keyof typeof metadataFieldKeys];
   if (metadataKey) return { ...intent, metadata: withoutProperty(intent.metadata, metadataKey) };
   return intent;
+};
+
+export const hasDifferentSourceDraft = ({ sourceDraft, selectedSource }: SessionState): boolean => {
+  const path = sourceDraft.trim();
+  return Boolean(path && selectedSource && path !== selectedSource);
 };
 
 const preparationIntentChanged = (
@@ -1328,6 +1359,8 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
       return {
         ...state,
         sourceDraft: action.value,
+        draftSourceLookup:
+          action.value.trim() === state.sourceDraft.trim() ? state.draftSourceLookup : "",
       };
     case "source_selected": {
       const sourcePath = action.sourcePath.trim();
@@ -1339,6 +1372,7 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
         sessionRevision: state.sessionRevision + 1,
         commandRevision: state.commandRevision + 1,
         sourceDraft: sourcePath,
+        draftSourceLookup: "",
         selectedSource: sourcePath,
         preparation: {
           correlationID: "",
@@ -1379,6 +1413,9 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
       };
     }
     case "source_lookup_changed":
+      if (hasDifferentSourceDraft(state)) {
+        return { ...state, draftSourceLookup: action.value };
+      }
       return preparationIntentChanged(
         state,
         {
@@ -1588,7 +1625,10 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
       return {
         ...state,
         commandRevision: action.commandRevision,
-        preparationIntent: clonePreparationIntent(action.intent),
+        preparationIntent:
+          state.selectedSource && action.sourcePath !== state.selectedSource
+            ? state.preparationIntent
+            : clonePreparationIntent(action.intent),
         preparation: {
           correlationID: action.correlationID,
           sourcePath: action.sourcePath,
@@ -1913,6 +1953,11 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
               : state.screenshots.finalSelectionArtifactIDs),
         },
       };
+    case "comparison_discovered":
+    case "comparison_previewed":
+      if (!workflowMatches(state, "screenshots", action.sessionRevision, action.revision))
+        return state;
+      return { ...state, screenshots: readyWorkflow(state.screenshots) };
     case "screenshot_previewed":
       if (!workflowMatches(state, "screenshots", action.sessionRevision, action.revision))
         return state;
@@ -2043,36 +2088,30 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
             : [],
         },
       };
-    case "description_edited": {
-      const groupKey = action.groupKey.trim();
-      if (!groupKey) return state;
+    case "description_edited":
       return {
         ...state,
         descriptions: {
           ...state.descriptions,
           inputRevision: state.descriptions.inputRevision + 1,
-          rawByGroup: { ...state.descriptions.rawByGroup, [groupKey]: action.raw },
-          dirtyGroups: Array.from(new Set([...state.descriptions.dirtyGroups, groupKey])),
+          drafts: { ...state.descriptions.drafts, [action.draftKey]: action.draft },
           notice: "",
         },
       };
-    }
-    case "description_dirty_cleared": {
-      const groupKey = action.groupKey?.trim() || "";
-      const keepEntry = ([key]: [string, string]) => !groupKey || key !== groupKey;
+    case "description_draft_cleared": {
+      const { drafts, renderedByGroup } = state.descriptions;
+      const clearDraft =
+        action.expectedDraft === undefined ||
+        action.expectedDraft === (drafts[action.draftKey] ?? null);
+      const keepEntry = ([key]: [string, unknown]) => key !== action.draftKey;
       return {
         ...state,
         descriptions: {
           ...state.descriptions,
-          rawByGroup: Object.fromEntries(
-            Object.entries(state.descriptions.rawByGroup).filter(keepEntry),
-          ),
-          renderedByGroup: Object.fromEntries(
-            Object.entries(state.descriptions.renderedByGroup).filter(keepEntry),
-          ),
-          dirtyGroups: groupKey
-            ? state.descriptions.dirtyGroups.filter((key) => key !== groupKey)
-            : [],
+          drafts: clearDraft
+            ? Object.fromEntries(Object.entries(drafts).filter(keepEntry))
+            : drafts,
+          renderedByGroup: Object.fromEntries(Object.entries(renderedByGroup).filter(keepEntry)),
           notice: action.notice || "",
         },
       };
@@ -2090,7 +2129,7 @@ export const sessionReducer = (state: SessionState, action: SessionAction): Sess
           ...readyWorkflow(state.descriptions),
           renderedByGroup: {
             ...state.descriptions.renderedByGroup,
-            [action.groupKey]: action.html,
+            [action.draftKey]: action.html,
           },
         },
       };

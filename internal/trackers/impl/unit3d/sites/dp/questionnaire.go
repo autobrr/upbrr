@@ -20,11 +20,11 @@ func manualLanguageQuestionnaire(input trackers.PreparationInput) *api.TrackerQu
 	if trackers.IsFullDiscUpload(input.Meta.DiscType, input.Meta.Type) {
 		return nil
 	}
-	_, established, err := audioLabelForFacts(input.Meta)
+	subject := api.NewTrackerValidationSubject(input.Meta, "DP")
+	_, established, err := audioLabelForFacts(subject)
 	if established || err != nil {
 		return nil
 	}
-	subject := api.NewTrackerValidationSubject(input.Meta, "DP")
 	key := trackers.LanguageQuestionKey(subject, manualLanguageMarkerKey)
 	value := ""
 	if _, ok := manualAudioLabel(subject); ok {

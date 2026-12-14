@@ -18,6 +18,7 @@ import (
 	"github.com/autobrr/upbrr/internal/config"
 	"github.com/autobrr/upbrr/internal/configstore"
 	"github.com/autobrr/upbrr/internal/cookies"
+	"github.com/autobrr/upbrr/internal/core"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
 	"github.com/autobrr/upbrr/internal/livetest"
 	"github.com/autobrr/upbrr/internal/logging"
@@ -97,7 +98,7 @@ type runtimeActivationDeps struct {
 	activationSafe             func(context.Context, *db.SQLiteRepository) (bool, error)
 	loadActivation             func(context.Context, *db.SQLiteRepository) (api.ConfigActivation, error)
 	savePending                func(context.Context, *db.SQLiteRepository, string, []byte, []api.ConfigImpactDetail) (api.ConfigActivation, error)
-	failPending                func(context.Context, *db.SQLiteRepository, string, api.ConfigActivationFailureCode) (api.ConfigActivation, error)
+	failPending                func(context.Context, *db.SQLiteRepository, string, api.ConfigActivationFailureCode) (api.ConfigActivation, bool, error)
 	clearFailure               func(context.Context, *db.SQLiteRepository, string) (api.ConfigActivation, error)
 	transform                  db.ConfigActivationWorkflowTransform
 	tryAcquireRuntimeAdmission func() (func(), bool)
@@ -123,9 +124,8 @@ func (s storedConfigSnapshot) LoadFullConfig(_ context.Context, dest any) error 
 func (s storedConfigSnapshot) DBPath() string { return s.dbPath }
 
 // InitializeRuntimeConfigActivation binds a validated startup config to the
-// durable generation before CLI or WebUI Core admits effects. Uncertain
-// prior-process effects remain fenced; a changed config cannot activate until
-// those effects have been explicitly reconciled.
+// durable generation before CLI or WebUI Core admits effects. Interrupted
+// prior-process effects are reconciled locally before configuration activation.
 // A changed fingerprint advances the generation only while the stored config
 // matches the caller's runtime and unfinished work can be invalidated safely.
 // Busy leases are retried for up to 65 seconds, subject to ctx; other errors
@@ -204,11 +204,14 @@ func InitializeRuntimeConfigActivation(
 		attempts++
 		stage := "initialize"
 		var next api.ConfigActivation
-		var activationErr error
-		if changed {
+		activationErr := core.RecoverInterruptedWorkflows(ctx, repo, logger)
+		switch {
+		case activationErr != nil:
+			stage = "recover interrupted workflows"
+		case changed:
 			stage = "reconcile"
 			next, activationErr = repo.ReconcileConfigActivationWithImpacts(ctx, snapshot, activation, fingerprint, impacts, releaseworkflow.ApplyConfigImpact)
-		} else {
+		default:
 			next, activationErr = repo.InitializeConfigActivationFingerprint(ctx, fingerprint)
 		}
 		if activationErr == nil {
@@ -233,18 +236,7 @@ func InitializeRuntimeConfigActivation(
 				busy,
 				logging.SanitizeMessage(activationErr.Error()),
 			)
-			if errors.Is(activationErr, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
-				activationErr = fmt.Errorf(
-					"%w; run 'upbrr recover' with the same database configuration to reconcile interrupted effects after checking their remote outcome",
-					activationErr,
-				)
-			}
-			switch stage {
-			case "initialize":
-				return api.ConfigActivation{}, fmt.Errorf("initialize runtime config activation fingerprint: %w", activationErr)
-			default:
-				return api.ConfigActivation{}, fmt.Errorf("reconcile runtime config activation: %w", activationErr)
-			}
+			return api.ConfigActivation{}, fmt.Errorf("runtime config activation (%s): %w", stage, activationErr)
 		}
 		if attempts == 1 || attempts%10 == 0 {
 			logger.Debugf(
@@ -289,6 +281,7 @@ type RuntimeActivator struct {
 	fixedDBPath               string
 	installer                 RuntimeInstaller
 	currentConfig             func() config.Config
+	logPending                func(state, reason string, pending api.ConfigActivation)
 	buildingConfigGeneration  uint64
 	buildingConfigFingerprint api.WorkflowFingerprint
 	deps                      runtimeActivationDeps
@@ -323,7 +316,7 @@ func NewRuntimeActivator(repo *db.SQLiteRepository, fixedDBPath string, installe
 			build:   buildRuntimeGeneration,
 			cookies: validateRuntimeCookies,
 			persist: persistRuntimeConfigAndCookies,
-			failPending: func(ctx context.Context, repo *db.SQLiteRepository, activationID string, code api.ConfigActivationFailureCode) (api.ConfigActivation, error) {
+			failPending: func(ctx context.Context, repo *db.SQLiteRepository, activationID string, code api.ConfigActivationFailureCode) (api.ConfigActivation, bool, error) {
 				return repo.FailPendingConfigActivation(ctx, activationID, code)
 			},
 			clearFailure: func(ctx context.Context, repo *db.SQLiteRepository, activationID string) (api.ConfigActivation, error) {
@@ -364,7 +357,11 @@ func (a *RuntimeActivator) ActivateResultForOwner(
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.activateResultLocked(ctx, ownerID, candidate, "", true)
+	result, err := a.activateResultLocked(ctx, ownerID, candidate, "", true)
+	if pending, ok := errors.AsType[*api.ConfigActivationPendingError](err); ok && a.logPending != nil {
+		a.logPending("conflict", "already_pending", pending.Activation)
+	}
+	return result, err
 }
 
 // ActivateImmediate activates a candidate only when it can become effective
@@ -445,9 +442,12 @@ func (a *RuntimeActivator) failPendingActivation(
 	if a.deps.failPending == nil {
 		return api.ConfigActivation{}, activationErr
 	}
-	failed, err := a.deps.failPending(ctx, a.repo, activation.ActivationID, configActivationFailureCode(activationErr))
+	failed, transitioned, err := a.deps.failPending(ctx, a.repo, activation.ActivationID, configActivationFailureCode(activationErr))
 	if err != nil {
 		return api.ConfigActivation{}, fmt.Errorf("record failed deferred config activation: %w", err)
+	}
+	if transitioned && a.logPending != nil {
+		a.logPending("failed", string(failed.FailureCode), activation)
 	}
 	return failed, nil
 }
@@ -560,19 +560,23 @@ func (a *RuntimeActivator) activateResultLocked(
 	}
 
 	impacts := configImpactDetails(currentRuntime, *runtimeCfg)
-	deferActivation := func(blockingErr error) (api.ConfigActivation, error) {
+	deferActivation := func(blockingErr error, reason string) (api.ConfigActivation, error) {
 		if !allowPending {
 			return api.ConfigActivation{}, activationError(ActivationStagePersist, blockingErr)
 		}
 		if pendingActivationID != "" {
 			return activation, nil
 		}
-		return a.savePending(ctx, ownerID, stored, impacts)
+		pending, err := a.savePending(ctx, ownerID, stored, impacts)
+		if err == nil && a.logPending != nil {
+			a.logPending("queued", reason, pending)
+		}
+		return pending, err
 	}
 	if safe, safeErr := a.activationSafe(ctx); safeErr != nil {
 		return api.ConfigActivation{}, activationError(ActivationStagePersist, safeErr)
 	} else if !safe {
-		return deferActivation(api.ErrActiveInputBusy)
+		return deferActivation(api.ErrActiveInputBusy, "active_or_unresolved_work")
 	}
 
 	if activationKnown {
@@ -604,22 +608,25 @@ func (a *RuntimeActivator) activateResultLocked(
 	if a.deps.tryAcquireRuntimeAdmission != nil {
 		releaseAdmission, admitted := a.deps.tryAcquireRuntimeAdmission()
 		if !admitted {
-			return deferActivation(api.ErrActiveInputBusy)
+			return deferActivation(api.ErrActiveInputBusy, "runtime_busy")
 		}
 		defer releaseAdmission()
 	}
 	if safe, safeErr := a.activationSafe(ctx); safeErr != nil {
 		return api.ConfigActivation{}, activationError(ActivationStagePersist, safeErr)
 	} else if !safe {
-		return deferActivation(api.ErrActiveInputBusy)
+		return deferActivation(api.ErrActiveInputBusy, "active_or_unresolved_work")
 	}
 	activated, err := a.persistActivated(ctx, stored, activation, activationKnown, fingerprint, impacts, generation.Logger)
 	if err != nil {
 		if _, ok := errors.AsType[*runtimeCookiePersistenceError](err); ok {
 			return api.ConfigActivation{}, activationError(ActivationStageCookies, err)
 		}
-		if errors.Is(err, api.ErrActiveInputBusy) || errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
-			return deferActivation(err)
+		if errors.Is(err, api.ErrActiveInputBusy) {
+			return deferActivation(err, "active_work")
+		}
+		if errors.Is(err, api.ErrReleaseWorkflowEffectOutcomeUnknown) {
+			return deferActivation(err, "unresolved_workflow_outcome")
 		}
 		return api.ConfigActivation{}, activationError(ActivationStagePersist, err)
 	}
@@ -628,6 +635,9 @@ func (a *RuntimeActivator) activateResultLocked(
 	retired := a.installer.Install(generation)
 	installed = true
 	retired.Close()
+	if pendingActivationID != "" && a.logPending != nil {
+		a.logPending("applied", "work_cleared", activation)
+	}
 	return activated, nil
 }
 
@@ -891,15 +901,14 @@ func persistRuntimeConfigAndCookiesWithPreSave(
 		return &runtimeCookiePersistenceError{err: fmt.Errorf("create cookie store: %w", err)}
 	}
 
-	migratedCount := 0
-	failedCookies := make([]cookies.FailedCookie, 0)
+	var migrated cookies.MigrationResult
 	err = save(func(ctx context.Context, tx *sql.Tx, key []byte) error {
 		if len(key) == 0 {
 			logger.Debugf("runtime activation: cookie migration skipped: web auth helper unavailable")
 			return runActivate(ctx, tx)
 		}
 		var migrateErr error
-		migratedCount, failedCookies, migrateErr = cookies.MigrateFromFilesToDBTx(ctx, cookiesDir, store, tx, key, logger)
+		migrated, migrateErr = cookies.MigrateFromFilesToDBTx(ctx, cookiesDir, store, tx, key, logger)
 		if migrateErr != nil {
 			return &runtimeCookiePersistenceError{err: fmt.Errorf("migrate cookies: %w", migrateErr)}
 		}
@@ -908,11 +917,8 @@ func persistRuntimeConfigAndCookiesWithPreSave(
 	if err != nil {
 		return fmt.Errorf("persist runtime config with cookie migration: %w", err)
 	}
-	if migratedCount == 0 || len(failedCookies) > 0 {
-		return nil
-	}
-	if err := cookies.DeleteMigratedCookieFiles(cookiesDir, logger); err != nil {
-		logger.Warnf("cookies: migration cleanup failed dir=%s migrated=%d: %v", cookiesDir, migratedCount, err)
+	if err := migrated.Cleanup(cookiesDir, logger); err != nil {
+		logger.Warnf("cookies: migration cleanup failed dir=%s migrated=%d: %v", cookiesDir, migrated.Count, err)
 	}
 	return nil
 }

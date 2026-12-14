@@ -315,6 +315,256 @@ export type ClientSearchPolicy = Readonly<{
   Skip: boolean;
 }>;
 
+export type ClientTorrentGroup = Readonly<{
+  differences?: readonly TorrentSourceSizeDifference[];
+  reusable?: boolean;
+  status: TorrentSourceSizeStatus;
+  torrents: readonly ClientTorrentLocation[];
+}>;
+
+export type ClientTorrentLocation = Readonly<{
+  client: string;
+  dataLink?: TorrentDataLink;
+  infoHash: string;
+  name: string;
+  pieceLength?: number;
+  reusable?: boolean;
+  reuseIssue?: string;
+  savePath?: string;
+  selected?: boolean;
+}>;
+
+export type ClientTorrentSources = Readonly<{
+  groups: readonly ClientTorrentGroup[];
+  searchIncomplete?: boolean;
+}>;
+
+export type ComparisonAnalysisSummary = Readonly<{
+  complete: boolean;
+  coveredSeconds: number;
+  durationSeconds: number;
+  eligibleSeconds: number;
+  excluded?: readonly ComparisonTimeInterval[];
+  profile: string;
+  rankingComplete: boolean;
+  reasons?: readonly string[];
+  requestedSeconds: number;
+  scanMode: string;
+  selection: ComparisonTimeInterval;
+  version: number;
+}>;
+
+export type ComparisonAnchor = Readonly<{
+  mainSeconds: number;
+  sourceId: string;
+  sourceSeconds: number;
+}>;
+
+export type ComparisonCell = Readonly<{
+  artifactId?: PublicResourceID;
+  confidence?: number | null;
+  contentSha256?: string;
+  frameNumber?: number | null;
+  observedIdentity?: ComparisonFrameIdentity | null;
+  observedPts?: number | null;
+  pictureType?: string;
+  sourceId: string;
+  timeBaseDenominator?: number;
+  timeBaseNumerator?: number;
+  timestampSeconds?: number | null;
+  warning?: string;
+}>;
+
+export type ComparisonFrameIdentity = Readonly<{
+  inputFingerprint: string;
+  occurrence: string;
+  pts: number;
+  streamId: string;
+  timeBaseDenominator: number;
+  timeBaseNumerator: number;
+  version: number;
+}>;
+
+export type ComparisonFrameSelection = Readonly<{
+  previewId: PublicResourceID;
+  rowId: string;
+  sourceId: string;
+}>;
+
+export type ComparisonInstructions = Readonly<{
+  action: string;
+  attachments?: readonly MediaAttachment[];
+  captureAfterMatch?: boolean | null;
+  expectedFingerprint?: WorkflowFingerprint;
+  frameSelections?: readonly ComparisonFrameSelection[];
+  plan: ComparisonPlan;
+  videoSources?: readonly ComparisonVideoSelection[];
+}>;
+
+export type ComparisonPlan = Readonly<{
+  analysis?: ComparisonAnalysisSummary | null;
+  anchors?: readonly ComparisonAnchor[];
+  approvedFingerprint?: WorkflowFingerprint;
+  fingerprint: WorkflowFingerprint;
+  imported: boolean;
+  mainSourceId: string;
+  preferences: ComparisonPreferences;
+  problems?: readonly ComparisonProblem[];
+  renderPolicyVersion?: number;
+  resizeLargerOnly?: boolean;
+  resizeSmaller?: boolean;
+  reuseMainScreenshots: boolean;
+  rows: readonly ComparisonRow[];
+  sceneMix?: ComparisonSceneMix | null;
+  screenshotSizing?: string;
+  sizeReferenceSourceId?: string;
+  sources: readonly ComparisonSource[];
+  warnings?: readonly string[];
+}>;
+
+export type ComparisonPreferences = Readonly<{
+  count: number;
+  darkCount?: number | null;
+  darkPercent: number;
+  flatCount?: number;
+  motionCount?: number | null;
+  motionPercent: number;
+  scanMode?: string;
+  selectionWindow?: ComparisonSelectionWindow | null;
+}>;
+
+export type ComparisonProblem = Readonly<{
+  code?: string;
+  message: string;
+  rowId?: string;
+  sourceId?: string;
+}>;
+
+export type ComparisonProgrammeCandidate = Readonly<{
+  discId: string;
+  discName: string;
+  durationSeconds: number;
+  id: string;
+  kind: string;
+  label: string;
+  limitation?: string;
+  rank: number;
+  reason?: string;
+  supported: boolean;
+}>;
+
+export type ComparisonProgrammeSelection = Readonly<{
+  angle?: number;
+  candidateId: string;
+  discId: string;
+  discoveryFingerprint: string;
+  kind: string;
+}>;
+
+export type ComparisonRow = Readonly<{
+  cells: readonly ComparisonCell[];
+  evidence?: ComparisonSceneEvidence | null;
+  excluded: boolean;
+  id: string;
+  scene?: string;
+}>;
+
+export type ComparisonSceneCategory = Readonly<{
+  reason?: string;
+  score: number;
+  state: string;
+  supportEndSeconds: number;
+  supportSeconds: number;
+  supportStartSeconds: number;
+}>;
+
+export type ComparisonSceneEvidence = Readonly<{
+  active: ComparisonSceneRegion;
+  blurredContrast: number;
+  dark: ComparisonSceneCategory;
+  darkFraction: number;
+  eligible: boolean;
+  flat: ComparisonSceneCategory;
+  flatArea: number;
+  flatDeviation: number;
+  height: number;
+  mean: number;
+  motion: ComparisonSceneCategory;
+  movingSupport: number;
+  nearBlackFraction: number;
+  originalContrast: number;
+  profile: string;
+  reason?: string;
+  regions?: readonly ComparisonSceneRegion[];
+  reliableSupport: number;
+  renderer: string;
+  width: number;
+}>;
+
+export type ComparisonSceneMix = Readonly<{
+  achievedDark: number;
+  achievedFlat?: number;
+  achievedMotion: number;
+  requestedDark: number;
+  requestedFlat?: number;
+  requestedMotion: number;
+}>;
+
+export type ComparisonSceneRegion = Readonly<{
+  area: number;
+  height: number;
+  width: number;
+  x: number;
+  y: number;
+}>;
+
+export type ComparisonSelectionWindow = Readonly<{
+  end?: number | null;
+  excluded?: readonly ComparisonTimeInterval[];
+  start?: number | null;
+}>;
+
+export type ComparisonSource = Readonly<{
+  allowedFrameTypes?: readonly string[];
+  capabilities?: ComparisonSourceCapabilities | null;
+  durationSeconds?: number;
+  fingerprint?: string;
+  frameRate?: number;
+  frameRateDenominator?: number;
+  frameRateNumerator?: number;
+  height?: number;
+  id: string;
+  imported: boolean;
+  label: string;
+  overlay: boolean;
+  preferBFrames?: boolean;
+  programme?: ComparisonProgrammeCandidate | null;
+  toneMap?: boolean | null;
+  width?: number;
+}>;
+
+export type ComparisonSourceCapabilities = Readonly<{
+  programmeSelectionRequired: boolean;
+  toneMappingAvailable: boolean;
+}>;
+
+export type ComparisonSourceDiscovery = Readonly<{
+  candidates: readonly ComparisonProgrammeCandidate[];
+  fingerprint: string;
+  sourceId: string;
+}>;
+
+export type ComparisonTimeInterval = Readonly<{
+  end: number;
+  start: number;
+}>;
+
+export type ComparisonVideoSelection = Readonly<{
+  id: string;
+  path: string;
+  programme?: ComparisonProgrammeSelection | null;
+}>;
+
 export type ContentBinding = Readonly<{
   category: CanonicalCategory;
   providerIds: ProviderIDSet;
@@ -457,6 +707,20 @@ export type DiscReportFacts = Readonly<{
   Summary: string;
 }>;
 
+export type DiscScreenshotRequirement = Readonly<{
+  additionalCount: number;
+  discIds: readonly string[];
+}>;
+
+export type DiscoverReleaseWorkflowComparisonSourceRequest = Readonly<{
+  expectedRevision: WorkflowRevision;
+  idempotencyKey: string;
+  media?: MediaArtifactSetRef | null;
+  path: string;
+  sourceId: string;
+  workflowId: WorkflowID;
+}>;
+
 export type DupeAssessment = Readonly<{
   checkOrdinal?: number;
   createdAt: string;
@@ -563,6 +827,14 @@ export type DupeTVScope = Readonly<{
   season?: number | null;
 }>;
 
+export type EditReleaseWorkflowComparisonsRequest = Readonly<{
+  expectedRevision: WorkflowRevision;
+  idempotencyKey: string;
+  instructions: ComparisonInstructions;
+  media?: MediaArtifactSetRef | null;
+  workflowId: WorkflowID;
+}>;
+
 export type EditionDisplayPart = Readonly<{
   Feature?: ReleaseFeature;
   Text: string;
@@ -593,6 +865,7 @@ export type EpisodeFacts = Readonly<{
   Overview: string;
   Pack: boolean;
   Season: number;
+  SeasonFinale: SeasonFinaleEvidence;
   SeasonLabel: string;
   Title: string;
   Year: number;
@@ -647,6 +920,7 @@ export type ExternalIdentityCandidate = Readonly<{
   RuntimeKind: string;
   RuntimeMinutes: number;
   Similarity: number;
+  TentativeConfidence?: number | null;
   Title: string;
   Year: number;
 }>;
@@ -659,13 +933,20 @@ export type FailedTrackerRetryRef = Readonly<{
 }>;
 
 export type FramePreview = Readonly<{
+  comparisonSourceId?: string;
   contentUrl: string;
   discId?: string;
   discName?: string;
   expiresAt: string;
   id: PublicResourceID;
+  media?: MediaArtifactSetRef | null;
+  observedIdentity?: ComparisonFrameIdentity | null;
+  observedPts?: number | null;
+  pictureType?: string;
   processing?: ScreenshotProcessing | null;
   release: ReleaseSnapshotRef;
+  timeBaseDenominator?: number;
+  timeBaseNumerator?: number;
   timestampSeconds: number;
   workflowId: WorkflowID;
   workflowRevision: WorkflowRevision;
@@ -1003,6 +1284,7 @@ export type IMDBMetadata = Readonly<{
   Creators: readonly IMDBPerson[];
   Directors: readonly IMDBPerson[];
   EditionDetails: Readonly<Record<string, IMDBEditionDetail>>;
+  EditionRuntimes?: readonly IMDBEditionDetail[];
   Editions: readonly string[];
   EndYear: number;
   Episodes: readonly IMDBEpisode[];
@@ -1180,6 +1462,7 @@ export type LanguageFacts = Readonly<{
 }>;
 
 export type MediaArtifact = Readonly<{
+  additionalDisc?: boolean;
   discId?: string;
   discName?: string;
   height?: number;
@@ -1188,6 +1471,7 @@ export type MediaArtifact = Readonly<{
   index?: number;
   kind: MediaArtifactKind;
   order?: number;
+  packMemberId?: string;
   processing?: ScreenshotProcessing | null;
   purpose: ScreenshotPurpose;
   selected: boolean;
@@ -1205,6 +1489,7 @@ export type MediaArtifactSet = Readonly<{
   artifacts: readonly MediaArtifact[];
   automaticScreenshotSelection?: boolean;
   captureFingerprint: WorkflowFingerprint;
+  comparisons?: ComparisonPlan | null;
   createdAt: string;
   failedHosts?: readonly string[];
   failures?: readonly WorkflowFailure[];
@@ -1251,6 +1536,7 @@ export type MediaCaptureInstructions = Readonly<{
 }>;
 
 export type MediaCaptureRequirement = Readonly<{
+  automaticPackScreenshots?: boolean;
   dvdMenuCount: number;
   purpose: ScreenshotPurpose;
   screenshotCount: number;
@@ -1281,6 +1567,9 @@ export type MediaFacts = Readonly<{
   DistributorProvenance: FactProvenance;
   Edition: string;
   EditionDisplay: readonly EditionDisplayPart[];
+  EditionFrameRate?: number;
+  EditionOriginalFrameRate?: number;
+  EditionRuntimeSeconds?: number;
   EditionSet: string;
   HDR: string;
   HDRFacts: HDRFacts;
@@ -1324,11 +1613,13 @@ export type MediaFileFact = Readonly<{
   AudioLanguages: readonly string[];
   AudioStatus: MetadataEvidenceStatus;
   BitDepth: string;
+  BitrateReportStatus?: MetadataEvidenceStatus;
   Container: string;
   EncodeSettingsKnown: boolean;
   FileName: string;
   HDRFacts: HDRFacts;
   HasEncodeSettings: boolean;
+  MissingBitrateCount?: number;
   Primary: boolean;
   RateControl: VideoRateControl;
   Resolution: string;
@@ -1336,6 +1627,7 @@ export type MediaFileFact = Readonly<{
   Source: string;
   SubtitleLanguages: readonly string[];
   SubtitleStatus: MetadataEvidenceStatus;
+  UnverifiedBitrateCount?: number;
   VideoCodec: string;
   VideoEncode: string;
   VideoEncoder: string;
@@ -1395,12 +1687,15 @@ export type MediaTrackFacts = Readonly<{
   DiscID: string;
   EmbeddedCompatibility: boolean;
   Forced: boolean;
+  ForcedKnown?: boolean;
   Hidden: boolean;
   ID: string;
   Kind: MediaTrackKind;
   LanguageProvenance: FactProvenance;
   Languages: readonly string[];
   ManifestFingerprint: string;
+  MediaInfoLanguageTag?: string;
+  MediaInfoTagsInspected?: boolean;
   NativeID: string;
   Ordinal: number;
   PlaylistID: string;
@@ -1498,6 +1793,7 @@ export type NamingStatus = string;
 export type OpenActiveInputRequest = Readonly<{
   expectedRevision: number;
   request: ContinueReleaseWorkflowRequest;
+  reuseVerifiedSource?: boolean;
 }>;
 
 export type Operation = Readonly<{
@@ -1526,6 +1822,7 @@ export type Operation = Readonly<{
 export type OperationFailure = Readonly<{
   AudioAnalysisCode?: AudioAnalysisFailureCode;
   Code: OperationFailureCode;
+  ComparisonReason?: string;
   HDRAnalysisCode?: HDRAnalysisFailureCode;
   Message: string;
   Operation: OperationKind;
@@ -1541,6 +1838,11 @@ export type OperationLifecycle = string;
 export type OperationRecovery = string;
 
 export type OverrideState = string;
+
+export type PackScreenshotRequirement = Readonly<{
+  countPerMember: number;
+  memberIds: readonly string[];
+}>;
 
 export type PackageInventory = Readonly<{
   Files?: readonly string[];
@@ -1636,10 +1938,14 @@ export type PreparedReleaseDisplay = Readonly<{
   ReleaseName: string;
   TVDBNamingAvailable?: boolean;
   TrackerData: readonly TrackerPreview[];
+  clientTorrents?: ClientTorrentSources | null;
+  comparisonSourceCapabilities?: ComparisonSourceCapabilities | null;
   hdrTargets?: readonly HDRAnalysisTarget[];
 }>;
 
 export type PreviewReleaseWorkflowFrameRequest = Readonly<{
+  comparisonSourceId?: string;
+  comparisonStepDirection?: number;
   discId?: string;
   expectedRevision: WorkflowRevision;
   idempotencyKey: string;
@@ -1938,6 +2244,7 @@ export type ReleaseWorkflowCapabilityTracker = Readonly<{
 export type ReleaseWorkflowCurrent = Readonly<{
   audioAnalysis?: AudioAnalysisResult | null;
   catalog?: TrackerCatalogSnapshot | null;
+  clientRetryResults?: readonly UploadResult[];
   continuation: WorkflowContinuation;
   corrections?: ReleaseCorrectionsSnapshot | null;
   descriptions?: DescriptionSet | null;
@@ -1995,6 +2302,11 @@ export type ReleaseWorkflowUploadClient = Readonly<{
 export type ReleaseWorkflowUploadClientSearch = Readonly<{
   client?: string | null;
   skip?: boolean | null;
+}>;
+
+export type ReleaseWorkflowUploadComparisonApproval = Readonly<{
+  confirmed: boolean;
+  expectedFingerprint: WorkflowFingerprint;
 }>;
 
 export type ReleaseWorkflowUploadConfirmation = Readonly<{
@@ -2061,9 +2373,10 @@ export type ReleaseWorkflowUploadFeedback = Readonly<{
   response: ReleaseWorkflowUploadFeedbackResponse;
 }>;
 
-export type ReleaseWorkflowUploadFeedbackKind = "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "uploadApproval" | "reprepare" | "reconciliation";
+export type ReleaseWorkflowUploadFeedbackKind = "playlistSelection" | "metadataSelection" | "rescanConfirmation" | "trackerAuthentication" | "twoFactor" | "trackerInput" | "questionnaire" | "ruleAuthorization" | "trackerPreparation" | "duplicateReview" | "trackerApproval" | "comparisonApproval" | "uploadApproval" | "reprepare" | "reconciliation";
 
 export type ReleaseWorkflowUploadFeedbackResponse = Readonly<{
+  comparisonApproval?: ReleaseWorkflowUploadComparisonApproval | null;
   duplicateReview?: ReleaseWorkflowUploadDuplicateReview | null;
   kind: ReleaseWorkflowUploadFeedbackKind;
   metadataSelection?: ReleaseWorkflowUploadMetadataSelection | null;
@@ -2184,6 +2497,7 @@ export type ReleaseWorkflowUploadScreenshots = Readonly<{
   artifactIds?: readonly PublicResourceID[];
   comparisonPaths?: readonly string[];
   comparisonPrimaryIndex?: number | null;
+  comparisonReuseMain?: boolean;
   count?: number | null;
   countIsDefault?: boolean;
   frames?: readonly number[];
@@ -2392,6 +2706,16 @@ export type ScreenshotSelection = Readonly<{
   TimestampSeconds: number;
 }>;
 
+export type SeasonFinaleEvidence = Readonly<{
+  AirDate: string;
+  AiredAt: string;
+  Episode: number;
+  Reason: string;
+  Season: number;
+  Source: string;
+  Status: MetadataEvidenceStatus;
+}>;
+
 export type SelectReleaseWorkflowHDRComparisonRequest = Readonly<{
   expectedRevision: WorkflowRevision;
   idempotencyKey: string;
@@ -2527,6 +2851,8 @@ export type TMDBLocalizedData = Readonly<{
 
 export type TMDBMetadata = Readonly<{
   Anime: boolean;
+  AnimeLookupPending?: boolean;
+  AnimeSeason?: string;
   Backdrop: string;
   Cast: readonly string[];
   Category: string;
@@ -2544,7 +2870,9 @@ export type TMDBMetadata = Readonly<{
   Localized: Readonly<Record<string, TMDBLocalizedData>>;
   LocalizedTitles: Readonly<Record<string, string>>;
   Logo: string;
+  LogoLanguagePreference?: string;
   LogoLookupAttempted: boolean;
+  LogoLookupPending?: boolean;
   MALID: number;
   MismatchedIMDbID: number;
   Networks: readonly TMDBNetwork[];
@@ -2552,6 +2880,7 @@ export type TMDBMetadata = Readonly<{
   OriginalLanguage: string;
   OriginalTitle: string;
   Overview: string;
+  PTBRSeasons?: readonly TMDBSeasonSummary[];
   Poster: string;
   ProductionCompanies: readonly TMDBCompany[];
   ProductionCountries: readonly TMDBCountry[];
@@ -2574,6 +2903,15 @@ export type TMDBNetwork = Readonly<{
   LogoPath: string;
   Name: string;
   OriginCountry: string;
+}>;
+
+export type TMDBSeasonSummary = Readonly<{
+  AirDate: string;
+  EpisodeCount?: number | null;
+  Name: string;
+  Overview: string;
+  Poster: string;
+  SeasonNumber: number;
 }>;
 
 export type TVDBEpisodeMetadata = Readonly<{
@@ -2678,12 +3016,22 @@ export type TVmazeMetadata = Readonly<{
   Weight: number;
 }>;
 
+export type TorrentDataLink = string;
+
 export type TorrentOverrides = Readonly<{
   InfoHash?: string | null;
   MaxPieceSizeMiB?: number | null;
   NoHash?: boolean | null;
   Rehash?: boolean | null;
 }>;
+
+export type TorrentSourceSizeDifference = Readonly<{
+  localBytes: number;
+  path: string;
+  torrentBytes: number;
+}>;
+
+export type TorrentSourceSizeStatus = "matched" | "mismatched" | "unavailable";
 
 export type TrackAudioOrigin = string;
 
@@ -2733,10 +3081,13 @@ export type TrackerArtifactRequirements = Readonly<{
   allowedImageHosts?: readonly string[];
   bdInfo: boolean;
   description: boolean;
+  discScreenshots?: DiscScreenshotRequirement | null;
   dvdMenuCount: number;
   imageHosting: boolean;
+  localScreenshotsOnly?: boolean;
   mediaInfo: boolean;
   nfo: boolean;
+  packScreenshots?: PackScreenshotRequirement | null;
   screenshotCount: number;
   torrent: boolean;
 }>;
@@ -3026,6 +3377,7 @@ export type TrackerQuestionnaire = Readonly<{
 }>;
 
 export type TrackerQuestionnaireField = Readonly<{
+  DuplicateOverrideInput?: boolean;
   HDRGradeComparison?: boolean;
   Help: string;
   Key: string;
@@ -3039,6 +3391,7 @@ export type TrackerQuestionnaireField = Readonly<{
 }>;
 
 export type TrackerQuestionnaireRequirement = Readonly<{
+  duplicateOverrideInput?: boolean;
   hdrGradeComparison?: boolean;
   help?: string;
   key: string;
@@ -3066,6 +3419,7 @@ export type TrackerReleaseProjection = Readonly<{
   criteriaFingerprint: WorkflowFingerprint;
   derivedFlags?: readonly TrackerDerivedFlag[];
   descriptionGroup?: string;
+  diagnosticReady?: boolean;
   displayName: string;
   dupeReady: boolean;
   duplicateCriteria: TrackerDuplicateCriteria;
@@ -3334,6 +3688,7 @@ export type WorkflowAuthority = Readonly<{
 
 export type WorkflowContinuation = Readonly<{
   availableGoals: readonly GoalAvailability[];
+  comparisonRestorePending?: boolean;
   disposition: WorkflowDisposition;
   duplicateReusePending?: boolean;
   events?: readonly WorkflowEvent[];

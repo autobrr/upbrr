@@ -206,9 +206,8 @@ func normalizeTargetFacts(target api.TrackerDuplicateTarget) normalizedFacts {
 			FactOriginTargetMedia,
 			FactOriginContentName,
 		),
-		Source: mergeStructuredAndTitleFact(
-			canonicalSource(target.Source),
-			"source",
+		Source: mergeSourceFact(
+			target.Source,
 			title.Source,
 			FactOriginTargetMedia,
 			FactOriginContentName,
@@ -329,6 +328,10 @@ func normalizeTargetFacts(target api.TrackerDuplicateTarget) normalizedFacts {
 
 func normalizeCandidateFacts(candidate TrackerCandidate) normalizedFacts {
 	title := parseReleaseTitle(candidate.Name, FactOriginTrackerTitle)
+	if candidate.DisplayNameOnly {
+		// A display title's suffix is not release-group evidence.
+		title.Group = ""
+	}
 	typeValue := candidate.Type
 	typeSourceField := "type"
 	if candidate.CanonicalType != "" {
@@ -343,19 +346,13 @@ func normalizeCandidateFacts(candidate TrackerCandidate) normalizedFacts {
 			FactOriginTrackerAPI,
 			FactOriginTrackerTitle,
 		),
-		Source: mergeStructuredAndTitleFact(
-			canonicalSource(candidate.Source),
-			"source",
+		Source: mergeSourceFact(
+			candidate.Source,
 			title.Source,
 			FactOriginTrackerAPI,
 			FactOriginTrackerTitle,
 		),
-		Resolution: mergeResolutionFact(
-			canonicalResolution(candidate.Resolution),
-			title.Resolution,
-			FactOriginTrackerAPI,
-			FactOriginTrackerTitle,
-		),
+		Resolution: candidateResolutionFact(candidate, title.Resolution),
 		Codec: mergeStructuredAndTitleFact(
 			canonicalCodec(candidate.Codec),
 			"codec",
@@ -1343,6 +1340,21 @@ func contentSeasonKnown(scope contentScope) bool {
 	return false
 }
 
+func mergeSourceFact(structured, title string, structuredOrigin, titleOrigin FactOrigin) Fact {
+	structured = canonicalSource(structured)
+	// Blu-ray identifies the source family; a UHD qualifier in either form
+	// does not contradict the family's name in the other. Keep the structured
+	// value so a title does not upgrade authoritative source evidence.
+	if compatibleBluRaySources(structured, title) {
+		title = structured
+	}
+	return mergeStructuredAndTitleFact(structured, "source", title, structuredOrigin, titleOrigin)
+}
+
+func compatibleBluRaySources(left, right string) bool {
+	return left == "bluray" && right == "uhd_bluray" || left == "uhd_bluray" && right == "bluray"
+}
+
 func mergeStructuredAndTitleFact(
 	structured string,
 	sourceField string,
@@ -1387,6 +1399,18 @@ const (
 	resolutionOverlapping
 	resolutionDisjoint
 )
+
+func candidateResolutionFact(candidate TrackerCandidate, title string) Fact {
+	if len(candidate.ResolutionConflicts) > 0 {
+		return Fact{
+			Status:         FactContradictory,
+			Origin:         FactOriginTrackerAPI,
+			SourceFields:   []string{"resolution"},
+			Contradictions: slices.Clone(candidate.ResolutionConflicts),
+		}
+	}
+	return mergeResolutionFact(canonicalResolution(candidate.Resolution), title, FactOriginTrackerAPI, FactOriginTrackerTitle)
+}
 
 func mergeResolutionFact(structured string, title string, structuredOrigin FactOrigin, titleOrigin FactOrigin) Fact {
 	structured = strings.TrimSpace(structured)
@@ -1463,7 +1487,12 @@ func compareDimensionFacts(dimension trackerspkg.DupeDimension, target Fact, can
 		return DimensionUnknown
 	}
 	if dimension != trackerspkg.DupeDimensionResolution {
-		return compareFacts(target, candidate)
+		comparison := compareFacts(target, candidate)
+		if dimension == trackerspkg.DupeDimensionSource && comparison == DimensionDifferent &&
+			compatibleBluRaySources(target.Value, candidate.Value) {
+			return DimensionEqual
+		}
+		return comparison
 	}
 	if target.Status == FactMissing && candidate.Status == FactMissing {
 		return DimensionNotApplicable

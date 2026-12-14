@@ -16,7 +16,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-checks:
+    name: Select checks
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/select-pr-checks.yml
+    with:
+      workflow: checks
+
   test-go:
+    needs: select-checks
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.select-checks.result != 'success' || needs.select-checks.outputs.go != 'false') }}
     name: Go tests (${{ matrix.os }} / ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -24,14 +35,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        shard: [core, core-hdr, core-decoded, workflow, media, metadata, other]
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && needs.select-checks.result == 'success' && needs.select-checks.outputs.go_shards || '["core","core-comparisons","core-hdr","workflow","media-metadata","other"]') }}
         include:
           - { os: ubuntu-latest, mode: race }
           - { os: windows-latest, mode: native }
           - { os: macos-latest, mode: native }
-          - { shard: core, skip: '^Test.*(HDR|Native|Decoded).*$' }
-          - { shard: core-hdr, run: '^Test.*(HDR|Native).*$', skip: '^Test.*Decoded.*$' }
-          - { shard: core-decoded, run: '^Test.*Decoded.*$' }
 
     steps:
       - name: Checkout
@@ -63,15 +71,16 @@ jobs:
 
       # Each shard retains its own test results. Native platform runs keep a
       # separate cache from Linux race builds; module downloads remain shared.
+      # v3 starts with fresh test results under the Linux network guard.
       - name: Restore Go test results
         id: go-tests
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.go-cache-paths.outputs.build }}
-          key: go-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: go-tests-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
-            go-tests-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-
+            go-tests-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-${{ hashFiles('go.sum') }}-
+            go-tests-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ matrix.shard }}-
 
       - name: Report Go cache restores
         shell: pwsh
@@ -105,24 +114,39 @@ jobs:
           path: ${{ steps.go-cache-paths.outputs.modules }}
           key: ${{ steps.go-modules.outputs.cache-primary-key }}
 
+      - name: Prepare Linux test network isolation
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v nft >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y nftables
+          fi
+
       - name: Run Go tests
         id: tests
         shell: pwsh
         env:
           TEST_SHARD: ${{ matrix.shard }}
           TEST_MODE: ${{ matrix.mode }}
-          TEST_RUN: ${{ matrix.run }}
-          TEST_SKIP: ${{ matrix.skip }}
-        # These limits apply per test binary; package concurrency keeps Go's default -p.
+        # Single-package shards use all 4 vCPUs; multi-package race shards bound
+        # per-binary workers to avoid 4x4 oversubscription while keeping default -p.
         run: |
           $packages = @(pwsh -NoProfile -File scripts/ci/go-test-packages.ps1 -Shard $env:TEST_SHARD)
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $testFlags = @('-json', '-cpu=4', '-parallel=4', '-timeout', '20m')
+          $perBinary = if ($env:TEST_MODE -eq 'race' -and $packages.Count -gt 1) { 2 } else { 4 }
+          $testFlags = @('-json', "-cpu=$perBinary", "-parallel=$perBinary", '-timeout', '20m')
           if ($env:TEST_MODE -eq 'race') { $testFlags += '-race' }
-          if ($env:TEST_RUN) { $testFlags += @('-run', $env:TEST_RUN) }
-          if ($env:TEST_SKIP) { $testFlags += @('-skip', $env:TEST_SKIP) }
+          switch ($env:TEST_SHARD) {
+            'core' { $testFlags += @('-skip', '^Test.*(HDR|Native|Decoded|Comparison).*$') }
+            'core-comparisons' { $testFlags += @('-run', '^Test.*Comparison.*$') }
+            'core-hdr' { $testFlags += @('-run', '^Test.*(HDR|Native|Decoded).*$', '-skip', '^Test.*Comparison.*$') }
+          }
           # Native redirection keeps test events out of PowerShell's pipeline/logger.
-          go test @testFlags @packages > "$env:RUNNER_TEMP/go-tests.jsonl"
+          if ($env:RUNNER_OS -eq 'Linux') {
+            bash scripts/ci/test-loopback.sh go test @testFlags @packages > "$env:RUNNER_TEMP/go-tests.jsonl"
+          } else {
+            go test @testFlags @packages > "$env:RUNNER_TEMP/go-tests.jsonl"
+          }
           exit $LASTEXITCODE
 
       # Go caches successful compile actions even if another package/test fails.
@@ -161,10 +185,17 @@ jobs:
           retention-days: 7
 
   test-frontend:
-    if: github.event_name != 'push'
+    needs: select-checks
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend != 'false') }}
     name: Frontend checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      RUN_LINT: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_lint != 'false' }}
+      RUN_KNIP: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_knip != 'false' }}
+      RUN_TYPES: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_types != 'false' }}
+      RUN_UNIT: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_unit != 'false' }}
+      RUN_FORMAT: ${{ needs.select-checks.result != 'success' || needs.select-checks.outputs.frontend_format != 'false' }}
 
     steps:
       - name: Checkout
@@ -183,8 +214,37 @@ jobs:
           cache-dependency-path: webui/pnpm-lock.yaml
 
       - name: Install frontend dependencies
+        id: install
         working-directory: webui
         run: pnpm install --frozen-lockfile
+
+      - name: Run frontend lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_LINT == 'true' }}
+        working-directory: webui
+        run: pnpm run lint
+
+      - name: Run frontend dead-code lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_KNIP == 'true' }}
+        working-directory: webui
+        run: pnpm run lint:dead
+
+      - name: Run frontend typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_TYPES == 'true' }}
+        working-directory: webui
+        run: pnpm run typecheck
+
+      - name: Prepare Linux test network isolation
+        id: unit-network
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_UNIT == 'true' }}
+        run: |
+          if ! command -v nft >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y nftables
+          fi
+
+      - name: Run frontend unit tests
+        if: ${{ !cancelled() && steps.unit-network.outcome == 'success' }}
+        run: bash scripts/ci/test-loopback.sh pnpm --dir webui run test:unit
 
       # Prettier keeps its own per-file cache keyed on Prettier's version and the
       # effective config, so the Actions cache key only needs to change when one of
@@ -192,6 +252,7 @@ jobs:
       # across PRs, giving a high hit rate on the primary key.
       - name: Restore Prettier cache
         id: prettier-cache
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_FORMAT == 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: webui/node_modules/.cache/prettier
@@ -199,40 +260,26 @@ jobs:
           restore-keys: |
             prettier-${{ runner.os }}-
 
-      - name: Run frontend lint
-        working-directory: webui
-        run: pnpm run lint
-
-      - name: Run frontend dead-code lint
-        working-directory: webui
-        run: pnpm run lint:dead
-
-      - name: Run frontend typecheck
-        working-directory: webui
-        run: pnpm run typecheck
-
-      - name: Run frontend unit tests
-        working-directory: webui
-        run: pnpm run test:unit
-
       - name: Check frontend formatting
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.RUN_FORMAT == 'true' }}
         working-directory: webui
         run: pnpm run format:check
 
       # Save only when the primary key wasn't an exact restore-hit so we don't retry
-      # writing to an existing cache entry (no-op warning). `always()` lets the cache
+      # writing to an existing cache entry (no-op warning). `!cancelled()` lets the cache
       # persist even when `format:check` found diffs — the cache contents are valid
       # regardless of pass/fail. This follows the documented split-restore/save pattern
       # in actions/cache's README.
       - name: Save Prettier cache
-        if: always() && steps.prettier-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.prettier-cache.outcome == 'success' && steps.prettier-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: webui/node_modules/.cache/prettier
           key: ${{ steps.prettier-cache.outputs.cache-primary-key }}
 
   test-documentation:
-    if: github.event_name != 'push'
+    needs: select-checks
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.select-checks.result != 'success' || needs.select-checks.outputs.docs != 'false') }}
     name: Documentation checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -265,7 +312,8 @@ jobs:
 
   vulnerability-monitor-tests:
     name: Vulnerability monitor tests
-    if: github.event_name != 'push'
+    needs: select-checks
+    if: ${{ !cancelled() && github.event_name != 'push' && (needs.select-checks.result != 'success' || needs.select-checks.outputs.monitor != 'false') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -273,4 +321,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install PyYAML==6.0.3
-      - run: python -m unittest discover -s scripts/vulnerability -v
+      - name: Run vulnerability monitor tests
+        run: python -m unittest discover -s scripts/vulnerability -v

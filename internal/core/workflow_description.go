@@ -16,11 +16,12 @@ import (
 	"github.com/autobrr/upbrr/internal/description"
 	imagehost "github.com/autobrr/upbrr/internal/imagehosting/host"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
+	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-// workflowDescriptionRendererVersion invalidates generated output when composition changes.
-const workflowDescriptionRendererVersion = "description-renderer-v5"
+// workflowDescriptionRendererVersion invalidates generated output when composition or preview rendering changes.
+const workflowDescriptionRendererVersion = "description-renderer-v24-ptp-fonts-unit3d-full-size"
 
 type workflowDescriptionSubjectResolver interface {
 	ResolveUploadSubject(context.Context, api.UploadSubjectInput) (api.UploadSubject, error)
@@ -31,11 +32,13 @@ type workflowDescriptionTrackerService interface {
 }
 
 type workflowDescriptionBuilder struct {
-	config   config.Config
-	resolver workflowDescriptionSubjectResolver
-	trackers workflowDescriptionTrackerService
-	reuse    api.DescriptionReuseRepository
-	media    *mediaModule
+	config         config.Config
+	legacyDefaults *config.DescriptionSettingsConfig
+	registry       *trackers.Registry
+	resolver       workflowDescriptionSubjectResolver
+	trackers       workflowDescriptionTrackerService
+	reuse          api.DescriptionReuseRepository
+	media          *mediaModule
 }
 
 func (b workflowDescriptionBuilder) Fingerprints(
@@ -52,14 +55,34 @@ func (b workflowDescriptionBuilder) Fingerprints(
 	}
 	retainWorkflowScreenshotSelection(&subject, privateMedia)
 	retainWorkflowHDRDescriptionEvidence(&subject, privateMedia)
-	exactMedia, err := resolveWorkflowDescriptionMedia(ctx, subject, privateMedia, media)
+	exactMedia, err := b.resolveWorkflowDescriptionMedia(ctx, subject, privateMedia, media)
 	if err != nil {
 		return "", "", err
 	}
-	return workflowDescriptionFingerprints(release, projections, media, instructions, subject, exactMedia)
+	return b.workflowDescriptionFingerprints(release, projections, media, instructions, subject, exactMedia)
 }
 
-func workflowDescriptionFingerprints(
+// rendererVersion separates generated output from retained input and manual edits.
+func (b workflowDescriptionBuilder) rendererVersion(projections api.TrackerReleaseProjectionSet) (string, error) {
+	settings, err := api.CanonicalWorkflowFingerprint(b.config.Description)
+	if err != nil {
+		return "", fmt.Errorf("workflow description settings fingerprint: %w", err)
+	}
+	version := workflowDescriptionRendererVersion + "-" + string(settings)
+	ptp, _ := config.TrackerConfigByName(b.config.Trackers.Trackers, "PTP")
+	if ptp.ScreenshotBlankLineEnabled() {
+		return version, nil
+	}
+	targets := workflowDescriptionTargets(projections.Projections)
+	if slices.ContainsFunc(targets, func(target api.TrackerReleaseProjection) bool {
+		return strings.EqualFold(string(target.TrackerID), "PTP")
+	}) {
+		return version + "-compact-ptp-screenshots", nil
+	}
+	return version, nil
+}
+
+func (b workflowDescriptionBuilder) workflowDescriptionFingerprints(
 	release api.ReleaseRef,
 	projections api.TrackerReleaseProjectionSet,
 	media api.MediaArtifactSet,
@@ -67,11 +90,15 @@ func workflowDescriptionFingerprints(
 	subject api.UploadSubject,
 	exactMedia *api.ExactMediaAssets,
 ) (api.WorkflowFingerprint, api.WorkflowFingerprint, error) {
+	renderer, err := b.rendererVersion(projections)
+	if err != nil {
+		return "", "", err
+	}
 	templateFingerprint, err := api.CanonicalWorkflowFingerprint(struct {
 		Template        string
 		Version         string
 		RendererVersion string
-	}{subject.DescriptionTemplate, strings.TrimSpace(instructions.TemplateVersion), workflowDescriptionRendererVersion})
+	}{subject.DescriptionTemplate, strings.TrimSpace(instructions.TemplateVersion), renderer})
 	if err != nil {
 		return "", "", fmt.Errorf("workflow description template fingerprint: %w", err)
 	}
@@ -137,11 +164,11 @@ func (b workflowDescriptionBuilder) Build(
 	}
 	retainWorkflowScreenshotSelection(&subject, privateMedia)
 	retainWorkflowHDRDescriptionEvidence(&subject, privateMedia)
-	exactMedia, err := resolveWorkflowDescriptionMedia(ctx, subject, privateMedia, media)
+	exactMedia, err := b.resolveWorkflowDescriptionMedia(ctx, subject, privateMedia, media)
 	if err != nil {
 		return api.DescriptionSet{}, err
 	}
-	inputFingerprint, templateFingerprint, err := workflowDescriptionFingerprints(
+	inputFingerprint, templateFingerprint, err := b.workflowDescriptionFingerprints(
 		release,
 		projections,
 		media,
@@ -166,10 +193,14 @@ func (b workflowDescriptionBuilder) Build(
 			Status:              api.StageStatusSkipped,
 		}, nil
 	}
-	if err := b.uploadAudioDescriptionImages(ctx, subject, trackerNames); err != nil {
+	hostedImageTargets := slices.DeleteFunc(slices.Clone(descriptionTargets), func(projection api.TrackerReleaseProjection) bool {
+		return projection.Artifacts.LocalScreenshotsOnly
+	})
+	hostedImageTrackers := workflowProjectionTrackerNames(hostedImageTargets)
+	if err := b.uploadAudioDescriptionImages(ctx, subject, hostedImageTrackers); err != nil {
 		return api.DescriptionSet{}, fmt.Errorf("workflow descriptions: upload audio analysis images: %w", err)
 	}
-	if err := b.uploadHDRDescriptionImages(ctx, subject, trackerNames); err != nil {
+	if err := b.uploadHDRDescriptionImages(ctx, subject, hostedImageTrackers); err != nil {
 		return api.DescriptionSet{}, fmt.Errorf("workflow descriptions: upload HDR analysis images: %w", err)
 	}
 	for _, projection := range descriptionTargets {
@@ -322,7 +353,7 @@ func (b workflowDescriptionBuilder) Build(
 // choices. Explicit skip permits missing hosts and reuses compatible cached links
 // without uploading; textual statistics remain available independently.
 func (b workflowDescriptionBuilder) uploadAudioDescriptionImages(ctx context.Context, subject api.UploadSubject, trackerNames []string) error {
-	if subject.ExactMedia == nil {
+	if len(trackerNames) == 0 || subject.ExactMedia == nil {
 		return nil
 	}
 	images := make([]api.ScreenshotImage, 0)
@@ -385,8 +416,10 @@ type workflowExactLocalMedia struct {
 // retained resources or purpose boundaries return an error; completed audio
 // analysis resources are included when supplied through DescriptionResources.
 func resolveWorkflowExactMedia(
+	ctx context.Context,
 	privateMedia any,
 	media api.MediaArtifactSet,
+	settings config.ScreenshotHandlingConfig,
 ) (*api.ExactMediaAssets, error) {
 	var audio *releaseworkflow.DescriptionResources
 	if resources, ok := privateMedia.(releaseworkflow.DescriptionResources); ok {
@@ -397,11 +430,15 @@ func resolveWorkflowExactMedia(
 	if !ok {
 		return nil, errors.New("workflow exact media: retained artifacts are incompatible")
 	}
+	if err := verifyWorkflowComparisons(ctx, media, privateArtifacts, &settings); err != nil {
+		return nil, fmt.Errorf("workflow exact media: comparison review: %w", err)
+	}
 	screenshots := make([]workflowExactLocalMedia, 0, len(privateArtifacts.Screenshots))
 	menus := make([]workflowExactLocalMedia, 0, len(privateArtifacts.DVDMenus))
 	sourceKinds := make(map[api.PublicResourceID]api.MediaArtifactKind)
 	sourceOrders := make(map[api.PublicResourceID]int)
 	selectedSources := make(map[api.PublicResourceID]struct{})
+	unavailableComparisonImages := make(map[api.PublicResourceID]bool)
 	screenshotIndex, menuIndex := 0, 0
 	for _, artifact := range media.Artifacts {
 		switch artifact.Kind {
@@ -435,6 +472,19 @@ func resolveWorkflowExactMedia(
 				selectedSources[artifact.ID] = struct{}{}
 				menus = append(menus, workflowExactLocalMedia{artifact: artifact, menu: menu})
 			}
+		case api.MediaArtifactComparison:
+			image, exists := privateArtifacts.ArtifactImages[artifact.ID]
+			if !exists || artifact.Purpose != api.ScreenshotPurposeComparison || image.Purpose != api.ScreenshotPurposeComparison {
+				return nil, errors.New("workflow exact media: comparison image has invalid purpose or content")
+			}
+			if artifact.SourceUnavailable {
+				unavailableComparisonImages[artifact.ID] = true
+			}
+			sourceKinds[artifact.ID] = artifact.Kind
+			sourceOrders[artifact.ID] = artifact.Order
+			if artifact.Selected {
+				selectedSources[artifact.ID] = struct{}{}
+			}
 		case api.MediaArtifactHostedImage:
 		}
 	}
@@ -445,11 +495,33 @@ func resolveWorkflowExactMedia(
 	slices.SortStableFunc(menus, compareLocalMediaOrder)
 	exact := &api.ExactMediaAssets{
 		ImageHostUploadSkipped: media.ImageHostUploadSkipped,
+		Comparisons:            media.Comparisons,
 		Screenshots:            make([]api.ScreenshotImage, 0, len(screenshots)),
 		DVDMenus:               make([]api.DVDMenuCaptureImage, 0, len(menus)),
 	}
+	mainComparisonImages := make(map[api.PublicResourceID]bool)
+	if media.Comparisons != nil {
+		exact.ComparisonImages = make(map[api.PublicResourceID]api.ScreenshotImage)
+		exact.ComparisonUploads = make(map[api.PublicResourceID][]api.UploadedImageLink)
+		for _, row := range media.Comparisons.Rows {
+			if row.Excluded {
+				continue
+			}
+			for _, cell := range row.Cells {
+				image := privateArtifacts.ArtifactImages[cell.ArtifactID]
+				exact.ComparisonImages[cell.ArtifactID] = image
+				if media.Comparisons.ReuseMainScreenshots && cell.SourceID == media.Comparisons.MainSourceID {
+					mainComparisonImages[cell.ArtifactID] = true
+					image.Purpose = api.ScreenshotPurposeFinal
+					image.SourceUnavailable = unavailableComparisonImages[cell.ArtifactID]
+					exact.Screenshots = append(exact.Screenshots, image)
+				}
+			}
+		}
+	}
 	for _, item := range screenshots {
 		image := item.screenshot
+		image.SourceUnavailable = item.artifact.SourceUnavailable
 		exact.Screenshots = append(exact.Screenshots, image)
 	}
 	for _, item := range menus {
@@ -490,8 +562,12 @@ func resolveWorkflowExactMedia(
 			return nil, errors.New("workflow exact media: hosted artifact source is not local media")
 		}
 		expectedPurpose := api.ScreenshotPurposeFinal
-		if kind == api.MediaArtifactDVDMenu {
+		switch kind {
+		case api.MediaArtifactDVDMenu:
 			expectedPurpose = api.ScreenshotPurposeMenu
+		case api.MediaArtifactComparison:
+			expectedPurpose = api.ScreenshotPurposeComparison
+		case api.MediaArtifactScreenshot, api.MediaArtifactHostedImage:
 		}
 		if artifact.Purpose != expectedPurpose {
 			return nil, errors.New("workflow exact media: hosted artifact purpose does not match its source channel")
@@ -518,6 +594,16 @@ func resolveWorkflowExactMedia(
 			exact.ScreenshotUploads = append(exact.ScreenshotUploads, item.upload)
 		case api.MediaArtifactDVDMenu:
 			exact.DVDMenuUploads = append(exact.DVDMenuUploads, item.upload)
+		case api.MediaArtifactComparison:
+			id := privateArtifacts.HostedSources[item.artifact.ID]
+			if _, exists := exact.ComparisonImages[id]; !exists {
+				continue
+			}
+			exact.ComparisonUploads[id] = append(exact.ComparisonUploads[id], item.upload)
+			if mainComparisonImages[id] {
+				item.upload.Purpose = api.ScreenshotPurposeFinal
+				exact.ScreenshotUploads = append(exact.ScreenshotUploads, item.upload)
+			}
 		case api.MediaArtifactHostedImage:
 			return nil, errors.New("workflow exact media: hosted artifact cannot source another hosted artifact")
 		}
@@ -557,7 +643,7 @@ func resolveWorkflowExactMedia(
 	if err := exact.Validate(); err != nil {
 		return nil, fmt.Errorf("workflow exact media: %w", err)
 	}
-	return exact, nil
+	return exact.Clone(), nil
 }
 
 func sourceOnlyScreenshotImage(image api.ScreenshotImage) bool {

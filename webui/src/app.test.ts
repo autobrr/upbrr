@@ -251,8 +251,8 @@ describe("App shell", () => {
       if (method === "GetApplicationInfo") return applicationInfo();
       if (method === "GetConfig" || method === "GetDefaultConfig") return "{}";
       if (method === "ListTrackerCatalog") return trackerCatalog();
-      if (method === "ListHistory")
-        return [{ SourcePath: sourcePath, ReleaseTitle: "Saved review" }];
+      if (method === "ListInputHistory")
+        return { Entries: [{ SourcePath: sourcePath, ReleaseTitle: "Saved review" }] };
       if (method === "GetHistoryOverview")
         return { SourcePath: sourcePath, ReleaseTitle: "Saved review" };
       if (method === "OpenActiveInput") {
@@ -381,6 +381,202 @@ describe("App shell", () => {
     expect(await screen.findByText("C:\\media\\Previously.Used.mkv")).toBeInTheDocument();
     expect(sourceInput).toHaveValue("");
   });
+
+  it.each(["active", "recovering"] as const)(
+    "limits Upload navigation to an earlier client retry while the input is %s",
+    async (state) => {
+      const sourcePath = "C:\\media\\Example.Release.2026.mkv";
+      const reason = "Prepare at least one eligible tracker description first.";
+      const retry = vi.fn();
+      const current = {
+        continuation: {
+          lifecycle: "waiting",
+          disposition: "none",
+          refs: {},
+          availableGoals: [
+            {
+              goal: "upload_reviewed",
+              available: false,
+              reasonCode: "descriptions_required",
+              reason,
+            },
+          ],
+          trackerOutcomes: [{ trackerId: "BLU", uploadEligibility: "eligible" }],
+        },
+        workflow: {
+          id: "workflow-client-retry",
+          revision: 7,
+          status: "blocked",
+          factInstructions: { id: "facts-client-retry", revision: 1 },
+          createdAt: "2026-08-05T00:00:00Z",
+          updatedAt: "2026-08-05T00:00:00Z",
+        },
+        clientRetryResults: [
+          {
+            id: "earlier-result",
+            revision: 5,
+            status: "partial",
+            results: [
+              {
+                trackerId: "AITHER",
+                status: "partial",
+                submissionStatus: "completed",
+                clientInjectionStatus: "failed",
+                clientFailureCode: "client_injection_failed",
+              },
+            ],
+          },
+        ],
+      } as unknown as ReleaseWorkflowCurrent;
+      setAppRequestHandlerForTests(async (method, body) => {
+        if (method === "GetActiveInput")
+          return {
+            state,
+            revision: 1,
+            inputId: "input-client-retry",
+            sourceVersion: "source-one",
+            sourcePath,
+            current,
+          };
+        if (method === "GetApplicationInfo") return applicationInfo();
+        if (method === "GetConfig" || method === "GetDefaultConfig") return "{}";
+        if (method === "ListTrackerCatalog") return trackerCatalog();
+        if (method === "RetryReleaseWorkflowClientInjection") {
+          retry(body);
+          return current;
+        }
+        throw new Error(`unexpected app request: ${method}`);
+      });
+      render(createElement(App));
+      const upload = await screen.findByRole("button", { name: "Upload" });
+      if (state === "recovering") {
+        await waitFor(() =>
+          expect(upload).toHaveAttribute("title", "Resolve recovery actions first."),
+        );
+        expect(upload).toBeDisabled();
+        return;
+      }
+      await waitFor(() => expect(upload).toBeEnabled());
+      fireEvent.click(upload);
+
+      const retryButton = await screen.findByRole("button", {
+        name: "Retry client injection (AITHER)",
+      });
+      expect(screen.getByText(reason)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Run dry run" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Start upload" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Retry failed uploads" })).toBeNull();
+      await waitFor(() => expect(retryButton).toBeEnabled());
+      fireEvent.click(retryButton);
+      await waitFor(() =>
+        expect(retry).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            workflowId: "workflow-client-retry",
+            retry: {
+              result: { id: "earlier-result", revision: 5 },
+              trackerIds: ["AITHER"],
+            },
+          }),
+        ),
+      );
+    },
+  );
+
+  it.each(["current_and_detached", "two_detached"] as const)(
+    "retries the earlier BETA client injection when ALPHA remains failed (%s)",
+    async (mode) => {
+      const retry = vi.fn();
+      const sourcePath = "/media/Example.Movie.2026.1080p-GRP.mkv";
+      const alphaResult = {
+        id: "alpha-result",
+        revision: 6,
+        status: "partial",
+        results: [
+          {
+            trackerId: "ALPHA",
+            status: "partial",
+            submissionStatus: "completed",
+            clientInjectionStatus: "failed",
+            clientFailureCode: "client_injection_failed",
+          },
+        ],
+      };
+      const betaResult = {
+        id: "beta-result",
+        revision: 3,
+        status: "partial",
+        results: [
+          {
+            trackerId: "BETA",
+            status: "partial",
+            submissionStatus: "completed",
+            clientInjectionStatus: "failed",
+            clientFailureCode: "client_injection_failed",
+          },
+        ],
+      };
+      const current = {
+        continuation: {
+          availableGoals: [
+            { goal: "upload_reviewed", available: false, reasonCode: "descriptions_required" },
+          ],
+          trackerOutcomes: [{ trackerId: "ALPHA", uploadEligibility: "eligible" }],
+        },
+        workflow: {
+          id: "workflow-multi-client-retry",
+          revision: 8,
+          status: "blocked",
+          factInstructions: { id: "facts-multi-client-retry", revision: 1 },
+          createdAt: "2026-08-05T00:00:00Z",
+          updatedAt: "2026-08-05T00:00:00Z",
+        },
+        ...(mode === "current_and_detached"
+          ? { uploadResult: alphaResult, clientRetryResults: [betaResult] }
+          : { clientRetryResults: [alphaResult, betaResult] }),
+      } as unknown as ReleaseWorkflowCurrent;
+      setAppRequestHandlerForTests(async (method, body) => {
+        if (method === "GetActiveInput")
+          return {
+            state: "ready",
+            revision: 1,
+            inputId: "input-multi-client-retry",
+            sourceVersion: "source-one",
+            sourcePath,
+            current,
+          };
+        if (method === "GetApplicationInfo") return applicationInfo();
+        if (method === "GetConfig" || method === "GetDefaultConfig") return "{}";
+        if (method === "ListTrackerCatalog") return trackerCatalog();
+        if (method === "RetryReleaseWorkflowClientInjection") {
+          retry(body);
+          return current;
+        }
+        throw new Error(`unexpected app request: ${method}`);
+      });
+      render(createElement(App));
+      const upload = await screen.findByRole("button", { name: "Upload" });
+      await waitFor(() => expect(upload).toBeEnabled());
+      fireEvent.click(upload);
+
+      const betaRetryButton = await screen.findByRole("button", {
+        name: "Retry client injection (BETA)",
+      });
+      expect(screen.getByRole("button", { name: "Retry client injection (ALPHA)" })).toBeEnabled();
+      await waitFor(() => expect(betaRetryButton).toBeEnabled());
+      fireEvent.click(betaRetryButton);
+      await waitFor(() =>
+        expect(retry).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            workflowId: "workflow-multi-client-retry",
+            retry: {
+              result: { id: "beta-result", revision: 3 },
+              trackerIds: ["BETA"],
+            },
+          }),
+        ),
+      );
+    },
+  );
 
   it("selects configured default trackers for each fresh release session", async () => {
     let workflowSequence = 0;

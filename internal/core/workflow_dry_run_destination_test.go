@@ -112,25 +112,24 @@ func TestDryRunClientInjectionReceiptBindsResolvedDestination(t *testing.T) {
 			}
 			subject := api.ClientSubject{}
 			// Receipts before destination binding used these exact three fields.
-			sum := sha256.Sum256(payload)
-			legacyFingerprint, err := api.CanonicalWorkflowFingerprint(struct {
-				Tracker   api.TrackerID
-				Torrent   string
-				CrossSeed bool
-			}{
-				Tracker:   "ALPHA",
-				Torrent:   hex.EncodeToString(sum[:]),
-				CrossSeed: false,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			beginLegacy := func() api.WorkflowExternalEffectReceipt {
+			beginLegacy := func(torrentBytes []byte) api.WorkflowExternalEffectReceipt {
 				t.Helper()
+				sum := sha256.Sum256(torrentBytes)
+				fingerprint, err := api.CanonicalWorkflowFingerprint(struct {
+					Tracker   api.TrackerID
+					Torrent   string
+					CrossSeed bool
+				}{
+					Tracker: "ALPHA",
+					Torrent: hex.EncodeToString(sum[:]),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
 				receipt, err := api.BeginWorkflowExternalEffect(ctx, api.WorkflowExternalEffect{
 					Kind:                api.WorkflowExternalEffectClientInjection,
 					ScopeID:             "dry-run:ALPHA",
-					SemanticFingerprint: legacyFingerprint,
+					SemanticFingerprint: fingerprint,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -155,7 +154,7 @@ func TestDryRunClientInjectionReceiptBindsResolvedDestination(t *testing.T) {
 			inject := func(wantStatus api.StageStatus) {
 				t.Helper()
 				status, _, code, err := injectWorkflowDryRunClient(ctx, torrentclient.NewService(cfg, nil), subject,
-					api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1)
+					api.TrackerReleaseProjection{TrackerID: "ALPHA"}, torrentPath, 0, 1, "", "")
 				if err != nil || status != wantStatus || (wantStatus == api.StageStatusFailed && code != api.OperationFailureUnknownOutcome) {
 					t.Fatalf("injection status=%s code=%s error=%v", status, code, err)
 				}
@@ -163,7 +162,7 @@ func TestDryRunClientInjectionReceiptBindsResolvedDestination(t *testing.T) {
 			selectDestination("first")
 			firstCopy := filepath.Join(root, "first", filepath.Base(torrentPath))
 			if selection == "explicit" {
-				receipt := beginLegacy()
+				receipt := beginLegacy(payload)
 				if err := torrentclient.NewService(cfg, nil).Inject(ctx, subject, api.TorrentResult{Path: torrentPath, Tracker: "ALPHA"}); err != nil {
 					t.Fatal(err)
 				}
@@ -212,7 +211,9 @@ func TestDryRunClientInjectionReceiptBindsResolvedDestination(t *testing.T) {
 				t.Fatalf("new destination did not receive the torrent: %v", err)
 			}
 			// An unresolved legacy attempt blocks new fingerprints without a client write.
-			_ = beginLegacy()
+			if receipt := beginLegacy([]byte("another prepared torrent")); receipt.AlreadySucceeded {
+				t.Fatal("distinct legacy attempt unexpectedly reused a receipt")
+			}
 			if err := os.Remove(secondCopy); err != nil {
 				t.Fatal(err)
 			}

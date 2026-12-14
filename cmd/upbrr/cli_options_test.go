@@ -19,17 +19,17 @@ import (
 )
 
 func TestParseCLIOptionsCompatibilityFlags(t *testing.T) {
-	opts, visited, paths, err := parseCLIOptions([]string{"-ua", "-uac", "-sdc", "-sda", "-ddc", "--tmdb", "123", "--imdb", "tt456", "movie.mkv"})
+	opts, visited, paths, err := parseCLIOptions([]string{"-ua", "-uac", "-sdc", "-sda", "--tmdb", "123", "--imdb", "tt456", "movie.mkv"})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if !opts.Unattended || !opts.UnattendedConfirm || !opts.SkipDupeCheck || !opts.SkipDupeAsActual || !opts.DoubleDupeCheck {
+	if !opts.Unattended || !opts.UnattendedConfirm || !opts.SkipDupeCheck || !opts.SkipDupeAsActual {
 		t.Fatalf("expected compatibility flags parsed: %#v", opts)
 	}
 	if len(paths) != 1 || paths[0] != "movie.mkv" {
 		t.Fatalf("unexpected paths: %#v", paths)
 	}
-	if !visited["unattended"] || !visited["unattended_confirm"] || !visited["skip-dupe-check"] || !visited["skip-dupe-asking"] || !visited["double-dupe-check"] {
+	if !visited["unattended"] || !visited["unattended_confirm"] || !visited["skip-dupe-check"] || !visited["skip-dupe-asking"] {
 		t.Fatalf("unexpected visited flags: %#v", visited)
 	}
 	req, err := buildCLIRequest(opts, visited, paths, 4)
@@ -39,7 +39,7 @@ func TestParseCLIOptionsCompatibilityFlags(t *testing.T) {
 	if req.Options.InteractionMode != api.InteractionModeUnattendedConfirm {
 		t.Fatalf("expected unattended confirm interaction mode, got %q", req.Options.InteractionMode)
 	}
-	if !req.SkipDupeCheck || !req.SkipDupeAsActual || !req.DoubleDupeCheck {
+	if !req.SkipDupeCheck || !req.SkipDupeAsActual {
 		t.Fatalf("expected dupe flags to propagate into request, got %#v", req)
 	}
 	if req.ExternalIDOverrides.TMDBID == nil || *req.ExternalIDOverrides.TMDBID != 123 {
@@ -47,6 +47,17 @@ func TestParseCLIOptionsCompatibilityFlags(t *testing.T) {
 	}
 	if req.ExternalIDOverrides.IMDBID == nil || *req.ExternalIDOverrides.IMDBID != 456 {
 		t.Fatalf("expected imdb override 456, got %#v", req.ExternalIDOverrides.IMDBID)
+	}
+}
+
+func TestParseCLIOptionsRejectsRemovedDoubleDupeFlags(t *testing.T) {
+	for _, flag := range []string{"--double-dupe-check", "-double-dupe-check", "-ddc", "--ddc"} {
+		t.Run(flag, func(t *testing.T) {
+			_, _, _, err := parseCLIOptions([]string{flag, "Example.Release.2026.mkv"})
+			if err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+				t.Fatalf("parse = %v, want unknown flag for %s", err, flag)
+			}
+		})
 	}
 }
 
@@ -1385,6 +1396,55 @@ func TestPrintMetadataPreviewShowsRichReleaseDetails(t *testing.T) {
 	}
 }
 
+func TestPrintMetadataPreviewListsClientTorrentsForSizeIssues(t *testing.T) {
+	const torrentName = "Example.Client.mkv"
+	for _, tc := range []struct {
+		name       string
+		status     api.TorrentSourceSizeStatus
+		incomplete bool
+		wantList   bool
+	}{
+		{
+			name:   "ordinary match",
+			status: api.TorrentSourceSizeMatched,
+		},
+		{
+			name:       "incomplete search with a match",
+			status:     api.TorrentSourceSizeMatched,
+			incomplete: true,
+		},
+		{
+			name:     "different sizes",
+			status:   api.TorrentSourceSizeMismatched,
+			wantList: true,
+		},
+		{
+			name:       "unavailable sizes",
+			status:     api.TorrentSourceSizeUnavailable,
+			incomplete: true,
+			wantList:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sources := api.GroupClientTorrents([]api.TorrentSourceSizeEvidence{{
+				Client:   "example-client",
+				Name:     torrentName,
+				InfoHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				Status:   tc.status,
+			}}, nil, "", "", tc.incomplete)
+			var output strings.Builder
+			printMetadataPreview(&output, api.MetadataPreview{Display: api.PreparedReleaseDisplay{ClientTorrents: &sources}}, api.PreparedRelease{}, false)
+			transcript := output.String()
+			if strings.Contains(transcript, "Client torrents") != tc.wantList || strings.Contains(transcript, torrentName) != tc.wantList {
+				t.Errorf("torrent list visibility = %t, want %t:\n%s", strings.Contains(transcript, torrentName), tc.wantList, transcript)
+			}
+			if strings.Contains(transcript, "Some clients or torrents could not be checked.") != tc.incomplete {
+				t.Errorf("unexpected incomplete-search warning output:\n%s", transcript)
+			}
+		})
+	}
+}
+
 func TestFormatPathLabelKeepsDBRelativePath(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -1553,6 +1613,7 @@ func TestBuildCLIRequestScreenshotOverrides(t *testing.T) {
 		"--manual_frames", "100,250,500",
 		"--comparison", comparisonDir,
 		"--comparison_index", "2",
+		"--comparison-use-main-screenshots",
 		"movie.mkv",
 	})
 	if err != nil {
@@ -1570,6 +1631,9 @@ func TestBuildCLIRequestScreenshotOverrides(t *testing.T) {
 	}
 	if req.ScreenshotOverrides.ComparisonPrimaryIndex == nil || *req.ScreenshotOverrides.ComparisonPrimaryIndex != 2 {
 		t.Fatalf("expected comparison primary index override, got %#v", req.ScreenshotOverrides.ComparisonPrimaryIndex)
+	}
+	if !req.ScreenshotOverrides.ComparisonReuseMain {
+		t.Fatal("comparison main screenshot opt-in was dropped")
 	}
 }
 
@@ -1970,6 +2034,39 @@ func TestPrintMetadataPreviewShowsSourceSeasonEvidence(t *testing.T) {
 	printMetadataPreview(&output, api.MetadataPreview{}, api.PreparedRelease{}, false)
 	if strings.Contains(output.String(), "Multiple seasons") {
 		t.Fatalf("stale source season warning: %s", output.String())
+	}
+}
+
+func TestCLIWorkflowMetadataPreviewReplacesIMDbEditionWarning(t *testing.T) {
+	const title = "https://www.imdb.com/title/tt1234567"
+	const message = "Selected edition Extended differs from IMDb's Director's Cut.\n" + title + "/technical/\n" + title + "/alternateversions/"
+	current := api.ReleaseWorkflowCurrent{Release: &api.ReleaseSnapshot{
+		Release: api.PreparedRelease{
+			Generation: 1,
+			Identity:   api.ExternalIdentity{IMDBID: 1234567},
+		},
+		Diagnostics: []api.PreparationDiagnostic{{
+			Code:     "imdb_edition_mismatch",
+			Severity: api.DiagnosticSeverityWarning,
+			Message:  message,
+		}},
+	}}
+	render := func(state api.ReleaseWorkflowCurrent) string {
+		var output bytes.Buffer
+		printMetadataPreview(&output, cliWorkflowMetadataPreview(state), state.Release.Release, false)
+		return output.String()
+	}
+	if got := render(current); !strings.Contains(got, message) {
+		t.Fatalf("warning or plain-title URLs missing: %s", got)
+	}
+	for _, imdbID := range []int{1234567, 1234568} {
+		refreshed := api.ReleaseWorkflowCurrent{Release: &api.ReleaseSnapshot{Release: api.PreparedRelease{
+			Generation: 2,
+			Identity:   api.ExternalIdentity{IMDBID: imdbID},
+		}}}
+		if got := render(refreshed); strings.Contains(got, "/alternateversions/") || strings.Contains(got, "Selected edition") {
+			t.Fatalf("stale warning remained in the next generation: %s", got)
+		}
 	}
 }
 

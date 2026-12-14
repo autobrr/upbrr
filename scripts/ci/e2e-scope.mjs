@@ -1,6 +1,7 @@
 // Copyright (c) 2025-2026, Audionut and the autobrr contributors.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { changedFiles } from "./changed-paths.mjs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +15,7 @@ const runtimeRoots = [
   "webui/public/",
   "webui/scripts/",
   "webui/e2e/",
+  ".github/actions/prepare-e2e/",
 ];
 const buildFiles = new Set([
   "go.mod",
@@ -34,38 +36,105 @@ const buildFiles = new Set([
   "webui/knip.ts",
   "scripts/build.sh",
   "scripts/build.ps1",
+  "scripts/ci/test-loopback.sh",
+  "scripts/ci/test-loopback.test.sh",
   "scripts/sync-webui-assets.sh",
   "scripts/sync-webui-assets.ps1",
   ".github/workflows/e2e.yml",
+  ".github/workflows/select-pr-checks.yml",
+  "scripts/ci/changed-paths.mjs",
+  "scripts/ci/e2e-scope.mjs",
+  "scripts/ci/select-pr-checks.mjs",
 ]);
+export function isFrontendUnitTest(path) {
+  return (
+    /^webui\/src\/.*\.(test|spec)\.tsx?$/.test(path) ||
+    path === "webui/src/test/setup.ts" ||
+    path === "webui/src/test/appRequestMock.ts"
+  );
+}
 
-/** Selects runtime, normal E2E, and shared build inputs; source-tree unit tests stay conservative. */
-export function requiresE2E(paths) {
-  return paths.some((path) => {
-    if (/(^|\/)(AGENTS|CLAUDE|README)\.md$/.test(path)) return false;
-    if (
-      /^internal\/(architecturepolicy|literalpolicy|logpolicy|pathing\/policy)\//.test(
-        path,
-      )
-    ) {
-      return false;
+// Only discard explicitly known local-check targets. Any unfamiliar Makefile
+// change is an E2E input, including shared variables and build dependencies.
+function buildRelevantMakefile(text) {
+  const ignored = new Set(["help", "lint", "precommit", "prepush"]);
+  const kept = [];
+  let skipping = false;
+  for (const line of text.split("\n")) {
+    if (/^\.PHONY:/.test(line)) {
+      kept.push(
+        line
+          .split(/\s+/)
+          .filter((word) => !ignored.has(word))
+          .join(" "),
+      );
+      continue;
     }
-    if (
-      /^webui\/(e2e\/visual-quality[^/]*\.spec\.ts|visual-quality[^/]*\.config\.ts)$/.test(
-        path,
+    if (/^LINT_JOBS\s*\?=/.test(line)) continue;
+    const target = /^([A-Za-z0-9_-]+):(?:\s|$)/.exec(line);
+    if (target) skipping = ignored.has(target[1]);
+    else if (line && !/^\s/.test(line) && !line.startsWith("#"))
+      skipping = false;
+    if (!skipping) kept.push(line);
+  }
+  const relevant = kept.join("\n");
+  // A supposedly local target or variable may itself be used by the build.
+  // In that case compare the entire file rather than guessing its effects.
+  if (
+    /\$[({]LINT_JOBS[)}]/.test(relevant) ||
+    relevant
+      .split("\n")
+      .some((line) =>
+        /^(?:[\w-]+\s*:[^#]*|\s*.*(?:\$\(MAKE\)|\bmake)\s+.*)\b(?:help|lint|precommit|prepush)\b/.test(
+          line,
+        ),
       )
-    ) {
-      return false;
-    }
+  )
+    return text;
+  return relevant;
+}
+
+function makefileAffectsE2E(base, head, trees) {
+  try {
+    const from = trees
+      ? base
+      : execFileSync("git", ["merge-base", base, head], {
+          encoding: "utf8",
+        }).trim();
+    const read = (ref) =>
+      execFileSync("git", ["show", `${ref}:Makefile`], { encoding: "utf8" });
     return (
-      runtimeRoots.some((root) => path.startsWith(root)) ||
-      buildFiles.has(path) ||
-      /^webui\/(\.env[^/]*|tsconfig[^/]*\.json|(vite|vitest|playwright)\.config\.[^/]+)$/.test(
-        path,
-      ) ||
-      /^scripts\/ci\/e2e-scope\./.test(path)
+      buildRelevantMakefile(read(from)) !== buildRelevantMakefile(read(head))
     );
-  });
+  } catch {
+    return true;
+  }
+}
+
+function affectsE2E(path) {
+  if (path.endsWith("_test.go") || isFrontendUnitTest(path)) return false;
+  if (/(^|\/)(AGENTS|CLAUDE|README)\.md$/.test(path)) return false;
+  if (
+    /^internal\/(architecturepolicy|literalpolicy|logpolicy|pathing\/policy)\//.test(
+      path,
+    )
+  ) {
+    return false;
+  }
+  return (
+    runtimeRoots.some((root) => path.startsWith(root)) ||
+    buildFiles.has(path) ||
+    /^webui\/(\.env[^/]*|tsconfig[^/]*\.json|(vite|vitest(?:\.integration)?)\.config\.[^/]+)$/.test(
+      path,
+    )
+  );
+}
+
+export function selectsIntegration(files, { base, head, trees } = {}) {
+  return files === null || files.some(({ path }) =>
+    affectsE2E(path) &&
+    (path !== "Makefile" || !base || makefileAffectsE2E(base, head, trees)),
+  );
 }
 
 if (
@@ -73,30 +142,6 @@ if (
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   const [base, head] = process.argv.slice(2);
-  let run = true;
-  if (base && head) {
-    try {
-      // Keep old and new rename paths, deletions, and every changed file without API pagination limits.
-      const paths = execFileSync(
-        "git",
-        [
-          "diff",
-          "--name-only",
-          "--no-renames",
-          "-z",
-          `${base}...${head}`,
-          "--",
-        ],
-        {
-          encoding: "utf8",
-        },
-      );
-      run = requiresE2E(paths.split("\0").filter(Boolean));
-    } catch {
-      console.warn(
-        "Could not read the complete PR diff; running all E2E projects.",
-      );
-    }
-  }
-  console.log(run);
+  const files = changedFiles(base, head);
+  console.log(JSON.stringify(selectsIntegration(files, { base, head })));
 }

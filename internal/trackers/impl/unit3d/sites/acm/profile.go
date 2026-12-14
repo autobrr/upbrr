@@ -11,11 +11,12 @@ import (
 // Profile returns ACM's Unit3D site manifest.
 func Profile() unit3d.Profile {
 	return profileWithTaxonomy(unit3d.SiteProfile{
-		BuildDescription:    buildACMDescription,
-		AdjustSearchParams:  adjustSearchParams,
-		ResolveKeywords:     resolveACMKeywords,
-		ResolveTypeID:       resolveUnit3DACMTypeID,
-		ResolveResolutionID: resolveUnit3DACMResolutionID,
+		BuildDescription:               buildACMDescription,
+		UnavailableDescriptionControls: []string{"comparison", "ScreensPerRow"},
+		AdjustSearchParams:             adjustSearchParams,
+		ResolveKeywords:                resolveACMKeywords,
+		ResolveTypeID:                  resolveUnit3DACMTypeID,
+		ResolveResolutionID:            resolveUnit3DACMResolutionID,
 	})
 }
 

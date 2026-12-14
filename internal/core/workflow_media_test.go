@@ -30,6 +30,7 @@ import (
 	preparationstate "github.com/autobrr/upbrr/internal/preparedrelease/state"
 	"github.com/autobrr/upbrr/internal/releaseworkflow"
 	"github.com/autobrr/upbrr/internal/services/db"
+	"github.com/autobrr/upbrr/internal/services/db/dbfixture"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -190,6 +191,15 @@ func (r *reusableWorkflowMediaRepository) LoadReusableMediaAssets(
 	return append([]api.ReusableMediaAsset(nil), r.assets...), nil
 }
 
+func (r *reusableWorkflowMediaRepository) LoadReusableMediaAssetsForBinding(
+	_ context.Context,
+	binding api.PreparedMediaBinding,
+) ([]api.ReusableMediaAsset, error) {
+	return slices.DeleteFunc(slices.Clone(r.assets), func(asset api.ReusableMediaAsset) bool {
+		return !asset.Binding.Equal(binding)
+	}), nil
+}
+
 func (*reusableWorkflowMediaRepository) DeleteReusableMediaAssets(context.Context, api.PreparedMediaBinding, []string) error {
 	return nil
 }
@@ -236,14 +246,8 @@ func TestWorkflowMediaRestoreCompatibleWithoutReuseCapabilityReturnsNoMedia(t *t
 func TestWorkflowMediaModuleKeepsReusableMediaCapabilityOutsideRepositoryView(t *testing.T) {
 	t.Parallel()
 
-	repository, err := db.Open(filepath.Join(t.TempDir(), "workflow-media.sqlite"))
-	if err != nil {
-		t.Fatalf("open repository: %v", err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
-	if err := repository.Migrate(); err != nil {
-		t.Fatalf("migrate repository: %v", err)
-	}
+	dbPath := filepath.Join(t.TempDir(), "workflow-media.sqlite")
+	repository := dbfixture.OpenMigrated(t, dbPath)
 	capabilities := api.RepositoryCapabilitiesFrom(repository)
 	module := newMediaModule(
 		config.Config{},
@@ -333,8 +337,11 @@ func TestWorkflowMediaRestoreCompatibleRebuildsCurrentArtifacts(t *testing.T) {
 			registry:   mediaImageHostRegistry(t),
 		},
 	}
-	snapshot, retainedResource, err := builder.RestoreCompatible(t.Context(), api.ReleaseRef{SourcePath: currentBinding.SourcePath, Generation: 7},
-		api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{{TrackerID: "ONE", Artifacts: api.TrackerArtifactRequirements{ScreenshotCount: 1}}}}, nil, nil, time.Now())
+	release := api.ReleaseRef{SourcePath: currentBinding.SourcePath, Generation: 7}
+	projections := api.TrackerReleaseProjectionSet{
+		Projections: []api.TrackerReleaseProjection{{TrackerID: "ONE", Artifacts: api.TrackerArtifactRequirements{ScreenshotCount: 1}}},
+	}
+	snapshot, retainedResource, err := builder.RestoreCompatible(t.Context(), release, projections, nil, nil, time.Now())
 	if err != nil {
 		t.Fatalf("restore compatible media: %v", err)
 	}
@@ -354,6 +361,41 @@ func TestWorkflowMediaRestoreCompatibleRebuildsCurrentArtifacts(t *testing.T) {
 	}
 	if len(repository.saved) != 1 || repository.saved[0].Binding.PreparedGeneration != currentBinding.PreparedGeneration {
 		t.Fatalf("recorded restored association = %#v", repository.saved)
+	}
+	captured := repository.assets[0]
+	captured.Binding = currentBinding
+	repository.assets = append(repository.assets, captured)
+	// Same-workflow restoration must not add an unretained image from its binding.
+	outsideSelection, _, err := builder.restoreCachedMedia(t.Context(), release, projections, map[string]retainedOrdinaryImage{
+		filepath.Join(baseDir, "different-frame.png"): {},
+	})
+	if err != nil || len(outsideSelection.Artifacts) != 0 {
+		t.Fatalf("scoped restore included unrelated cached media: %#v, %v", outsideSelection.Artifacts, err)
+	}
+	// The preceding workflow's selection wins over the cached defaults.
+	original := captured.Image.Path
+	sourceImage := captured.Image
+	sourceImage.Host = "ptpimg"
+	sourceImage.RawURL = "https://images.invalid/original.png"
+	scoped, scopedPrivate, err := builder.restoreCachedMedia(t.Context(), release, projections, map[string]retainedOrdinaryImage{
+		original: {
+			artifact: api.MediaArtifact{
+				ID:     "original-screenshot",
+				Kind:   api.MediaArtifactScreenshot,
+				Source: "tracker",
+				Host:   sourceImage.Host,
+				Order:  2,
+			},
+			image: sourceImage,
+		},
+	})
+	if err != nil || len(scoped.Artifacts) != 1 || scoped.Artifacts[0].Selected || scoped.Artifacts[0].Order != 2 {
+		t.Fatalf("scoped restore lost the workflow's selection: %#v, %v", scoped.Artifacts, err)
+	}
+	scopedImage := scopedPrivate.ArtifactImages["original-screenshot"]
+	if scoped.Artifacts[0].ID != "original-screenshot" || scoped.Artifacts[0].Source != "tracker" ||
+		scoped.Artifacts[0].Host != sourceImage.Host || scopedImage.Path != original || scopedImage.RawURL != sourceImage.RawURL {
+		t.Fatalf("scoped restore changed the original artifact, file, or import source: %#v", scoped.Artifacts[0])
 	}
 	retained, ok := retainedResource.(workflowMediaPrivateArtifacts)
 	if !ok || retained.screenshotSubject.MediaBinding.PreparedGeneration != currentBinding.PreparedGeneration {
@@ -381,14 +423,8 @@ func TestWorkflowMediaRestoreCompatibleRebindsRetainedSnapshotWithoutCacheLookup
 	if err := os.WriteFile(sourcePath, []byte("verified source bytes"), 0o600); err != nil {
 		t.Fatalf("write source: %v", err)
 	}
-	repository, err := db.Open(filepath.Join(t.TempDir(), "workflow-media.sqlite"))
-	if err != nil {
-		t.Fatalf("open repository: %v", err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
-	if err := repository.Migrate(); err != nil {
-		t.Fatalf("migrate repository: %v", err)
-	}
+	dbPath := filepath.Join(t.TempDir(), "workflow-media.sqlite")
+	repository := dbfixture.OpenMigrated(t, dbPath)
 	prepared, err := preparedrelease.New(repository, workflowMediaIdentityResolver{}, workflowMediaCollector{})
 	if err != nil {
 		t.Fatalf("create prepared release module: %v", err)
@@ -513,6 +549,7 @@ func TestWorkflowMediaRestoreCompatibleRebindsRetainedSnapshotWithoutCacheLookup
 	for _, testCase := range []struct {
 		name                    string
 		usageScope              string
+		localScreenshotsOnly    bool
 		wantPreservedAttempts   int
 		wantSynthesizedAttempts int
 	}{
@@ -527,6 +564,13 @@ func TestWorkflowMediaRestoreCompatibleRebindsRetainedSnapshotWithoutCacheLookup
 			usageScope:            "tracker:ONE",
 			wantPreservedAttempts: 2,
 		},
+		{
+			name:                    "deleted local capture remains usable by hosted peers",
+			usageScope:              "global",
+			localScreenshotsOnly:    true,
+			wantPreservedAttempts:   1,
+			wantSynthesizedAttempts: 2,
+		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -534,12 +578,22 @@ func TestWorkflowMediaRestoreCompatibleRebindsRetainedSnapshotWithoutCacheLookup
 			link := private.HostedImages[hosted.ID]
 			link.UsageScope = testCase.usageScope
 			private.HostedImages[hosted.ID] = link
+			projections := projections
+			expectedArtifacts := slices.Clone(existing.Artifacts)
+			if testCase.localScreenshotsOnly {
+				projections.Projections = append(slices.Clone(projections.Projections), api.TrackerReleaseProjection{
+					TrackerID: "LOCAL",
+					Artifacts: api.TrackerArtifactRequirements{ScreenshotCount: 1, LocalScreenshotsOnly: true},
+				})
+				expectedArtifacts[0].SourceUnavailable = true
+				expectedArtifacts[2].SourceUnavailable = true
+			}
 
 			rebound, reboundResource, restoreErr := builder.RestoreCompatible(ctx, release, projections, &existing, private, time.Now())
 			if restoreErr != nil {
 				t.Fatalf("rebind retained media: %v", restoreErr)
 			}
-			if !reflect.DeepEqual(rebound.Artifacts, existing.Artifacts) || rebound.Artifacts[2].Selected ||
+			if !reflect.DeepEqual(rebound.Artifacts, expectedArtifacts) || rebound.Artifacts[2].Selected ||
 				rebound.Artifacts[0].Order != 8 || rebound.Artifacts[2].Order != 1 {
 				t.Fatalf("rebind changed retained selection/order/artifacts: %#v", rebound.Artifacts)
 			}
@@ -795,6 +849,86 @@ func TestWorkflowMediaRestoreCompatibleHostedLinksRequireCurrentCompleteCoverage
 	if attempts, prepared := builder.restoredHostedImageAttemptsForSubject(t.Context(), snapshot, retained, projections, api.UploadSubject{}); prepared || len(attempts) != 0 {
 		t.Fatalf("changed host account accepted cached link: %#v, prepared=%t", attempts, prepared)
 	}
+	t.Run("comparison rows across restart", func(t *testing.T) {
+		builder.config, builder.media.cfg = cfg, cfg
+		comparisonSnapshot, comparisonRetained := testComparisonDescriptionMedia(t, true)
+		for id, link := range comparisonRetained.HostedImages {
+			link.AccountScope = fallbackAccountScope
+			comparisonRetained.HostedImages[id] = link
+		}
+		_, payload, err := comparisonRetained.MarshalPrivateResource()
+		if err != nil {
+			t.Fatal(err)
+		}
+		comparisonRetained, err = decodeWorkflowMediaPrivateArtifacts(builder, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		comparisonProjections := []api.TrackerReleaseProjection{{
+			TrackerID: "ONE", Artifacts: api.TrackerArtifactRequirements{ScreenshotCount: 2},
+		}}
+		restore := func() ([]api.HostedImageAttempt, bool) {
+			return builder.restoredHostedImageAttemptsForSubject(
+				t.Context(), comparisonSnapshot, comparisonRetained, comparisonProjections, api.UploadSubject{},
+			)
+		}
+		attempts, prepared := restore()
+		if !prepared || len(attempts) != 1 || attempts[0].Host != "imgbb" || len(attempts[0].Results) != 6 || len(attempts[0].ArtifactIDs) != 6 {
+			t.Fatalf("complete comparison cache was not restored: %#v, prepared=%t", attempts, prepared)
+		}
+		selected := make(map[api.PublicResourceID]struct{})
+		for _, artifact := range comparisonSnapshot.Artifacts {
+			if artifact.Kind == api.MediaArtifactComparison {
+				selected[artifact.ID] = struct{}{}
+			}
+		}
+		targets, err := builder.preferReusableImageTargets(comparisonSnapshot, comparisonRetained, selected, comparisonProjections,
+			api.UploadSubject{}, nil, []trackers.ImageUploadTarget{{
+				Host:       "pixhost",
+				UsageScope: "global",
+				Trackers:   []string{"ONE"},
+			}})
+		if err != nil || len(targets) != 1 || targets[0].Host != "imgbb" || !targets[0].ReuseOnly {
+			t.Fatalf("complete comparison links would be uploaded again: %#v, err=%v", targets, err)
+		}
+		comparisonProjections[0].Artifacts.ScreenshotCount = 3
+		if _, prepared := restore(); prepared {
+			t.Fatal("other source columns counted as ordinary screenshots")
+		}
+		comparisonProjections[0].Artifacts.ScreenshotCount = 0
+		if attempts, prepared := restore(); !prepared || len(attempts) != 1 || len(attempts[0].Results) != 6 {
+			t.Fatalf("comparison-only hosting was skipped: %#v, prepared=%t", attempts, prepared)
+		}
+		link := comparisonRetained.HostedImages["hosted-comparison-1-1"]
+		delete(comparisonRetained.HostedImages, "hosted-comparison-1-1")
+		if _, prepared := restore(); prepared {
+			t.Fatal("a missing non-main comparison cell was treated as hosted")
+		}
+		link.ContentSHA256 = "stale"
+		comparisonRetained.HostedImages["hosted-comparison-1-1"] = link
+		if _, prepared := restore(); prepared {
+			t.Fatal("a stale comparison upload was treated as current")
+		}
+		byPath := map[string]api.PublicResourceID{}
+		paths := map[api.PublicResourceID]string{}
+		for id := range selected {
+			path := comparisonRetained.ArtifactImages[id].Path
+			paths[id] = path
+			byPath[strings.ToLower(normalizedUploadImagePath(path))] = id
+		}
+		links, blocked, retired := builder.retainedHostedImageLinks(comparisonSnapshot, comparisonRetained, selected, byPath, paths,
+			[]trackers.ImageUploadTarget{{
+				Host:       "imgbb",
+				UsageScope: "global",
+				Trackers:   []string{"ONE"},
+			}})
+		if len(links) != 5 || len(blocked) != 1 || len(retired) != 1 {
+			t.Fatalf("rejected comparison link could return through stored uploads: links=%d blocked=%d retired=%d", len(links), len(blocked), len(retired))
+		}
+		if network.uploads != 0 {
+			t.Fatalf("comparison cache check made %d image-host calls", network.uploads)
+		}
+	})
 }
 
 func TestWorkflowMediaRestoreCompatibleMaterializesBeforeSourceCleanup(t *testing.T) {
@@ -945,14 +1079,7 @@ func TestWorkflowMediaRestoreCompatiblePersistsDistinctPathsForEqualBytes(t *tes
 	ctx := t.Context()
 	baseDir := t.TempDir()
 	dbPath := filepath.Join(baseDir, "workflow.db")
-	repository, err := db.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open repository: %v", err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
-	if err := repository.Migrate(); err != nil {
-		t.Fatalf("migrate repository: %v", err)
-	}
+	repository := dbfixture.OpenMigrated(t, dbPath)
 	firstSource := filepath.Join(baseDir, "first", "Example.Release.mkv")
 	secondSource := filepath.Join(baseDir, "second", "Example.Release.mkv")
 	for _, sourcePath := range []string{firstSource, secondSource} {
@@ -1218,14 +1345,7 @@ func TestWorkflowMediaReuseCapturesHostsThenRestoresFreshGenerationWithoutRepeat
 		t.Fatalf("write source: %v", err)
 	}
 	dbPath := filepath.Join(t.TempDir(), "workflow.db")
-	repository, err := db.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open repository: %v", err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
-	if err := repository.Migrate(); err != nil {
-		t.Fatalf("migrate repository: %v", err)
-	}
+	repository := dbfixture.OpenMigrated(t, dbPath)
 	prepared, err := preparedrelease.New(repository, workflowMediaIdentityResolver{}, workflowMediaCollector{})
 	if err != nil {
 		t.Fatalf("create prepared release module: %v", err)
@@ -1381,7 +1501,7 @@ func TestWorkflowMediaReuseCapturesHostsThenRestoresFreshGenerationWithoutRepeat
 		t.Fatalf("published reusable media = %#v", publishedAssets)
 	}
 	// Questionnaire-only projection changes must preserve exact screenshot review identity.
-	beforeExact, err := resolveWorkflowExactMedia(retainedResource, snapshot)
+	beforeExact, err := resolveWorkflowExactMedia(t.Context(), retainedResource, snapshot, config.ScreenshotHandlingConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1392,7 +1512,7 @@ func TestWorkflowMediaReuseCapturesHostsThenRestoresFreshGenerationWithoutRepeat
 	if err != nil {
 		t.Fatal(err)
 	}
-	afterExact, err := resolveWorkflowExactMedia(answerResource, answerMedia)
+	afterExact, err := resolveWorkflowExactMedia(t.Context(), answerResource, answerMedia, config.ScreenshotHandlingConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1598,7 +1718,7 @@ func TestWorkflowMediaReuseCapturesHostsThenRestoresFreshGenerationWithoutRepeat
 		!refreshed.Artifacts[2].Selected || refreshed.Artifacts[2].URL != host.rawURL {
 		t.Fatalf("account mismatch did not replace stale hosted media: %#v", refreshed.Artifacts)
 	}
-	exact, exactErr := resolveWorkflowExactMedia(refreshedResource, refreshed)
+	exact, exactErr := resolveWorkflowExactMedia(t.Context(), refreshedResource, refreshed, config.ScreenshotHandlingConfig{})
 	if exactErr != nil || len(exact.ScreenshotUploads) != 1 || exact.ScreenshotUploads[0].RawURL != host.rawURL {
 		t.Fatalf("account mismatch exact media err=%v media=%#v", exactErr, exact)
 	}
@@ -1664,7 +1784,7 @@ func TestWorkflowMediaReuseCapturesHostsThenRestoresFreshGenerationWithoutRepeat
 		retriedAttempts[0].Status != api.StageStatusCompleted || slices.Contains(retried.FailedHosts, "imgbb") {
 		t.Fatalf("retried account refresh err=%v attempts=%#v snapshot=%#v calls=%#v", err, retriedAttempts, retried, host.calls)
 	}
-	retriedExact, exactErr := resolveWorkflowExactMedia(retriedResource, retried)
+	retriedExact, exactErr := resolveWorkflowExactMedia(t.Context(), retriedResource, retried, config.ScreenshotHandlingConfig{})
 	if exactErr != nil || len(retriedExact.ScreenshotUploads) != 1 || retriedExact.ScreenshotUploads[0].RawURL != host.rawURL {
 		t.Fatalf("retried account refresh exact media err=%v media=%#v", exactErr, retriedExact)
 	}
@@ -1691,7 +1811,7 @@ func TestWorkflowMediaReuseCapturesHostsThenRestoresFreshGenerationWithoutRepeat
 	if err != nil {
 		t.Fatalf("reopen refreshed account media: %v", err)
 	}
-	reopenedExact, exactErr := resolveWorkflowExactMedia(reopenedResource, reopened)
+	reopenedExact, exactErr := resolveWorkflowExactMedia(t.Context(), reopenedResource, reopened, config.ScreenshotHandlingConfig{})
 	if exactErr != nil || len(reopenedExact.ScreenshotUploads) != 1 ||
 		reopenedExact.ScreenshotUploads[0].RawURL != refreshedAssets[0].HostedLinks[0].RawURL {
 		t.Fatalf("reopened exact media err=%v media=%#v", exactErr, reopenedExact)
@@ -1789,14 +1909,7 @@ func TestWorkflowMediaAttachDefersReusableMediaPersistenceAndPreservesDuplicateA
 		t.Fatalf("write source: %v", err)
 	}
 	dbPath := filepath.Join(baseDir, "workflow.db")
-	repository, err := db.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open repository: %v", err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
-	if err := repository.Migrate(); err != nil {
-		t.Fatalf("migrate repository: %v", err)
-	}
+	repository := dbfixture.OpenMigrated(t, dbPath)
 	prepared, err := preparedrelease.New(repository, workflowMediaIdentityResolver{}, workflowMediaCollector{})
 	if err != nil {
 		t.Fatalf("create prepared release module: %v", err)
@@ -2271,6 +2384,9 @@ func (f *workflowScreenshotFake) Capture(
 		if selection.DiscID != "" {
 			name = fmt.Sprintf("%s-screen-%d.png", selection.DiscID, selection.Index)
 		}
+		if subject.PackMemberID != "" {
+			name = fmt.Sprintf("%s-screen-%d.png", subject.PackMemberID, selection.Index)
+		}
 		images[index] = api.ScreenshotImage{
 			DiscID:           selection.DiscID,
 			DiscName:         discNames[selection.DiscID],
@@ -2338,6 +2454,95 @@ func TestWorkflowMediaBuilderKeepsAutomaticSuggestionsForOmittedDiscs(t *testing
 	}
 }
 
+func TestWorkflowMediaPlansAndCapturesConfiguredPrimaryAndFixedExtras(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ids := []string{"first", "second", "third"}
+	subject := api.ScreenshotSubject{SourcePath: root}
+	for _, id := range ids {
+		subject.Discs = append(subject.Discs, api.ScreenshotDiscSubject{ID: id})
+	}
+	screenshots := &workflowScreenshotFake{
+		root: root,
+		planFor: func(subject api.ScreenshotSubject, count int) api.ScreenshotPlan {
+			if subject.AdditionalDiscCount != 2 || count != 3 {
+				t.Fatalf("request changed configured primary or fixed extras: %d+%d", count, subject.AdditionalDiscCount)
+			}
+			var plan api.ScreenshotPlan
+			for index, id := range ids {
+				target := count
+				if index > 0 {
+					target = subject.AdditionalDiscCount
+				}
+				disc := api.ScreenshotDiscPlan{DiscID: id}
+				for frame := range target {
+					disc.SuggestedSelections = append(disc.SuggestedSelections, api.ScreenshotSelection{
+						DiscID: id,
+						Index:  frame,
+					})
+				}
+				plan.SuggestedSelections = append(plan.SuggestedSelections, disc.SuggestedSelections...)
+				plan.Discs = append(plan.Discs, disc)
+			}
+			return plan
+		},
+	}
+	builder := workflowMediaBuilder{resolver: workflowMediaResolverFake{screenshotSubject: &subject}, screenshots: screenshots}
+	projections := api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{{
+		TrackerID: "PTP",
+		Artifacts: api.TrackerArtifactRequirements{
+			ScreenshotCount: 3,
+			DiscScreenshots: &api.DiscScreenshotRequirement{DiscIDs: ids, AdditionalCount: 2},
+		},
+	}}}
+	release := api.ReleaseRef{SourcePath: root, Generation: 1}
+	plan, err := builder.Plan(t.Context(), release, projections, time.Now())
+	if err != nil || len(plan.SuggestedSelections) != 7 {
+		t.Fatalf("media plan: %+v, %v", plan, err)
+	}
+	// The web client supplies the total selected frame count; do not interpret
+	// that total as a new primary-disc count. An extra manual frame on another
+	// disc also must not be captured.
+	selected := slices.Clone(plan.SuggestedSelections)
+	selected = append(selected, api.ScreenshotSelection{DiscID: "third", Index: 7})
+	instructions := api.MediaCaptureInstructions{
+		Purpose:         api.ScreenshotPurposeFinal,
+		ScreenshotCount: len(selected),
+		Selections:      selected,
+	}
+	media, _, err := builder.Build(t.Context(), release, projections, instructions, time.Now())
+	if err != nil || media.Status != api.StageStatusCompleted || len(media.Artifacts) != 7 || len(screenshots.selections) != 7 {
+		t.Fatalf("captured selections: %+v; media: %+v; error: %v", screenshots.selections, media, err)
+	}
+	counts := make(map[string]int)
+	for _, artifact := range media.Artifacts {
+		counts[artifact.DiscID]++
+		if artifact.AdditionalDisc != (artifact.DiscID != "first") {
+			t.Fatalf("screenshot has the wrong tracker scope: %+v", artifact)
+		}
+	}
+	if counts["first"] != 3 || counts["second"] != 2 || counts["third"] != 2 {
+		t.Fatalf("actual capture counts = %+v", counts)
+	}
+	t.Run("preview keeps ordinary distribution", func(t *testing.T) {
+		screenshots.planFor = func(subject api.ScreenshotSubject, count int) api.ScreenshotPlan {
+			if subject.AdditionalDiscCount != 0 || count != 3 {
+				t.Fatalf("preview changed ordinary screenshot sizing: %d+%d", count, subject.AdditionalDiscCount)
+			}
+			return api.ScreenshotPlan{SuggestedSelections: []api.ScreenshotSelection{
+				{DiscID: "first", Index: 1},
+				{DiscID: "second", Index: 1},
+				{DiscID: "third", Index: 1},
+			}}
+		}
+		preview, _, err := builder.Build(t.Context(), release, projections,
+			api.MediaCaptureInstructions{Purpose: api.ScreenshotPurposePreview, ScreenshotCount: 3}, time.Now())
+		if err != nil || preview.Status != api.StageStatusCompleted || len(preview.Artifacts) != 3 {
+			t.Fatalf("preview media = %+v, err = %v", preview, err)
+		}
+	})
+}
+
 func TestMergeManualSelectionsPreservesUnreplacedExistingScreenshots(t *testing.T) {
 	t.Parallel()
 
@@ -2374,7 +2579,7 @@ func TestMergeManualSelectionsPreservesUnreplacedExistingScreenshots(t *testing.
 		},
 	}
 
-	selections, existing, err := mergeManualSelectionsWithDiscPlan(manual, plan)
+	selections, existing, err := mergeManualSelectionsWithDiscPlan(manual, plan, 0)
 	if err != nil {
 		t.Fatalf("merge selections: %v", err)
 	}
@@ -2994,6 +3199,30 @@ func TestReconcileRetriedImageHostFailuresClearsOnlySatisfiedTracker(t *testing.
 	}
 }
 
+func TestReconcileRetriedImageHostFailuresPreservesUnknownOutcomeForLocalOnlyTracker(t *testing.T) {
+	t.Parallel()
+
+	const trackerID api.TrackerID = "LOCAL"
+	unknown := hostedImageFailure(trackerID, "first-host", "Unresolved hosting outcome")
+	unknown.Failure.Code = api.OperationFailureUnknownOutcome
+	snapshot := api.MediaArtifactSet{Failures: []api.WorkflowFailure{unknown}}
+	projections := []api.TrackerReleaseProjection{{
+		TrackerID: trackerID,
+		Artifacts: api.TrackerArtifactRequirements{LocalScreenshotsOnly: true, ScreenshotCount: 2},
+	}}
+	attempts := []api.HostedImageAttempt{{
+		Host:       "other-host",
+		UsageScope: "tracker:LOCAL",
+		TrackerIDs: []api.TrackerID{trackerID},
+		Status:     api.StageStatusCompleted,
+	}}
+
+	reconcileRetriedImageHostFailures(&snapshot, projections, attempts, nil)
+	if !slices.Equal(snapshot.Failures, []api.WorkflowFailure{unknown}) {
+		t.Fatalf("retry in another host cleared the unresolved outcome: %#v", snapshot.Failures)
+	}
+}
+
 func TestWorkflowMediaBuilderExplicitDVDMenuCaptureUsesCap(t *testing.T) {
 	t.Parallel()
 
@@ -3498,7 +3727,7 @@ func TestWorkflowMediaBuilderRetainsImportedScreenshotsAndSourceURLs(t *testing.
 	if !ok {
 		t.Fatalf("private imported media = %#v", private)
 	}
-	exact, err := resolveWorkflowExactMedia(retained, snapshot)
+	exact, err := resolveWorkflowExactMedia(t.Context(), retained, snapshot, config.ScreenshotHandlingConfig{})
 	if err != nil || len(exact.Screenshots) != 2 || len(exact.ScreenshotUploads) != 2 || len(retained.HostedImages) != 2 {
 		t.Fatalf("exact imported media = %#v err=%v", exact, err)
 	}
@@ -3589,7 +3818,7 @@ func TestWorkflowMediaBuilderKeepsSourceOnlyImagesLocal(t *testing.T) {
 	if !ok {
 		t.Fatalf("private imported media = %#v", private)
 	}
-	exact, err := resolveWorkflowExactMedia(retained, snapshot)
+	exact, err := resolveWorkflowExactMedia(t.Context(), retained, snapshot, config.ScreenshotHandlingConfig{})
 	if err != nil || len(exact.Screenshots) != 2 || len(exact.ScreenshotUploads) != 0 || len(retained.HostedImages) != 0 ||
 		countMediaArtifacts(snapshot.Artifacts, api.MediaArtifactHostedImage) != 0 {
 		t.Fatalf("source-only images were treated as hosted: snapshot=%#v exact=%#v err=%v", snapshot, exact, err)
@@ -3734,14 +3963,12 @@ func TestWorkflowMediaRecordsImportedHostedImagesInReusableRepository(t *testing
 	t.Parallel()
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "workflow.sqlite")
+	dbfixture.WriteMigrated(t, dbPath)
 	repository, err := db.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = repository.Close() })
-	if err := repository.Migrate(); err != nil {
-		t.Fatal(err)
-	}
 	imagePath := filepath.Join(root, "imported.png")
 	if err := os.WriteFile(imagePath, []byte("saved screenshot"), 0o600); err != nil {
 		t.Fatal(err)
@@ -3864,7 +4091,7 @@ func TestWorkflowMediaRecordsImportedHostedImagesInReusableRepository(t *testing
 		if !ok {
 			t.Fatalf("incremental imported media = %T", privateCombined)
 		}
-		exact, exactErr := resolveWorkflowExactMedia(privateArtifacts, combined)
+		exact, exactErr := resolveWorkflowExactMedia(t.Context(), privateArtifacts, combined, config.ScreenshotHandlingConfig{})
 		if exactErr != nil || countMediaArtifacts(combined.Artifacts, api.MediaArtifactScreenshot) != 1 ||
 			countMediaArtifacts(combined.Artifacts, api.MediaArtifactHostedImage) != 1 ||
 			len(exact.ScreenshotUploads) != 1 || exact.ScreenshotUploads[0].RawURL != candidateURL ||
@@ -3913,14 +4140,8 @@ func TestWorkflowMediaRecordsImportedHostedImagesInReusableRepository(t *testing
 func TestWorkflowMediaRestoreKeepsEqualContentImageURLsDistinct(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	repository, err := db.Open(filepath.Join(root, "workflow.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
-	if err := repository.Migrate(); err != nil {
-		t.Fatal(err)
-	}
+	dbPath := filepath.Join(root, "workflow.sqlite")
+	repository := dbfixture.OpenMigrated(t, dbPath)
 	paths := []string{filepath.Join(root, "first.png"), filepath.Join(root, "second.png")}
 	for _, pathValue := range paths {
 		if err := os.WriteFile(pathValue, []byte("same screenshot"), 0o600); err != nil {
@@ -4013,7 +4234,7 @@ func TestWorkflowMediaRestoreKeepsEqualContentImageURLsDistinct(t *testing.T) {
 	if !ok {
 		t.Fatalf("combined equal-content media = %T", privateCombined)
 	}
-	exact, err := resolveWorkflowExactMedia(privateArtifacts, combined)
+	exact, err := resolveWorkflowExactMedia(t.Context(), privateArtifacts, combined, config.ScreenshotHandlingConfig{})
 	if err != nil || countMediaArtifacts(combined.Artifacts, api.MediaArtifactScreenshot) != 2 ||
 		countMediaArtifacts(combined.Artifacts, api.MediaArtifactHostedImage) != 2 || len(exact.ScreenshotUploads) != 2 {
 		t.Fatalf("equal-content images after URL change = %#v uploads=%#v err=%v", combined.Artifacts, exact.ScreenshotUploads, err)
@@ -4043,7 +4264,7 @@ func TestWorkflowMediaRestoreKeepsEqualContentImageURLsDistinct(t *testing.T) {
 	if !ok {
 		t.Fatalf("removed source media = %T", removedPrivate)
 	}
-	removedExact, err := resolveWorkflowExactMedia(privateRemoved, withRemovedSource)
+	removedExact, err := resolveWorkflowExactMedia(t.Context(), privateRemoved, withRemovedSource, config.ScreenshotHandlingConfig{})
 	if err != nil || countMediaArtifacts(withRemovedSource.Artifacts, api.MediaArtifactScreenshot) != 3 ||
 		len(removedExact.ScreenshotUploads) != 3 {
 		t.Fatalf("removed source media = %#v uploads=%#v err=%v", withRemovedSource.Artifacts, removedExact.ScreenshotUploads, err)
@@ -4054,6 +4275,47 @@ func TestWorkflowMediaRestoreKeepsEqualContentImageURLsDistinct(t *testing.T) {
 	}
 	if !seen[urls[0]] || !seen[urls[1]] || !seen[plan.TrackerImageLinks[0].URL] {
 		t.Fatalf("removed source image URLs = %#v", seen)
+	}
+}
+
+func TestWorkflowMediaIncrementalCaptureEvaluatesCombinedDiscCoverage(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	release := api.ReleaseRef{SourcePath: root, Generation: 1}
+	projections := api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{{
+		TrackerID: "PTP",
+		Artifacts: api.TrackerArtifactRequirements{
+			ScreenshotCount: 1,
+			DiscScreenshots: &api.DiscScreenshotRequirement{DiscIDs: []string{"first", "second"}, AdditionalCount: 2},
+		},
+	}}}
+	screenshots := &workflowScreenshotFake{root: root}
+	builder := workflowMediaBuilder{resolver: workflowMediaResolverFake{}, screenshots: screenshots}
+	builderInput := api.MediaCaptureInstructions{Purpose: api.ScreenshotPurposeFinal}
+	screenshots.plan = &api.ScreenshotPlan{SuggestedSelections: []api.ScreenshotSelection{
+		{DiscID: "second", Index: 1},
+		{DiscID: "second", Index: 2},
+	}}
+	existing, private, err := builder.Build(t.Context(), release, projections, builderInput, time.Now())
+	if err != nil || existing.Status != api.StageStatusBlocked {
+		t.Fatalf("second disc without primary = %+v, err = %v", existing, err)
+	}
+	screenshots.plan.SuggestedSelections = []api.ScreenshotSelection{{DiscID: "first", Index: 1}}
+	builderInput.Selections = slices.Clone(screenshots.plan.SuggestedSelections)
+	combined, _, err := builder.BuildIncremental(t.Context(), release, projections, builderInput, &existing, private, time.Now())
+	if err != nil || combined.Status != api.StageStatusCompleted || len(combined.RequiredActions) != 0 || len(combined.Artifacts) != 3 {
+		t.Fatalf("retained and new disc frames = %+v, err = %v", combined, err)
+	}
+	projections.Projections[0].Artifacts.ScreenshotCount = 2
+	incomplete, _, err := builder.BuildIncremental(t.Context(), release, projections, builderInput, &existing, private, time.Now())
+	if err != nil || incomplete.Status != api.StageStatusBlocked || len(incomplete.RequiredActions) != 1 {
+		t.Fatalf("incomplete combined coverage = %+v, err = %v", incomplete, err)
+	}
+	screenshots.err = errors.New("capture failed")
+	failed, _, err := builder.BuildIncremental(t.Context(), release, projections, builderInput, &existing, private, time.Now())
+	if err != nil || failed.Status != api.StageStatusFailed || len(failed.Failures) == 0 {
+		t.Fatalf("capture failure was not retained: %+v, err = %v", failed, err)
 	}
 }
 
@@ -4106,7 +4368,7 @@ func TestWorkflowMediaIncrementalCaptureRetainsImportedHostedLinks(t *testing.T)
 	if !ok {
 		t.Fatalf("private imported media = %T", private)
 	}
-	exact, err := resolveWorkflowExactMedia(privateArtifacts, combined)
+	exact, err := resolveWorkflowExactMedia(t.Context(), privateArtifacts, combined, config.ScreenshotHandlingConfig{})
 	if err != nil || len(exact.ScreenshotUploads) != 1 || exact.ScreenshotUploads[0].RawURL != url {
 		t.Fatalf("incremental imported links = %#v err=%v", exact.ScreenshotUploads, err)
 	}
@@ -4166,7 +4428,7 @@ func TestWorkflowMediaIncrementalRefreshesChangedSavedURL(t *testing.T) {
 	if !ok {
 		t.Fatalf("private media = %T", privateSecond)
 	}
-	exact, err := resolveWorkflowExactMedia(retained, second)
+	exact, err := resolveWorkflowExactMedia(t.Context(), retained, second, config.ScreenshotHandlingConfig{})
 	if err != nil || second.SavedImagePlanID != planID || countMediaArtifacts(second.Artifacts, api.MediaArtifactScreenshot) != 1 ||
 		countMediaArtifacts(second.Artifacts, api.MediaArtifactHostedImage) != 1 ||
 		len(exact.ScreenshotUploads) != 1 || exact.ScreenshotUploads[0].RawURL != plan.TrackerImageLinks[0].URL ||
@@ -4218,7 +4480,7 @@ func TestWorkflowMediaIncrementalLinksExistingLocalScreenshot(t *testing.T) {
 	if !ok {
 		t.Fatalf("private media = %T", privateCombined)
 	}
-	exact, err := resolveWorkflowExactMedia(private, combined)
+	exact, err := resolveWorkflowExactMedia(t.Context(), private, combined, config.ScreenshotHandlingConfig{})
 	if err != nil || countMediaArtifacts(combined.Artifacts, api.MediaArtifactScreenshot) != 1 ||
 		countMediaArtifacts(combined.Artifacts, api.MediaArtifactHostedImage) != 1 ||
 		len(exact.ScreenshotUploads) != 1 || exact.ScreenshotUploads[0].RawURL != plan.TrackerImageLinks[0].URL ||
@@ -4279,7 +4541,7 @@ func TestWorkflowMediaIncrementalCaptureAddsFrameWithoutDuplicatingImportedImage
 	if !ok {
 		t.Fatalf("private media = %T", privateSecond)
 	}
-	exact, err := resolveWorkflowExactMedia(privateArtifacts, second)
+	exact, err := resolveWorkflowExactMedia(t.Context(), privateArtifacts, second, config.ScreenshotHandlingConfig{})
 	if err != nil || len(exact.ScreenshotUploads) != 1 || exact.ScreenshotUploads[0].RawURL != url {
 		t.Fatalf("incremental exact uploads = %#v err=%v", exact.ScreenshotUploads, err)
 	}
@@ -4296,6 +4558,38 @@ func TestWorkflowMediaIncrementalCaptureAddsFrameWithoutDuplicatingImportedImage
 	if err != nil || screenshots.captures != 2 || countMediaArtifacts(afterRestore.Artifacts, api.MediaArtifactScreenshot) != 2 ||
 		countMediaArtifacts(afterRestore.Artifacts, api.MediaArtifactHostedImage) != 1 {
 		t.Fatalf("capture after restoring imported image = %#v captures=%d err=%v", afterRestore.Artifacts, screenshots.captures, err)
+	}
+}
+
+func TestWorkflowMediaLocalOnlySelectionIgnoresExplicitImageHost(t *testing.T) {
+	t.Parallel()
+
+	sourceID := api.PublicResourceID("screen-1")
+	snapshot := api.MediaArtifactSet{
+		FailedHosts: []string{"imgbb"},
+		Artifacts: []api.MediaArtifact{{
+			ID:       sourceID,
+			Kind:     api.MediaArtifactScreenshot,
+			Purpose:  api.ScreenshotPurposeFinal,
+			Selected: true,
+		}},
+	}
+	capture := api.ScreenshotImage{Path: filepath.Join(t.TempDir(), "screen.png"), Purpose: api.ScreenshotPurposeFinal}
+	retained := workflowMediaPrivateArtifacts{ArtifactImages: map[api.PublicResourceID]api.ScreenshotImage{sourceID: capture}}
+	projections := api.TrackerReleaseProjectionSet{Projections: []api.TrackerReleaseProjection{{
+		TrackerID: "LOCAL",
+		Artifacts: api.TrackerArtifactRequirements{LocalScreenshotsOnly: true, ScreenshotCount: 1},
+	}}}
+	builder := workflowMediaBuilder{media: &mediaModule{}}
+	updated, privateMedia, attempts, err := builder.UploadImages(
+		t.Context(), api.ReleaseRef{}, projections, snapshot, retained, []api.PublicResourceID{sourceID}, "imgbb", false, nil, time.Now(),
+	)
+	if err != nil || len(attempts) != 0 || !reflect.DeepEqual(updated, snapshot) {
+		t.Fatalf("local images returned updated media %#v, hosting attempts %#v, error %v", updated, attempts, err)
+	}
+	resource, ok := privateMedia.(workflowMediaPrivateArtifacts)
+	if !ok || resource.ArtifactImages[sourceID].Path != capture.Path {
+		t.Fatalf("local capture was not retained: %#v", privateMedia)
 	}
 }
 
@@ -4623,14 +4917,8 @@ func TestWorkflowImageCancellationPreservesKnownEffects(t *testing.T) {
 			if err := os.WriteFile(source, []byte("source"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			repository, err := db.Open(filepath.Join(t.TempDir(), "workflow.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = repository.Close() })
-			if err := repository.Migrate(); err != nil {
-				t.Fatal(err)
-			}
+			dbPath := filepath.Join(t.TempDir(), "workflow.db")
+			repository := dbfixture.OpenMigrated(t, dbPath)
 			prepared, err := preparedrelease.New(repository, workflowMediaIdentityResolver{}, workflowMediaCollector{})
 			if err != nil {
 				t.Fatal(err)
