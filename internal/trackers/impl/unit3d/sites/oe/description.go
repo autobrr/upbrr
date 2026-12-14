@@ -4,12 +4,10 @@
 package oe
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/bbcode"
@@ -52,15 +50,10 @@ func buildDescription(
 
 	cfg := appConfig
 	cfg.Description.AddLogo = false
-	cfg.Description.ThumbnailSize = 350
 
-	images := slices.Concat(menuImages, screenshots)
 	base, audioAnalysis := description.SplitTrailingSourceAudioSpoiler(descriptionunit3d.StripScreenshotBlocks(keptDescription))
-	// Match kept thumbnails to the full-size URLs below so they are not added twice.
-	base = descriptionunit3d.ReplaceThumbnailURLs(base, images, cfg.Description.ThumbnailSize)
 	base = descriptionunit3d.PrepareSiteText(base, prepareOEText)
 	meta.DescriptionTemplate = descriptionunit3d.StripScreenshotBlocks(meta.DescriptionTemplate)
-	meta.DescriptionTemplate = descriptionunit3d.ReplaceThumbnailURLs(meta.DescriptionTemplate, images, cfg.Description.ThumbnailSize)
 	meta.DescriptionTemplate = descriptionunit3d.PrepareSiteText(meta.DescriptionTemplate, prepareOEText)
 	meta.DescriptionTemplate = stripOEEvidenceBlocks(meta.DescriptionTemplate)
 	base = appendOEDescriptionEvidence(base, evidence)
@@ -74,7 +67,7 @@ func buildDescription(
 		cfg,
 		logger,
 		base,
-		oeFullSizeImages(menuImages),
+		menuImages,
 		preparedScreenshots,
 	)
 	if err != nil {
@@ -95,7 +88,7 @@ func oeRenderableScreenshots(screenshots []api.ScreenshotImage) ([]api.Screensho
 	prepared := make([]api.ScreenshotImage, 0, len(screenshots))
 	seen := make(map[string]struct{}, len(screenshots))
 	for _, screenshot := range screenshots {
-		screenshot, key := oeFullSizeImage(screenshot)
+		key := strings.TrimSpace(screenshot.ImgURL)
 		if key == "" {
 			continue
 		}
@@ -117,26 +110,6 @@ func oeRenderableScreenshots(screenshots []api.ScreenshotImage) ([]api.Screensho
 	return prepared, nil
 }
 
-// oeFullSizeImages applies OE's full-size image policy to disc menu images.
-func oeFullSizeImages(images []api.ScreenshotImage) []api.ScreenshotImage {
-	prepared := make([]api.ScreenshotImage, len(images))
-	for i, image := range images {
-		prepared[i], _ = oeFullSizeImage(image)
-	}
-	return prepared
-}
-
-// oeFullSizeImage embeds the URL that identifies the image: OE requires
-// full-size images sized down in BBCode rather than hosted thumbnails, so the
-// direct RawURL is preferred and the hosted ImgURL remains the fallback.
-func oeFullSizeImage(image api.ScreenshotImage) (api.ScreenshotImage, string) {
-	key := cmp.Or(strings.TrimSpace(image.RawURL), strings.TrimSpace(image.ImgURL))
-	if key != "" {
-		image.ImgURL = key
-	}
-	return image, key
-}
-
 func oeAppendMissingScreenshotLinks(description string, screenshots []api.ScreenshotImage, thumbnailSize int) string {
 	missing := make([]api.ScreenshotImage, 0, len(screenshots))
 	for _, screenshot := range screenshots {
@@ -146,9 +119,6 @@ func oeAppendMissingScreenshotLinks(description string, screenshots []api.Screen
 	}
 	if len(missing) == 0 {
 		return description
-	}
-	if thumbnailSize <= 0 {
-		thumbnailSize = 350
 	}
 	links := make([]string, 0, len(missing))
 	for _, screenshot := range missing {

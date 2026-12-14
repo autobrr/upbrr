@@ -184,6 +184,7 @@ func TestDescriptionSampleWiringCoversRegisteredDescriptionModes(t *testing.T) {
 					t.Error("ASC overview must be required")
 				}
 				if tracker == "OE" && (item.ID == "logo" || slices.Contains(item.Fields, "ThumbnailSize")) ||
+					tracker == "AITHER" && slices.Contains(item.Fields, "ThumbnailSize") ||
 					tracker == "ACM" && slices.Contains(item.Fields, "ScreensPerRow") ||
 					tracker == "ANT" && slices.Contains(item.Fields, "BlurayImageSize") ||
 					tracker == "SPD" && slices.Contains(item.Fields, "LogoSize") {

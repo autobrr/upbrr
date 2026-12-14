@@ -9,7 +9,7 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func finalizeDescription(description string, meta api.UploadSubject) string {
+func finalizeDescription(description string, meta api.UploadSubject, _ int) string {
 	if !strings.EqualFold(releaseGroup(meta), "island") {
 		return description
 	}

@@ -4,44 +4,49 @@
 package unit3d
 
 import (
+	"cmp"
 	"fmt"
+	"html"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/bbcode/comparison"
+	"github.com/autobrr/upbrr/internal/description"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-// ReplaceThumbnailURLs swaps the known hosted thumbnails of images for their
-// RawURL inside image tags, so builders that embed full-size images recognize
-// screenshots already present in the description. Unsized [img] tags receive
-// thumbnailSize (defaulting to 350); explicit sizes, link targets, unknown
-// images and comparison blocks are unchanged.
-func ReplaceThumbnailURLs(description string, images []api.ScreenshotImage, thumbnailSize int) string {
-	replacements := make(map[string]string, len(images))
+// ReplaceThumbnailURLs embeds the known images at full size inside existing image
+// tags: hosted thumbnails become their RawURL, with ImgURL as the fallback, and
+// every matching tag is sized to width. Link targets, unknown images, literal
+// blocks and comparison blocks are unchanged.
+func ReplaceThumbnailURLs(value string, images []api.ScreenshotImage, width int) string {
+	replacements := make(map[string]string, 2*len(images))
 	for _, image := range images {
 		thumbnail, rawURL := strings.TrimSpace(image.ImgURL), strings.TrimSpace(image.RawURL)
-		if thumbnail != "" && rawURL != "" && thumbnail != rawURL {
-			replacements[thumbnail] = rawURL
-		}
+		fullURL := cmp.Or(rawURL, thumbnail)
+		replacements[thumbnail], replacements[fullURL] = fullURL, fullURL
 	}
-	if len(replacements) == 0 || strings.TrimSpace(description) == "" {
-		return description
+	delete(replacements, "")
+	if len(replacements) == 0 {
+		return value
 	}
-	if thumbnailSize <= 0 {
-		thumbnailSize = 350
-	}
-	return comparison.MapOutsideBlocks(description, func(fragment string) string {
-		return bbcodeImageTag.ReplaceAllStringFunc(fragment, func(tag string) string {
-			match := bbcodeImageTag.FindStringSubmatchIndex(tag)
-			rawURL, ok := replacements[strings.TrimSpace(tag[match[2]:match[3]])]
-			if !ok {
-				return tag
-			}
-			openTag := tag[:match[2]]
-			if strings.EqualFold(openTag, "[img]") || strings.EqualFold(openTag, "[img=]") {
-				openTag = fmt.Sprintf("[img=%d]", thumbnailSize)
-			}
-			return openTag + rawURL + tag[match[3]:]
+	return description.MapOutsideLiteralBlocks(value, func(text string) string {
+		return comparison.MapOutsideBlocks(text, func(fragment string) string {
+			return bbcodeImageTag.ReplaceAllStringFunc(fragment, func(tag string) string {
+				imageURL := strings.TrimSpace(bbcodeImageTag.FindStringSubmatch(tag)[1])
+				fullURL, ok := replacements[imageURL]
+				if !ok {
+					decodedURL := strings.TrimSpace(html.UnescapeString(imageURL))
+					fullURL, ok = replacements[decodedURL]
+					if ok && fullURL == decodedURL {
+						// A width-only edit can keep the original URL encoding.
+						fullURL = imageURL
+					}
+				}
+				if !ok {
+					return tag
+				}
+				return fmt.Sprintf("[img=%d]%s[/img]", width, fullURL)
+			})
 		})
 	})
 }

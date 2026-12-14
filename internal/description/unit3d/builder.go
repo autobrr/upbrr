@@ -6,6 +6,8 @@ package unit3d
 import (
 	"context"
 	"fmt"
+	"html"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -31,7 +33,7 @@ const DefaultSignature = "[right][url=" + uaSignatureLink + "][size=4]" + uaSign
 const dvdVOBMediaInfoHeader = "[spoiler=VOB MediaInfo][code]"
 const dvdVOBMediaInfoFooter = "[/code][/spoiler]"
 
-var bbcodeImageTag = regexp.MustCompile(`(?is)\[img(?:=[^\]]*)?\](.*?)\[/img\]`)
+var bbcodeImageTag = regexp.MustCompile(`(?is)\[img(?:[=\s][^\]]*)?\](.*?)\[/img\]`)
 
 var unit3DBotSignatureTag = regexp.MustCompile(
 	`(?is)(?:\[(?:center|right|align=right)\]\s*(?:\[img=\d+\]https://blutopia\.xyz/favicon\.ico\[/img\]\s*)?\[b\]?Uploaded\s+Using\s+\[url=https://github\.com/HDInnovations/UNIT3D\]UNIT3D\[/url\]\s+Auto\s+Uploader\[/b\]?(?:\s*\[img=\d+\]https://blutopia\.xyz/favicon\.ico\[/img\])?\s*\[/(?:center|right|align)\])|(?:\[center\]\s*\[url=https://github\.com/z-ink/uploadrr\]\[img=\d+\]https://i\.ibb\.co/2NVWb0c/uploadrr\.webp\[/img\]\[/url\]\s*\[/center\])|(?:\[center\]\s*\[url=https://github\.com/edge20200/Only-Uploader\]Powered\s+by\s+Only-Uploader\[/url\]\s*\[/center\])|(?:\[center\]\s*\[url=/torrents\?perPage=\d+&name=[^\]]*\]\s*\[/url\]\s*\[/center\])|(?:\[center\]\s*(?:\[b\]\s*(?:\[size=\d+\])?brush(?:\[/size\])?\s*\[/b\]\s*)?This is an internal release which was first released exclusively on Aither\.\s*Cheers to all the Aither(?:\s+users)?\s*\[/center\])|(?:\[(?:center|right|align=right)\]\s*(?:\[url=[^\]]+\]\s*)?(?:\[size=[^\]]+\]\s*)?(?:Created by(?:\s+[^[]*?)?\s*Upload Assistant(?:\s+v?\d+(?:\.\d+)*)?|Shared\s+with\s+Upload-Assistant\s+v\d+(?:\.\d+)*\s+\(fork\))(?:\s*\[/size\])?(?:\s*\[/url\])?\s*\[/(?:center|right|align)\])`,
@@ -364,10 +366,11 @@ func filterScreenshotDuplicates(images []api.ScreenshotImage, keptDescription st
 	if len(images) == 0 {
 		return images
 	}
-	seen := extractBBCodeImageURLs(comparison.RemoveComparisonBlocks(keptDescription))
-	if seen == nil {
-		seen = make(map[string]struct{})
-	}
+	seen := make(map[string]struct{})
+	description.MapOutsideLiteralBlocks(comparison.RemoveComparisonBlocks(keptDescription), func(fragment string) string {
+		maps.Copy(seen, extractBBCodeImageURLs(fragment))
+		return fragment
+	})
 	for _, img := range menuImages {
 		u := pickScreenshotURL(img)
 		if u != "" {
@@ -415,6 +418,7 @@ func extractBBCodeImageURLs(value string) map[string]struct{} {
 			continue
 		}
 		results[url] = struct{}{}
+		results[strings.TrimSpace(html.UnescapeString(url))] = struct{}{}
 	}
 	return results
 }
