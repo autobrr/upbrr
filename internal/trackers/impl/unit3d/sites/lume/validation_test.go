@@ -75,6 +75,30 @@ func TestDeterministicValidationEvidence(t *testing.T) {
 			wantDisposition: api.RuleDispositionStrict,
 		},
 		{
+			name: "OTHER resolution remains strict",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "OTHER"
+			},
+			wantRule:        "resolution_required",
+			wantDisposition: api.RuleDispositionStrict,
+		},
+		{
+			name: "sub 720p 540p is waivable",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "540p"
+			},
+			wantRule:        "min_resolution",
+			wantDisposition: api.RuleDispositionWaivable,
+		},
+		{
+			name: "sub 720p 540i is waivable",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "540i"
+			},
+			wantRule:        "min_resolution",
+			wantDisposition: api.RuleDispositionWaivable,
+		},
+		{
 			name: "sub 720p is waivable",
 			mutate: func(subject *api.TrackerValidationSubject) {
 				subject.Release.Resolution = "576p"

@@ -13,15 +13,17 @@ import (
 var ruleResolutionOrder = map[string]int{
 	"480i":  1,
 	"480p":  2,
-	"576i":  3,
-	"576p":  4,
-	"720p":  5,
-	"1080i": 6,
-	"1080p": 7,
-	"1440p": 8,
-	"2160p": 9,
-	"4320p": 10,
-	"8640p": 11,
+	"540i":  3,
+	"540p":  4,
+	"576i":  5,
+	"576p":  6,
+	"720p":  7,
+	"1080i": 8,
+	"1080p": 9,
+	"1440p": 10,
+	"2160p": 11,
+	"4320p": 12,
+	"8640p": 13,
 }
 
 // ValidationRuleSubject projects the shared validation contract into the
