@@ -102,7 +102,7 @@ func lumeEvidencePolicy(rule string) trackers.EvidencePredicatePolicy {
 
 func lumeResolutionFailures(meta api.TrackerValidationSubject) []api.RuleFailure {
 	resolution := unit3d.RuleResolution(unit3d.ValidationRuleSubject(meta))
-	if resolution == "" {
+	if !unit3d.KnownResolution(resolution) {
 		return []api.RuleFailure{
 			trackers.NewRuleFailure(
 				"resolution_required",

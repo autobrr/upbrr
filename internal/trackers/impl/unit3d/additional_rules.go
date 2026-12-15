@@ -30,9 +30,15 @@ func ValidationRuleSubject(meta api.TrackerValidationSubject) api.RuleSubject {
 	return trackers.RuleSubjectFromValidation(meta)
 }
 
+// KnownResolution reports whether value appears in the Unit3D resolution order.
+func KnownResolution(value string) bool {
+	_, ok := ruleResolutionOrder[strings.ToLower(strings.TrimSpace(value))]
+	return ok
+}
+
 // ResolutionBelow reports whether value ranks below minimum in the Unit3D resolution order.
 func ResolutionBelow(value, minimum string) bool {
-	return ruleResolutionOrder[value] < ruleResolutionOrder[minimum]
+	return ruleResolutionOrder[strings.ToLower(strings.TrimSpace(value))] < ruleResolutionOrder[strings.ToLower(strings.TrimSpace(minimum))]
 }
 
 // RuleType returns the normalized release type used by site-specific rules.
