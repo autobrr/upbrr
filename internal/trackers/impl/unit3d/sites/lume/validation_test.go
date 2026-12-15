@@ -59,6 +59,22 @@ func TestDeterministicValidationEvidence(t *testing.T) {
 			wantStatus:      api.MetadataEvidenceStatusUnavailable,
 		},
 		{
+			name: "missing resolution remains strict",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = ""
+			},
+			wantRule:        "resolution_required",
+			wantDisposition: api.RuleDispositionStrict,
+		},
+		{
+			name: "sub 720p is waivable",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "576p"
+			},
+			wantRule:        "min_resolution",
+			wantDisposition: api.RuleDispositionWaivable,
+		},
+		{
 			name: "sub 720p requires manual availability proof",
 			mutate: func(subject *api.TrackerValidationSubject) {
 				subject.Release.Resolution = "576p"

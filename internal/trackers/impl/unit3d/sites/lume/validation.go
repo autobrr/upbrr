@@ -16,7 +16,7 @@ import (
 // ValidationPolicy returns LUME's tracker-specific constructibility checks.
 func ValidationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.ValidationPolicyBinding{
-		ID:    "unit3d-lume-constructibility-v5",
+		ID:    "unit3d-lume-constructibility-v6",
 		Check: checkRequirements,
 	}
 }
@@ -123,8 +123,8 @@ func lumeResolutionFailures(meta api.TrackerValidationSubject) []api.RuleFailure
 	return []api.RuleFailure{
 		trackers.NewRuleFailure(
 			"min_resolution",
-			"LUME only allows SD releases when the content does not have a higher resolution release.",
-			api.RuleDispositionStrict,
+			"LUME only allows SD releases when no higher-resolution release exists; confirm no 720p or higher release exists.",
+			api.RuleDispositionWaivable,
 		),
 		trackers.NewEvidenceRuleFailure(
 			"lume_lower_resolution_availability",
