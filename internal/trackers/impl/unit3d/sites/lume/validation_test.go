@@ -59,6 +59,54 @@ func TestDeterministicValidationEvidence(t *testing.T) {
 			wantStatus:      api.MetadataEvidenceStatusUnavailable,
 		},
 		{
+			name: "missing resolution remains strict",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = ""
+			},
+			wantRule:        "resolution_required",
+			wantDisposition: api.RuleDispositionStrict,
+		},
+		{
+			name: "unknown resolution remains strict",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "unknown"
+			},
+			wantRule:        "resolution_required",
+			wantDisposition: api.RuleDispositionStrict,
+		},
+		{
+			name: "OTHER resolution remains strict",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "OTHER"
+			},
+			wantRule:        "resolution_required",
+			wantDisposition: api.RuleDispositionStrict,
+		},
+		{
+			name: "sub 720p 540p is waivable",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "540p"
+			},
+			wantRule:        "min_resolution",
+			wantDisposition: api.RuleDispositionWaivable,
+		},
+		{
+			name: "sub 720p 540i is waivable",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "540i"
+			},
+			wantRule:        "min_resolution",
+			wantDisposition: api.RuleDispositionWaivable,
+		},
+		{
+			name: "sub 720p is waivable",
+			mutate: func(subject *api.TrackerValidationSubject) {
+				subject.Release.Resolution = "576p"
+			},
+			wantRule:        "min_resolution",
+			wantDisposition: api.RuleDispositionWaivable,
+		},
+		{
 			name: "sub 720p requires manual availability proof",
 			mutate: func(subject *api.TrackerValidationSubject) {
 				subject.Release.Resolution = "576p"

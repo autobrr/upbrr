@@ -1466,11 +1466,12 @@ func TestResolutionDependentRulesAreStrict(t *testing.T) {
 		}
 	}
 	type ruleTest struct {
-		name    string
-		tracker string
-		meta    api.RuleSubject
-		rule    string
-		want    bool
+		name        string
+		tracker     string
+		meta        api.RuleSubject
+		rule        string
+		want        bool
+		disposition api.RuleDisposition
 	}
 	tests := make([]ruleTest, 0, 20)
 	tests = append(tests, []ruleTest{
@@ -1530,11 +1531,12 @@ func TestResolutionDependentRulesAreStrict(t *testing.T) {
 			want:    true,
 		},
 		{
-			name:    "LUME below",
-			tracker: "LUME",
-			meta:    base("576p"),
-			rule:    "min_resolution",
-			want:    true,
+			name:        "LUME below",
+			tracker:     "LUME",
+			meta:        base("576p"),
+			rule:        "min_resolution",
+			want:        true,
+			disposition: api.RuleDispositionWaivable,
 		},
 		{
 			name:    "LUME boundary",
@@ -1645,8 +1647,12 @@ func TestResolutionDependentRulesAreStrict(t *testing.T) {
 			if found != test.want {
 				t.Fatalf("%s found=%t, want %t; failures=%#v", test.rule, found, test.want, failures)
 			}
-			if found && failure.Disposition != api.RuleDispositionStrict {
-				t.Fatalf("%s disposition=%q, want strict", test.rule, failure.Disposition)
+			wantDisposition := test.disposition
+			if wantDisposition == "" {
+				wantDisposition = api.RuleDispositionStrict
+			}
+			if found && failure.Disposition != wantDisposition {
+				t.Fatalf("%s disposition=%q, want %q", test.rule, failure.Disposition, wantDisposition)
 			}
 		})
 	}

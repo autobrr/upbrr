@@ -13,15 +13,17 @@ import (
 var ruleResolutionOrder = map[string]int{
 	"480i":  1,
 	"480p":  2,
-	"576i":  3,
-	"576p":  4,
-	"720p":  5,
-	"1080i": 6,
-	"1080p": 7,
-	"1440p": 8,
-	"2160p": 9,
-	"4320p": 10,
-	"8640p": 11,
+	"540i":  3,
+	"540p":  4,
+	"576i":  5,
+	"576p":  6,
+	"720p":  7,
+	"1080i": 8,
+	"1080p": 9,
+	"1440p": 10,
+	"2160p": 11,
+	"4320p": 12,
+	"8640p": 13,
 }
 
 // ValidationRuleSubject projects the shared validation contract into the
@@ -30,9 +32,15 @@ func ValidationRuleSubject(meta api.TrackerValidationSubject) api.RuleSubject {
 	return trackers.RuleSubjectFromValidation(meta)
 }
 
+// KnownResolution reports whether value appears in the Unit3D resolution order.
+func KnownResolution(value string) bool {
+	_, ok := ruleResolutionOrder[strings.ToLower(strings.TrimSpace(value))]
+	return ok
+}
+
 // ResolutionBelow reports whether value ranks below minimum in the Unit3D resolution order.
 func ResolutionBelow(value, minimum string) bool {
-	return ruleResolutionOrder[value] < ruleResolutionOrder[minimum]
+	return ruleResolutionOrder[strings.ToLower(strings.TrimSpace(value))] < ruleResolutionOrder[strings.ToLower(strings.TrimSpace(minimum))]
 }
 
 // RuleType returns the normalized release type used by site-specific rules.
