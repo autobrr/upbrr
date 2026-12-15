@@ -33,6 +33,10 @@ func technicalFields(meta api.UploadSubject, fields map[string]string) {
 		"1080I": "3",
 		"1080P": "4",
 		"SD":    "5",
+		"480I":  "5",
+		"480P":  "5",
+		"576I":  "5",
+		"576P":  "5",
 		"1440P": "6",
 		"2160P": "7",
 		"4320P": "8",
@@ -61,6 +65,12 @@ func technicalFields(meta api.UploadSubject, fields map[string]string) {
 	audio := map[string]string{
 		"AAC":       "1",
 		"AC3":       "2",
+		"AC-3":      "2",
+		"DD":        "2",
+		"DD+":       "5",
+		"DDP":       "5",
+		"E-AC-3":    "5",
+		"EAC3":      "5",
 		"DTS":       "3",
 		"DTS-HD MA": "4",
 		"E-AC3":     "5",
@@ -73,10 +83,24 @@ func technicalFields(meta api.UploadSubject, fields map[string]string) {
 		"standard":   standard[strings.ToUpper(meta.Release.Resolution)],
 		"medium":     media[strings.ToUpper(meta.Type)],
 		"codec":      codec[strings.ToUpper(meta.VideoCodec)],
-		"audiocodec": audio[strings.ToUpper(meta.Audio)],
+		"audiocodec": audio[audioFormat(meta.Audio)],
 	} {
 		if value != "" {
 			fields[field] = value
 		}
 	}
+}
+
+func audioFormat(label string) string {
+	parts := strings.Fields(strings.ToUpper(label))
+	if len(parts) > 0 && (parts[0] == "DUAL-AUDIO" || parts[0] == "DUBBED") {
+		parts = parts[1:]
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if len(parts) > 1 && parts[0] == "DTS-HD" {
+		return parts[0] + " " + parts[1]
+	}
+	return parts[0]
 }

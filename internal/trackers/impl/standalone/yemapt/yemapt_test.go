@@ -137,7 +137,7 @@ func TestUploadAndLookup(t *testing.T) {
 
 func TestDryRun(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "example.torrent")
-	if err := os.WriteFile(path, []byte(sample), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(sample), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	input := trackers.PreparationInput{
@@ -190,5 +190,70 @@ func TestDupeSearch(t *testing.T) {
 	result := adapter.Search(t.Context(), api.DuplicateSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV, IMDBID: 111161}})
 	if len(result.Entries()) != 1 || result.Entries()[0].Link != detailURL+"7" || !result.SearchEvidence().Complete {
 		t.Fatal("missing match")
+	}
+}
+
+func TestSeasonAndMediaInfo(t *testing.T) {
+	for _, tc := range []struct {
+		season      int
+		label, want string
+	}{
+		{0, "", ""}, {0, "S00", "0"}, {2, "S02", "2"}, {-1, "", ""},
+	} {
+		meta := api.UploadSubject{
+			SeasonInt: tc.season,
+			SeasonStr: tc.label,
+			Identity:  api.ExternalIdentity{Category: api.CanonicalCategoryTV, IMDBID: 111161},
+		}
+		fields, err := payload(meta, "Example", "sample media", false)
+		if err != nil || fields["season"] != tc.want || fields["mediaInfo"] != "sample media" {
+			t.Errorf("season %d %q: %v, %v", tc.season, tc.label, fields, err)
+		}
+	}
+}
+
+func TestFinalizedTechnicalFields(t *testing.T) {
+	for _, tc := range []struct{ resolution, audio, standard, codec string }{
+		{"480p", "AAC 2.0", "5", "1"},
+		{"480i", "DTS-HD MA 5.1", "5", "4"},
+		{"576i", "Dual-Audio DD+ 5.1 Atmos", "5", "5"},
+		{"576p", "Dubbed DD EX 5.1", "5", "2"},
+		{"1080p", "TrueHD 7.1 Atmos", "4", "7"},
+		{"2160p", "DTS-HD HRA 5.1", "7", ""},
+		{"", "", "", ""},
+	} {
+		fields, err := payload(api.UploadSubject{Release: api.ReleaseInfo{Resolution: tc.resolution}, Audio: tc.audio}, "Example", "", false)
+		if err != nil || fields["standard"] != tc.standard || fields["audiocodec"] != tc.codec {
+			t.Errorf("%+v: %v, %v", tc, fields, err)
+		}
+	}
+}
+
+func TestTitleValidation(t *testing.T) {
+	for _, tc := range []struct {
+		title, sub string
+		valid      bool
+	}{
+		{"Example", "", true},
+		{"Example\nPart 2", "", false},
+		{strings.Repeat("a", 512), "", true},
+		{strings.Repeat("a", 513), "", false},
+		{"Example", strings.Repeat("a", 513), false},
+		{"Example", strings.Repeat("🎥", 257), false},
+	} {
+		subject := api.TrackerValidationSubject{
+			FinalizedUploadName: tc.title,
+			ReleaseName:         "Original",
+			Release:             api.ReleaseInfo{Title: tc.sub},
+			Identity:            api.ExternalIdentity{Category: api.CanonicalCategoryMovie, IMDBID: 111161},
+		}
+		failures, err := validationPolicy().Check(t.Context(), subject, nil)
+		if err != nil || (len(failures) == 0) != tc.valid {
+			t.Errorf("validation for lengths %d/%d: %v, %v", len(tc.title), len(tc.sub), failures, err)
+		}
+		_, err = payload(api.UploadSubject{Release: subject.Release}, tc.title, "", false)
+		if (err == nil) != tc.valid {
+			t.Errorf("payload for lengths %d/%d: %v", len(tc.title), len(tc.sub), err)
+		}
 	}
 }

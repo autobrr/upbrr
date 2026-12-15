@@ -77,7 +77,7 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 	if err != nil {
 		return empty, fmt.Errorf("YemaPT hash pieces: %w", err)
 	}
-	fields, err := payload(req.Meta, title, req.TrackerConfig.Anon)
+	fields, err := payload(req.Meta, title, mediaInfo(req.Meta), req.TrackerConfig.Anon)
 	if err != nil {
 		return empty, fmt.Errorf("YemaPT prepare fields: %w", err)
 	}
