@@ -120,6 +120,12 @@ type envelope[T any] struct {
 	ErrorCode int
 }
 
+type requestError int
+
+func (code requestError) Error() string {
+	return fmt.Sprintf("YemaPT rejected request (code %d)", int(code))
+}
+
 func post[T any](ctx context.Context, client *http.Client, endpoint, key, contentType string, body []byte) (T, error) {
 	var zero T
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -141,7 +147,7 @@ func post[T any](ctx context.Context, client *http.Client, endpoint, key, conten
 		return zero, fmt.Errorf("invalid YemaPT response (HTTP %d)", response.StatusCode)
 	}
 	if !*result.Success {
-		return zero, submission.NewError(submission.Rejected, fmt.Errorf("YemaPT rejected request (code %d)", result.ErrorCode))
+		return zero, submission.NewError(submission.Rejected, requestError(result.ErrorCode))
 	}
 	return result.Data, nil
 }
@@ -183,19 +189,27 @@ func (u upload) submit(ctx context.Context, client *http.Client) (api.UploadSumm
 		TorrentURL: detailURL + tid,
 	}
 	// A pending review can delay download. Never retry an accepted upload.
-	if u.download(ctx, client, tid) == nil {
+	downloadErr := u.download(ctx, client, tid)
+	if downloadErr == nil {
 		item.TorrentPath = u.artifact
 	}
+	// Only an uncoded refusal of the download key indicates a possible delay.
+	// Keep explicit errors and invalid registered torrents visible as failures.
+	code, refused := errors.AsType[requestError](downloadErr)
 	return api.UploadSummary{
-		AcceptedAt:       accepted,
-		Uploaded:         1,
-		UploadedTorrents: []api.UploadedTorrent{item},
+		PendingPublication: refused && code == 0,
+		AcceptedAt:         accepted,
+		Uploaded:           1,
+		UploadedTorrents:   []api.UploadedTorrent{item},
 	}, nil
 }
 
 func (u upload) download(ctx context.Context, client *http.Client, id string) error {
 	token, err := post[string](ctx, client, torrentAPI+"generateDownloadKey.json?id="+id, u.key, "", nil)
-	if err != nil || token == "" {
+	if err != nil {
+		return err
+	}
+	if token == "" {
 		return errors.New("download unavailable")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/torrent/download1?token="+url.QueryEscape(token), nil)

@@ -19,6 +19,9 @@ func TestTrackerPageURLPreservesIdentityWithoutExposingPrivateValues(t *testing.
 		{"https://tracker.invalid/details.php?id=abc%0Aprivate", "https://tracker.invalid/details.php"},
 		{"https://tracker.invalid/details.php?id=abc%26token%3Dprivate", "https://tracker.invalid/details.php"},
 		{"https://tracker.invalid/" + identity + "/announce?id=42", "https://tracker.invalid/[REDACTED]/announce?id=42"},
+		{"https://www.yemapt.org/#/torrent/detail/42", "https://www.yemapt.org/#/torrent/detail/42"},
+		{"https://www.yemapt.org/#/torrent/detail/42?token=private", "https://www.yemapt.org/"},
+		{"https://tracker.invalid/#/torrent/detail/42", "https://tracker.invalid/"},
 		{"https:opaque?hash=abc123", ""},
 		{"/details.php?hash=abc123", ""},
 	} {

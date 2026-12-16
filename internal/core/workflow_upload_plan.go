@@ -1685,8 +1685,9 @@ func (e *workflowUploadExecution) Execute(
 			outcome.RemoteID = strings.TrimSpace(uploaded.TorrentID)
 			outcome.RemoteURL = sanitizeWorkflowRemoteURL(uploaded.TorrentURL)
 		}
+		identityOnly := outcome.RemoteID != "" && strings.TrimSpace(uploaded.TorrentPath) == "" && strings.TrimSpace(uploaded.DownloadURL) == ""
 		switch {
-		case result.Summary.PendingPublication && !hasUploaded:
+		case result.Summary.PendingPublication && (!hasUploaded || identityOnly):
 			outcome.ClientInjectionStatus = api.StageStatusSkipped
 			outcome.ClientInjectionMessage = "Client injection skipped while tracker publication is pending."
 		case e.noSeed:

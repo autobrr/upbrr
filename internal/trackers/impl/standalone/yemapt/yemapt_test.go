@@ -37,7 +37,7 @@ func TestUploadAndLookup(t *testing.T) {
 	if err != nil || digest != "74d55b7a5cd178ebdf4548f18aaf618628bf9e6c" {
 		t.Fatalf("digest %s: %v", digest, err)
 	}
-	for _, mode := range []string{"duplicate", "accepted", "rejected", "pending", "unknown"} {
+	for _, mode := range []string{"duplicate", "accepted", "rejected", "pending", "key error", "invalid torrent", "unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			state := upload{
 				key:      "example",
@@ -89,10 +89,16 @@ func TestUploadAndLookup(t *testing.T) {
 					if mode == "pending" {
 						return `{"success":false}`
 					}
+					if mode == "key error" {
+						return `{"success":false,"errorCode":2401}`
+					}
 					return `{"success":true,"data":"+/="}`
 				case "/api/torrent/download1":
 					if r.Header.Get("Authorization") != "" || r.URL.Query().Get("token") != "+/=" || r.Method != http.MethodGet {
 						t.Error("bad download authorization")
+					}
+					if mode == "invalid torrent" {
+						return "invalid"
 					}
 					return sample
 				default:
@@ -123,13 +129,16 @@ func TestUploadAndLookup(t *testing.T) {
 			if err != nil || summary.Uploaded != 1 || summary.UploadedTorrents[0].TorrentID != "42" {
 				t.Fatalf("result: %+v %v", summary, err)
 			}
+			if summary.PendingPublication != (mode == "pending") || summary.UploadedTorrents[0].TorrentURL != detailURL+"42" {
+				t.Fatalf("unexpected publication state or detail link: %+v", summary)
+			}
 			if mode == "accepted" {
 				raw, err := os.ReadFile(state.artifact)
 				if err != nil || string(raw) != sample {
 					t.Fatal("missing registered torrent")
 				}
 			} else if summary.UploadedTorrents[0].TorrentPath != "" {
-				t.Fatal("pending returned an artifact")
+				t.Fatal("unavailable download returned an artifact")
 			}
 		})
 	}
