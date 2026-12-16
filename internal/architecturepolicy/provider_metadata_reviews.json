@@ -1375,6 +1375,30 @@
     "reason": "Annotation-display review: copies canonical ReleaseFeatures, EpisodeCoverage, SeasonFinale, and the ordered display-only projection into detached fields. Existing provider snapshot, identity, manual provenance and validation mappings remain unchanged; display text is not semantic evidence.",
     "sha256": "7766540cd05226491f3169b0bf331564c4eb14389dc7487c073707ee85c50128"
   },
+  "internal/trackers/impl/standalone/yemapt/dupe.go:searcher.Search": {
+    "reason": "Queries the canonical IMDb ID or the effective title with manual precedence. Provider candidates never select the work.",
+    "sha256": "59d2cbc68bf06d59e4dbbd559577f889ebab1d449cebe47823895e890e86f837"
+  },
+  "internal/trackers/impl/standalone/yemapt/payload.go:payload": {
+    "reason": "Uses the reviewed upload name and effective subtitle. The canonical IMDb ID and season come from the prepared subject.",
+    "sha256": "35033e6a5413e22efdab1e0890dc83a2522a8348ba686eddd6fd39f16a9755d9"
+  },
+  "internal/trackers/impl/standalone/yemapt/upload.go:prepareUpload": {
+    "reason": "Captures the reviewed name and prepared fields once for both preview and upload. No metadata refresh occurs.",
+    "sha256": "bf5ec4e7c84f01bca729c63dcf77ee375496eeed7ef5aa583a6017c5856f68ef"
+  },
+  "internal/trackers/impl/standalone/yemapt/validation.go:synopsis": {
+    "reason": "Reads only the prepared TMDB overview. It does not replace any effective title, year, identity or genre.",
+    "sha256": "440b7366f70a9a31e1948f4822c23d2c28abb201e4fdf805d44c2d15cfbfd395"
+  },
+  "internal/trackers/impl/standalone/yemapt/validation.go:validatedSubtitle": {
+    "reason": "Prefers the effective title with manual overrides, then the release title, then the reviewed upload name. Checks lengths without fetching metadata.",
+    "sha256": "73e92e7dbb9ad8de184639ab02f3b22d6e5315fa7c77e4f34000396fe9791df7"
+  },
+  "internal/trackers/impl/standalone/yemapt/validation.go:validationPolicy": {
+    "reason": "Checks the finalized tracker name before falling back to the release name, and validates the prepared identity and overview without selecting new provider data.",
+    "sha256": "88d47177bb322e5fb4d0553a744376bcb202f058de0ace8b3e911a9e200f4648"
+  },
   "internal/trackers/impl/unit3d/additional_rules.go:Anime": {
     "reason": "provider-only identity, descriptive, transport, media, policy, or episode evidence; no manually-correctable field selector observed",
     "sha256": "b0963b0520f2ab2c7ddf838ff6db4a01c086322786a58aecf9c6409243c0468f"

@@ -1874,6 +1874,38 @@ func TestWorkflowUploadExecutionSkipsInjectionWhilePublicationPending(t *testing
 	}
 }
 
+func TestWorkflowUploadExecutionPendingWithRemoteIdentity(t *testing.T) {
+	t.Parallel()
+	const page = "https://www.yemapt.org/#/torrent/detail/42"
+	clients := &dryRunClientService{}
+	execution := &workflowUploadExecution{
+		plan: &workflowRetainedUploadPlanFake{results: []trackers.RetainedTrackerResult{{
+			Tracker: "YEMAPT",
+			Summary: api.UploadSummary{
+				Uploaded:           1,
+				PendingPublication: true,
+				UploadedTorrents: []api.UploadedTorrent{{
+					Tracker:    "YEMAPT",
+					TorrentID:  "42",
+					TorrentURL: page,
+				}},
+			},
+		}}},
+		clients: clients,
+	}
+	results, err := execution.Execute(t.Context(), nil)
+	if err != nil || len(results) != 1 {
+		t.Fatalf("execute: %v, results=%#v", err, results)
+	}
+	result := results[0]
+	if result.RemoteID != "42" || result.RemoteURL != page ||
+		result.SubmissionStatus != api.StageStatusCompleted || result.Status != api.StageStatusCompleted ||
+		result.ClientInjectionStatus != api.StageStatusSkipped || !strings.Contains(result.ClientInjectionMessage, "publication is pending") ||
+		len(result.Failures) != 0 || len(clients.injections) != 0 {
+		t.Fatalf("pending upload: %#v, injections=%#v", result, clients.injections)
+	}
+}
+
 func TestWorkflowUploadExecutionNoSeedSkipsRegisteredTorrentInjection(t *testing.T) {
 	t.Parallel()
 
