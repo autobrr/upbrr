@@ -344,8 +344,8 @@
     "sha256": "c31c114245d785d79ff5c2f0b1e48b2d51355ada74ac0dc51a183b6676834a0c"
   },
   "internal/trackers/impl/standalone/asc/payload.go:apiUploadFields": {
-    "reason": "Sends the finalized IMDb ID, or the finalized TMDB ID with the canonical category's media type, the finalized year and the reviewed release name. Group policy decides the personal and internal marks. It adds no provider fallback.",
-    "sha256": "4b4cfa51d39ca18d24d6d3a972e9392fe58535823e2302d6f95b0e421b21bfc7"
+    "reason": "Sends the finalized IMDb ID, or the finalized TMDB ID with the canonical category's media type when the category is known, the finalized year and the reviewed release name. Group policy decides the personal and internal marks. It adds no provider fallback.",
+    "sha256": "c2a770d4be88e48570b0019bebb5d8a014b3adf5554e06eef64eaa8dc040b207"
   },
   "internal/trackers/impl/standalone/asc/profile.go:Profile": {
     "reason": "Preserves localized TV season collection and description defaults with the local screenshot policy. Auth uses only the integration key, and no metadata field is required because ASC reads them from the linked work.",
@@ -356,8 +356,8 @@
     "sha256": "b129876b597f07cf60572bf6a5034cee5962379adfdd8432119804e2fefaf645"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validationPolicy": {
-    "reason": "Requires only the finalized IMDb or TMDB ID. ASC reads the poster, genres, synopsis and quality from the linked work and the MediaInfo report.",
-    "sha256": "f4617eea6d8af6e0810bf7c55ed54e4e29ba1785b23bbc182962c4fad426562e"
+    "reason": "Requires a known film or series category and the finalized IMDb or TMDB ID. ASC reads the poster, genres, synopsis and quality from the linked work and the MediaInfo report.",
+    "sha256": "4af45cbea5a6ef47cca3a643d8a4feea1b13bf51ed8e8ce5f12a77900f843a7b"
   },
   "internal/trackers/impl/standalone/bhd/name.go:applyBHDNameQualifiers": {
     "reason": "Provider alternate titles retain literal movie year qualifiers. TV comparisons use the finalized year, and manual year and alternate title precedence still run through the reviewed helpers.",

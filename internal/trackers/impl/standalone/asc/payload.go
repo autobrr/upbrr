@@ -31,7 +31,7 @@ func apiUploadFields(
 	}
 	if imdbID := resolveIMDbIDText(meta); imdbID != "" {
 		fields["imdb_id"] = []string{imdbID}
-	} else if meta.Identity.TMDBID > 0 {
+	} else if meta.Identity.TMDBID > 0 && mediaType != "" {
 		fields["tmdb_code"] = []string{mediaType + "/" + strconv.Itoa(meta.Identity.TMDBID)}
 	}
 	if meta.PersonalRelease {

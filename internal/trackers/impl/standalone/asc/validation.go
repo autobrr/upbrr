@@ -26,6 +26,13 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 				return nil, fmt.Errorf("context canceled: %w", err)
 			}
 			meta := standalone.UploadSubjectForValidation(subject)
+			if category, _ := resolveAPICategory(meta); category == "" {
+				return []api.RuleFailure{trackers.NewRuleFailure(
+					"required_category",
+					"ASC upload requires a film or series category",
+					api.RuleDispositionStrict,
+				)}, nil
+			}
 			// ASC reads the poster, genres, synopsis and quality from the linked
 			// work and the MediaInfo report, so only the work's code is required.
 			if resolveIMDbIDText(meta) == "" && meta.Identity.TMDBID <= 0 {
@@ -43,6 +50,8 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 func validateAPIFields(fields map[string][]string, screenshotCount int) string {
 	description := fields["description"][0]
 	switch {
+	case fields["category_id"][0] == "":
+		return "missing film or series category"
 	case len(fields["imdb_id"]) == 0 && len(fields["tmdb_code"]) == 0:
 		return "ASC upload requires an IMDb or TMDB ID"
 	case strings.TrimSpace(description) == "":

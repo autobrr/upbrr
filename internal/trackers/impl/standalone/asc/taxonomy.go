@@ -16,11 +16,17 @@ const (
 	categorySeries = "3"
 )
 
+// resolveAPICategory returns empty values for an unknown category, which
+// validation refuses instead of guessing.
 func resolveAPICategory(meta api.UploadSubject) (id string, mediaType string) {
-	if categoryOf(meta) == "MOVIE" {
+	switch categoryOf(meta) {
+	case "MOVIE":
 		return categoryMovie, "movie"
+	case "TV":
+		return categorySeries, "tv"
+	default:
+		return "", ""
 	}
-	return categorySeries, "tv"
 }
 
 func categoryOf(meta api.UploadSubject) string {

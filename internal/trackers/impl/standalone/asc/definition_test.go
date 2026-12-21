@@ -185,6 +185,16 @@ func TestASCUploadDryRun(t *testing.T) {
 	}) {
 		t.Fatalf("pre-dupe projection should block anime without a provider ID: %+v", projection.PolicyDecisions)
 	}
+	// An unknown category must block, not fall back to Séries.
+	uncategorized := req
+	uncategorized.Meta.Identity.Category = api.CanonicalCategoryUnknown
+	failures, err = trackers.EvaluatePreparationRules(t.Context(), uncategorized, api.NewTrackerValidationSubject(uncategorized.Meta, "ASC"), validationPolicy())
+	if err != nil || len(failures) != 1 || failures[0].Rule != "required_category" {
+		t.Fatalf("an unknown category should fail pre-dupe validation: %+v, err=%v", failures, err)
+	}
+	if got := apiUploadFields(uncategorized.Meta, uncategorized.TrackerConfig, "d", "n", "m"); validateAPIFields(got, 2) != "missing film or series category" {
+		t.Fatalf("API fields for an unknown category = %v", got["category_id"])
+	}
 	filmReq := req
 	filmReq.Meta.Identity.IMDBID, filmReq.Meta.Identity.TMDBID = 0, 7654321
 	filmSubject := api.NewTrackerValidationSubject(filmReq.Meta, "ASC")

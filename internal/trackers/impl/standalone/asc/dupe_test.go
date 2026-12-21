@@ -4,6 +4,7 @@
 package asc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -206,5 +208,53 @@ func TestASCSearchNeedsIntegrationKey(t *testing.T) {
 	result := (dupeSearcher{http: client}).Search(t.Context(), api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 1234567}})
 	if result.Code() != dupe.NotRunMissingCredentials {
 		t.Fatalf("search without a key = %s", result.Code())
+	}
+}
+
+func TestASCSearchPagingBoundaries(t *testing.T) {
+	t.Parallel()
+	keyed := config.Config{Trackers: config.TrackersConfig{Trackers: map[string]config.TrackerConfig{"ASC": {APIKey: "synthetic-key"}}}}
+	subject := api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 1234567}}
+	for _, tc := range []struct {
+		name   string
+		body   string
+		cancel bool
+	}{
+		{name: "page limit", body: `{"data":[{"id":%d,"name":"Série Sintética","size":1}],"meta":{"has_more":true,"next_cursor":"next"}}`},
+		{name: "canceled", cancel: true},
+		{name: "no paging", body: `{"data":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			client := &http.Client{Transport: ascTestTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if tc.cancel {
+					cancel()
+					return nil, r.Context().Err()
+				}
+				w := httptest.NewRecorder()
+				_, _ = w.WriteString(strings.ReplaceAll(tc.body, "%d", strconv.Itoa(calls)))
+				return w.Result(), nil
+			})}
+			result := (dupeSearcher{cfg: keyed, http: client}).Search(ctx, subject)
+			switch tc.name {
+			case "page limit":
+				evidence := result.SearchEvidence()
+				if calls != maxSearchPages || len(result.Entries()) != maxSearchPages || evidence.Complete || len(evidence.Warnings) == 0 {
+					t.Fatalf("calls=%d entries=%d evidence=%+v", calls, len(result.Entries()), evidence)
+				}
+			case "canceled":
+				if calls != 1 || !errors.Is(result.Cause(), context.Canceled) {
+					t.Fatalf("calls=%d cause=%v", calls, result.Cause())
+				}
+			default:
+				if result.Code() != dupe.FailureResponseParse {
+					t.Fatalf("a page without paging data = %s", result.Code())
+				}
+			}
+		})
 	}
 }

@@ -57,7 +57,7 @@ const (
 type apiSearchPage struct {
 	Rows []apiSearchRow `json:"data"`
 	Meta struct {
-		HasMore    bool   `json:"has_more"`
+		HasMore    *bool  `json:"has_more"`
 		NextCursor string `json:"next_cursor"`
 	} `json:"meta"`
 }
@@ -113,7 +113,7 @@ func (h dupeSearcher) searchAPI(ctx context.Context, meta api.DuplicateSubject, 
 			entries = append(entries, row.entry())
 		}
 		evidence.Pages = page
-		if !result.Meta.HasMore {
+		if !*result.Meta.HasMore {
 			evidence.Complete = true
 			break
 		}
@@ -197,7 +197,8 @@ func (h dupeSearcher) readAPIPage(ctx context.Context, key string, params url.Va
 	if err != nil {
 		return apiSearchPage{}, dupe.Failed(dupe.FailureRequest, "ASC search response could not be read", err), false
 	}
-	if len(body) > maxAPIPageBytes || json.Unmarshal(body, &result) != nil || result.Rows == nil {
+	// Completeness needs the listing's own word that nothing is left.
+	if len(body) > maxAPIPageBytes || json.Unmarshal(body, &result) != nil || result.Rows == nil || result.Meta.HasMore == nil {
 		return apiSearchPage{}, dupe.Failed(dupe.FailureResponseParse, "ASC search returned an unexpected response", nil), false
 	}
 	for _, row := range result.Rows {
