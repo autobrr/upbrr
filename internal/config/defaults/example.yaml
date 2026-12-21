@@ -154,8 +154,8 @@ trackers:
     password: ""
     announce_url: ""
   ASC:
-    # Set an integration key (ASC: Configurações > Integrações) to use the ASC API for auth checks,
-    # duplicate search and uploads. Without a key, they use an imported ASC session.
+    # Required: the integration key from ASC (Configurações > Integrações). Auth checks, duplicate
+    # search and uploads use the ASC API.
     api_key: ""
     link_dir_name: ""
     uploader_status: false

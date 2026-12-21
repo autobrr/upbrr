@@ -18,11 +18,6 @@ func TestRequiredQuestionnaireFailuresRemainActionable(t *testing.T) {
 		answers map[string]string
 	}{
 		{
-			tracker: "ASC",
-			rules:   []string{"required_overview", "required_genre"},
-			answers: map[string]string{"overview": "Example overview", "genre": "Drama"},
-		},
-		{
 			tracker: "BT",
 			rules:   []string{"required_overview", "required_tags"},
 			answers: map[string]string{"overview": "Example overview", "tags": "Drama"},
