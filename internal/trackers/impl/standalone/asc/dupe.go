@@ -202,17 +202,30 @@ func (h dupeSearcher) searchAPI(ctx context.Context, meta api.DuplicateSubject, 
 	return dupe.ResolvedWithSearch(entries, nil, evidence)
 }
 
+// apiSearchParams sends every known code: ASC finds the work by any of them.
 func apiSearchParams(meta api.DuplicateSubject) (url.Values, dupe.WorkScope) {
+	params := url.Values{}
 	if imdbID := resolveASCIMDb(meta); imdbID != "" {
-		return url.Values{"imdb": {imdbID}}, dupe.WorkScopeProviderID
+		params.Set("imdb", imdbID)
 	}
-	if meta.Identity.TMDBID > 0 {
-		// TMDB numbers films and series apart, so the category keeps the other kind out.
-		category := categorySeries
-		if meta.Identity.Category == api.CanonicalCategoryMovie {
-			category = categoryMovie
+	category := ""
+	switch meta.Identity.Category {
+	case api.CanonicalCategoryMovie:
+		category = categoryMovie
+	case api.CanonicalCategoryTV:
+		category = categorySeries
+		if meta.Identity.TVDBID > 0 {
+			params.Set("tvdb", strconv.Itoa(meta.Identity.TVDBID))
 		}
-		return url.Values{"tmdb": {strconv.Itoa(meta.Identity.TMDBID)}, "categories[]": {category}}, dupe.WorkScopeProviderID
+	case api.CanonicalCategoryUnknown:
+	}
+	if meta.Identity.TMDBID > 0 && category != "" {
+		// TMDB numbers films and series apart, so the category keeps the other kind out.
+		params.Set("tmdb", strconv.Itoa(meta.Identity.TMDBID))
+		params.Set("categories[]", category)
+	}
+	if len(params) > 0 {
+		return params, dupe.WorkScopeProviderID
 	}
 	if title := resolveASCTitle(meta); meta.Anime && title != "" {
 		return url.Values{"q": {title}}, dupe.WorkScopeTitle
@@ -228,6 +241,7 @@ func (h dupeSearcher) readAPIPage(ctx context.Context, key string, params url.Va
 	req.Header = apiHeaders(key)
 	dupe.TraceSearchRequest(h.logger, "ASC", req.Method, apiSearchPath, map[string]any{
 		"imdb":         params.Get("imdb"),
+		"tvdb":         params.Get("tvdb"),
 		"tmdb":         params.Get("tmdb"),
 		"categories[]": params["categories[]"],
 		"q":            params.Get("q"),

@@ -354,13 +354,20 @@ func TestASCSearchUsesIntegrationAPI(t *testing.T) {
 		status  int
 	}{
 		{
-			name: "imdb",
+			// ASC finds the work by any of the codes sent together.
+			name: "series codes",
 			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{
 				Category: api.CanonicalCategoryTV,
 				IMDBID:   1234567,
 				TMDBID:   99,
+				TVDBID:   77,
 			}},
-			want:  url.Values{"imdb": {"tt1234567"}},
+			want: url.Values{
+				"imdb":         {"tt1234567"},
+				"tvdb":         {"77"},
+				"tmdb":         {"99"},
+				"categories[]": {categorySeries},
+			},
 			scope: dupe.WorkScopeProviderID,
 			pages: 2,
 		},
@@ -372,11 +379,15 @@ func TestASCSearchUsesIntegrationAPI(t *testing.T) {
 			pages:   1,
 		},
 		{
-			name:    "tmdb film",
-			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryMovie, TMDBID: 99}},
-			want:    url.Values{"tmdb": {"99"}, "categories[]": {categoryMovie}},
-			scope:   dupe.WorkScopeProviderID,
-			pages:   1,
+			name: "film codes",
+			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{
+				Category: api.CanonicalCategoryMovie,
+				TMDBID:   99,
+				TVDBID:   77,
+			}},
+			want:  url.Values{"tmdb": {"99"}, "categories[]": {categoryMovie}},
+			scope: dupe.WorkScopeProviderID,
+			pages: 1,
 		},
 		{
 			name:    "anime title",
@@ -406,10 +417,11 @@ func TestASCSearchUsesIntegrationAPI(t *testing.T) {
 				if query.Get("include") != "files" || query.Get("per_page") != "100" || query.Get("cursor") != map[bool]string{true: "", false: "next-1"}[calls == 1] {
 					t.Errorf("request %d has include=%q per_page=%q cursor=%q", calls, query.Get("include"), query.Get("per_page"), query.Get("cursor"))
 				}
-				for key, values := range tc.want {
-					if !slices.Equal(query[key], values) {
-						t.Errorf("request %d %s = %v, want %v", calls, key, query[key], values)
-					}
+				for _, key := range []string{"include", "per_page", "cursor"} {
+					query.Del(key)
+				}
+				if query.Encode() != tc.want.Encode() {
+					t.Errorf("request %d filters = %s, want %s", calls, query.Encode(), tc.want.Encode())
 				}
 				w := httptest.NewRecorder()
 				if tc.status != 0 {

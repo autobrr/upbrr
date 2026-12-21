@@ -14,13 +14,10 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-// Category IDs from the upload page `categories` prop. Anime uploads must use
-// the matching leaf category.
+// Category IDs from the upload page `categories` prop.
 const (
-	categoryMovie       = "4"
-	categorySeries      = "3"
-	categoryAnimeMovie  = "59"
-	categoryAnimeSeries = "61"
+	categoryMovie  = "4"
+	categorySeries = "3"
 )
 
 // Subtitle values from the upload page `subtitles` prop.
@@ -40,21 +37,16 @@ const (
 
 const containerOther = "103"
 
+// resolveCategoryID returns Filmes or Séries. ASC folded its anime categories
+// into them, and the work's own genre marks a release as anime.
 func resolveCategoryID(meta api.UploadSubject) string {
-	category := categoryOf(meta)
-	if category != "MOVIE" && category != "TV" {
-		return ""
-	}
-	tv := category == "TV"
-	switch {
-	case meta.Anime && tv:
-		return categoryAnimeSeries
-	case meta.Anime:
-		return categoryAnimeMovie
-	case tv:
+	switch categoryOf(meta) {
+	case "MOVIE":
+		return categoryMovie
+	case "TV":
 		return categorySeries
 	default:
-		return categoryMovie
+		return ""
 	}
 }
 

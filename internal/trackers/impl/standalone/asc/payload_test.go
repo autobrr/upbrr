@@ -35,7 +35,7 @@ func TestASCMigratedUploadPayload(t *testing.T) {
 		t.Fatalf("attribute IDs = %v, want %v", fields["attribute_ids[]"], wantAttributes)
 	}
 	for k, want := range map[string]string{
-		"category_id": "61",
+		"category_id": "3",
 		"anonymous":   "1",
 		"subtitle":    "embedded",
 		"name":        "Synthetic release",
@@ -69,6 +69,13 @@ func TestASCAPIUploadProviderFallback(t *testing.T) {
 		if got := apiUploadFields(meta, payload)["tmdb_code"]; !slices.Equal(got, []string{tc.want}) {
 			t.Errorf("%s anime=%t TMDB fallback = %v, want [%s]", tc.category, tc.anime, got, tc.want)
 		}
+	}
+	flags := apiUploadFields(api.UploadSubject{PersonalRelease: true, Internal: true}, payload)
+	if !slices.Equal(flags["personal_release"], []string{"1"}) || !slices.Equal(flags["internal"], []string{"1"}) {
+		t.Errorf("personal and internal releases must be marked, got %v", flags)
+	}
+	if plain := apiUploadFields(api.UploadSubject{}, payload); len(plain["personal_release"]) != 0 || len(plain["internal"]) != 0 {
+		t.Errorf("an ordinary release must not be marked, got %v", plain)
 	}
 	withIMDb := uploadPayload{fields: map[string]string{"imdb_id": "tt1234567"}}
 	fields := apiUploadFields(api.UploadSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryMovie, TMDBID: 123456}}, withIMDb)

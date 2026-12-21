@@ -119,5 +119,8 @@ func apiUploadFields(meta api.UploadSubject, payload uploadPayload) map[string][
 	if meta.PersonalRelease {
 		fields["personal_release"] = []string{"1"}
 	}
+	if meta.Internal {
+		fields["internal"] = []string{"1"}
+	}
 	return fields
 }

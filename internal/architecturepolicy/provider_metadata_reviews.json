@@ -292,8 +292,8 @@
     "sha256": "90cc85bc62dce7ab8db85143cd26abf8d9441b43b10696534547a81b10caaaec"
   },
   "internal/trackers/impl/standalone/asc/dupe.go:apiSearchParams": {
-    "reason": "Selects the API listing by the finalized IMDb ID, then the finalized TMDB ID within the canonical category, then the existing effective anime title helper. It adds no provider fallback, and manual title overrides and clears retain authority.",
-    "sha256": "0e4b597bd8cc3f043bd05259d6b71be8a6e405e93a1b78a57c1bc04c2059759f"
+    "reason": "Sends every finalized code ASC accepts: the IMDb ID, the TVDB ID for series and the TMDB ID within the canonical category, which ASC matches as alternatives. Without a code, it uses the existing effective anime title helper. It adds no provider fallback, and manual title overrides and clears retain authority.",
+    "sha256": "3b00b0dbac134b89598b029fada618945bf334754e7a211bcab79cc52601b1a2"
   },
   "internal/trackers/impl/standalone/asc/dupe.go:buildASCSearchURL": {
     "reason": "Encodes the resolved query and page without selecting metadata or introducing fallbacks.",
