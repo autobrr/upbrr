@@ -87,7 +87,10 @@ func testConnection(ctx context.Context, input trackers.ConnectionProbeInput, cl
 		return testAPIKey(ctx, client, key)
 	}
 	if len(input.Cookies) == 0 {
-		return api.ConnectionTestResult{Code: "missing_configuration", Message: "Import a current ASC session cookie before testing."}
+		return api.ConnectionTestResult{
+			Code:    "missing_configuration",
+			Message: "Enter an ASC integration key or import a current ASC session cookie before testing.",
+		}
 	}
 	page, failure := readPageData(ctx, client, input.Cookies, siteURL+"/dashboard")
 	if failure.Code != "" {

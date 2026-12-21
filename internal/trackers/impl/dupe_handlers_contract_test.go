@@ -91,9 +91,6 @@ func TestSiteHandlersSearch(t *testing.T) {
 				EpisodeInt: 2,
 				SourcePath: "x",
 			},
-			setup: func(t *testing.T, _ string, dbPath string) {
-				writeTextCookie(t, dbPath, "ASC", "amigos-share.club")
-			},
 			handler: func(cfg config.Config, client *http.Client) dupe.Adapter {
 				return dupe.NewAdapter(ascimpl.New(), "ASC", cfg, client, api.NopLogger{})
 			},
@@ -524,8 +521,9 @@ func TestSiteHandlersSearch(t *testing.T) {
 					_, _ = w.Write([]byte(`{"data":[],"links":{"next":null}}`))
 					return
 				case "ASC":
-					if r.URL.Path == "/torrents" && r.URL.Query().Get("q") == "tt1234567" {
-						_, _ = w.Write([]byte(`<script data-page="app" type="application/json">{"props":{"torrents":{"current_page":1,"last_page":1,"data":[]}}}</script>`))
+					// The configured integration key selects the API listing.
+					if r.URL.Path == "/api/v1/torrents" && r.URL.Query().Get("imdb") == "tt1234567" && r.Header.Get("Authorization") == "Bearer api-key" {
+						_, _ = w.Write([]byte(`{"data":[],"meta":{"has_more":false,"next_cursor":null}}`))
 						return
 					}
 				case "BT":

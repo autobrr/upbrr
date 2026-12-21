@@ -50,7 +50,11 @@ type dupeSearcher struct {
 }
 
 func newDuplicateAdapter(deps dupe.Dependencies) dupe.Adapter {
-	return &dupeSearcher{cfg: deps.BoundConfig(), http: deps.HTTPClient(), logger: deps.Logger()}
+	return &dupeSearcher{
+		cfg:    deps.BoundConfig(),
+		http:   deps.HTTPClient(),
+		logger: deps.Logger(),
+	}
 }
 
 func (h dupeSearcher) Search(ctx context.Context, meta api.DuplicateSubject) dupe.AdapterResult {

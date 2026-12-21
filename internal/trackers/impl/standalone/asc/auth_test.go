@@ -71,10 +71,10 @@ func TestASCConnectionChecksIntegrationKey(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{name: "accepted", status: http.StatusOK, body: `{"data":{"id":7,"name":"Synthetic"}}`, want: "success"},
-		{name: "unknown key", status: http.StatusUnauthorized, want: "authentication_required"},
-		{name: "requirements not met", status: http.StatusForbidden, want: "authentication_required"},
-		{name: "no account", status: http.StatusOK, body: `{"data":{}}`, want: "unexpected_response"},
+		{"accepted", http.StatusOK, `{"data":{"id":7,"name":"Synthetic"}}`, "success"},
+		{"unknown key", http.StatusUnauthorized, "", "authentication_required"},
+		{"requirements not met", http.StatusForbidden, "", "authentication_required"},
+		{"no account", http.StatusOK, `{"data":{}}`, "unexpected_response"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

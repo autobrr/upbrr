@@ -16,7 +16,11 @@ import (
 // Profile returns ASC identity, preparation, dupe, auth, and policy behavior.
 func Profile() standalone.Profile {
 	return standalone.Profile{
-		ConnectionProbe:           trackers.ConnectionProbe{Test: testConnection, DraftConfig: trackers.APIKeyProbeConfig, StoredCookies: true},
+		ConnectionProbe: trackers.ConnectionProbe{
+			Test:          testConnection,
+			DraftConfig:   trackers.APIKeyProbeConfig,
+			StoredCookies: true,
+		},
 		Name:                      "ASC",
 		BaseURL:                   siteURL,
 		DescriptionGroup:          "asc",

@@ -291,13 +291,17 @@
     "reason": "The preview passes synthetic prepared fields, including TV seasons, directly to the production composer.",
     "sha256": "90cc85bc62dce7ab8db85143cd26abf8d9441b43b10696534547a81b10caaaec"
   },
+  "internal/trackers/impl/standalone/asc/dupe.go:apiSearchParams": {
+    "reason": "Selects the API listing by the finalized IMDb ID, then the finalized TMDB ID within the canonical category, then the existing effective anime title helper. It adds no provider fallback, and manual title overrides and clears retain authority.",
+    "sha256": "0e4b597bd8cc3f043bd05259d6b71be8a6e405e93a1b78a57c1bc04c2059759f"
+  },
   "internal/trackers/impl/standalone/asc/dupe.go:buildASCSearchURL": {
     "reason": "Encodes the resolved query and page without selecting metadata or introducing fallbacks.",
     "sha256": "c7021d6a3dede7db3607026b7581811e23f30205a0d67b8aaa895f69b1f21012"
   },
   "internal/trackers/impl/standalone/asc/dupe.go:dupeSearcher.Search": {
-    "reason": "The migrated listing uses the resolved IMDb ID for non-anime and the existing effective title helper for anime. Manual title overrides and clears retain authority.",
-    "sha256": "85c9b2e10f05024d7cadbbe2b938b5ee728e5f8ee347b21ed5da53f7f04e195c"
+    "reason": "Without an integration key, the migrated listing uses the resolved IMDb ID for non-anime and the existing effective title helper for anime. With a key, it delegates to the API listing. Manual title overrides and clears retain authority.",
+    "sha256": "cd79091a2240931a24ec6595248700ec5a9ed7323c328aad976f7a126feb84a9"
   },
   "internal/trackers/impl/standalone/asc/dupe.go:resolveASCTitle": {
     "reason": "Finalized/manual title precedence remains intact; missing titles never fall back to the local source path.",
@@ -352,16 +356,16 @@
     "sha256": "c31c114245d785d79ff5c2f0b1e48b2d51355ada74ac0dc51a183b6676834a0c"
   },
   "internal/trackers/impl/standalone/asc/payload.go:buildPayload": {
-    "reason": "The migrated form uses the same finalized year, provider identity and explicit questionnaire answer precedence as ASC metadata helpers.",
-    "sha256": "d69a762ad991f19dee099fff6a71075d702d7ce31af60749fb3cfcaa99ecfa1a"
+    "reason": "The migrated form uses the same finalized year, provider identity and explicit questionnaire answer precedence as ASC metadata helpers. Genre options keep only the browser IDs.",
+    "sha256": "0da7f1b7bd8fe8d9d989c7ab3450a139d2d884436e92f0e010985a93aa6af2d6"
   },
   "internal/trackers/impl/standalone/asc/profile.go:Profile": {
-    "reason": "Preserves localized TV season collection and description defaults with the migrated session and local screenshot policy.",
-    "sha256": "0bd0ab3c3f672106d4d68036ee741078b87beb80b817fee29f357f971d59642d"
+    "reason": "Preserves localized TV season collection and description defaults with the migrated session and local screenshot policy. Auth requirements follow integration-key presence only.",
+    "sha256": "3be759709cc7989479874e31ceeb603258c78c471620c9a218779ba6a650515f"
   },
   "internal/trackers/impl/standalone/asc/questionnaire.go:buildQuestionnaire": {
-    "reason": "Retains answered controls and displays the same resolved values as upload. API uploads request genre correction when the resolved genres have no API representation. Nonempty questionnaire answers and manual genres preserve their existing precedence.",
-    "sha256": "d2556f85e77609474be46f421a240754fb4ce92163eadd3880e891b9c2e60172"
+    "reason": "Retains answered controls and displays the same resolved values as upload. API uploads ask nothing because ASC takes the synopsis and genres from the linked work. Nonempty questionnaire answers and manual genres preserve their existing precedence.",
+    "sha256": "7f3e390d778a4832e8a3d1473ace8a9e0c72abe9de71148412780ef7bd7716c7"
   },
   "internal/trackers/impl/standalone/asc/taxonomy.go:resolveAudio": {
     "reason": "Language-identity review: finalized language comparisons preserve manual values and explicit clears; existing provider priority, source guards, work-origin country taxonomy and naming overrides remain unchanged. Existing precedence and source-bound language tests cover these boundaries.",
@@ -372,16 +376,16 @@
     "sha256": "90cd0b8f664d84b0c0f009a4d80f3e9781ed7a23a591be84a946d4b2fe6d8d8a"
   },
   "internal/trackers/impl/standalone/asc/upload.go:prepareUpload": {
-    "reason": "Shares the tracker questionnaire with dry-run preview and passes the prepared API fields to validation. Upload mode preserves the existing description, poster, and questionnaire precedence.",
-    "sha256": "2b17ec55a70bc19a4d98a265707350aa1141391f6e838f1a410336951960fd6e"
+    "reason": "Shares the tracker questionnaire with dry-run preview and passes the prepared API fields to validation. API uploads skip the session and send the cover only when a poster resolves. Upload mode preserves the existing description, poster, and questionnaire precedence.",
+    "sha256": "4e31574ed1dbb0bce772bf205d2460abb2a28ed1e2d2c5f94dc4b89fb8d2b869"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validatePayloadFields": {
-    "reason": "Validates prepared API identity and genre fields after existing browser payload rules. Validation consumes resolved values and preserves provider and manual overview precedence.",
-    "sha256": "a5c9ac538f3639176fad9bafd2ee45fc908f232e0201023c1f9f256af608fdce"
+    "reason": "Browser payloads keep their existing rules. API payloads check only the prepared provider ID, description, MediaInfo and screenshots. Validation consumes resolved values and preserves provider and manual overview precedence.",
+    "sha256": "fadd129f7da6341ad845001725018d86268c22b2225c20d37fa244d51f54ee37"
   },
   "internal/trackers/impl/standalone/asc/validation.go:validationPolicy": {
-    "reason": "Checks the finalized provider identity for API uploads using key presence only. Existing rules preserve explicit questionnaire and manual metadata precedence.",
-    "sha256": "02209cc747742437331a4b39d47052a14b299c4db2a81b57400eb54f4be5e9f0"
+    "reason": "Checks the finalized provider identity using key presence only. API uploads require the IMDb or TMDB ID and skip poster, genre, overview and quality, which ASC reads from the work and MediaInfo. Browser rules preserve explicit questionnaire and manual metadata precedence.",
+    "sha256": "f6afbadf224331c314f94330661c169bf8113d1a9bc7e62aaf3fc7dc7a713eca"
   },
   "internal/trackers/impl/standalone/bhd/name.go:applyBHDNameQualifiers": {
     "reason": "Provider alternate titles retain literal movie year qualifiers. TV comparisons use the finalized year, and manual year and alternate title precedence still run through the reviewed helpers.",

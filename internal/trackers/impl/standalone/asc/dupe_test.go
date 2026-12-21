@@ -354,11 +354,15 @@ func TestASCSearchUsesIntegrationAPI(t *testing.T) {
 		status  int
 	}{
 		{
-			name:    "imdb",
-			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV, IMDBID: 1234567, TMDBID: 99}},
-			want:    url.Values{"imdb": {"tt1234567"}},
-			scope:   dupe.WorkScopeProviderID,
-			pages:   2,
+			name: "imdb",
+			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{
+				Category: api.CanonicalCategoryTV,
+				IMDBID:   1234567,
+				TMDBID:   99,
+			}},
+			want:  url.Values{"imdb": {"tt1234567"}},
+			scope: dupe.WorkScopeProviderID,
+			pages: 2,
 		},
 		{
 			name:    "tmdb series",
