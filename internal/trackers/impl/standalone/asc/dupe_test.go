@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -326,6 +329,127 @@ func TestASCConnectionChecksImportedSession(t *testing.T) {
 			}
 			if got := testConnection(t.Context(), input, client); got.Code != tc.want {
 				t.Fatalf("connection check = %q (%s), want %q", got.Code, got.Message, tc.want)
+			}
+		})
+	}
+}
+
+type ascTraceLogger struct {
+	api.NopLogger
+	trace []string
+}
+
+func (l *ascTraceLogger) Tracef(format string, args ...any) {
+	l.trace = append(l.trace, fmt.Sprintf(format, args...))
+}
+
+func TestASCSearchUsesIntegrationAPI(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		subject api.DuplicateSubject
+		want    url.Values
+		scope   dupe.WorkScope
+		pages   int
+		status  int
+	}{
+		{
+			name:    "imdb",
+			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV, IMDBID: 1234567, TMDBID: 99}},
+			want:    url.Values{"imdb": {"tt1234567"}},
+			scope:   dupe.WorkScopeProviderID,
+			pages:   2,
+		},
+		{
+			name:    "tmdb series",
+			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV, TMDBID: 99}},
+			want:    url.Values{"tmdb": {"99"}, "categories[]": {categorySeries}},
+			scope:   dupe.WorkScopeProviderID,
+			pages:   1,
+		},
+		{
+			name:    "tmdb film",
+			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryMovie, TMDBID: 99}},
+			want:    url.Values{"tmdb": {"99"}, "categories[]": {categoryMovie}},
+			scope:   dupe.WorkScopeProviderID,
+			pages:   1,
+		},
+		{
+			name:    "anime title",
+			subject: api.DuplicateSubject{Anime: true, Release: api.ReleaseInfo{Title: "Synthetic Anime"}},
+			want:    url.Values{"q": {"Synthetic Anime"}},
+			scope:   dupe.WorkScopeTitle,
+			pages:   1,
+		},
+		{
+			name:    "rejected key",
+			subject: api.DuplicateSubject{Identity: api.ExternalIdentity{IMDBID: 1234567}},
+			want:    url.Values{"imdb": {"tt1234567"}},
+			pages:   1,
+			status:  http.StatusForbidden,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			client := &http.Client{Transport: ascTestTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				query := r.URL.Query()
+				if r.Method != http.MethodGet || r.URL.Host != siteHost || r.URL.Path != "/api/v1/torrents" ||
+					r.Header.Get("Authorization") != "Bearer synthetic-key" || r.Header.Get("Cookie") != "" {
+					t.Fatalf("unexpected search request: %s %s", r.Method, r.URL.Path)
+				}
+				if query.Get("include") != "files" || query.Get("per_page") != "100" || query.Get("cursor") != map[bool]string{true: "", false: "next-1"}[calls == 1] {
+					t.Errorf("request %d has include=%q per_page=%q cursor=%q", calls, query.Get("include"), query.Get("per_page"), query.Get("cursor"))
+				}
+				for key, values := range tc.want {
+					if !slices.Equal(query[key], values) {
+						t.Errorf("request %d %s = %v, want %v", calls, key, query[key], values)
+					}
+				}
+				w := httptest.NewRecorder()
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					return w.Result(), nil
+				}
+				next := "null"
+				if calls < tc.pages {
+					next = fmt.Sprintf("%q", fmt.Sprintf("next-%d", calls))
+				}
+				_, _ = fmt.Fprintf(w, `{"data":[{"id":%d,"name":"Série Sintética","title":"Synthetic.Series.S02E03.DUAL.2160p.WEB-DL-GRP",
+					"resolution":"2160p","size":1024,"num_files":2,"internal":true,
+					"files":[{"path":"Synthetic.Series.S02E03.2160p.WEB-DL-GRP.mkv","size":1000},{"path":"Synthetic.nfo","size":24}]}],
+					"meta":{"has_more":%t,"next_cursor":%s}}`, calls, calls < tc.pages, next)
+				return w.Result(), nil
+			})}
+			logger := &ascTraceLogger{}
+			result := (dupeSearcher{
+				cfg: config.Config{
+					MainSettings: config.MainSettingsConfig{DBPath: filepath.Join(t.TempDir(), "upbrr.db")},
+					Trackers:     config.TrackersConfig{Trackers: map[string]config.TrackerConfig{"ASC": {APIKey: "synthetic-key"}}},
+				},
+				http:   client,
+				logger: logger,
+			}).Search(t.Context(), tc.subject)
+			if len(logger.trace) != calls || slices.ContainsFunc(logger.trace, func(line string) bool { return strings.Contains(line, "synthetic-key") }) {
+				t.Errorf("trace must log each request without the key: %q", logger.trace)
+			}
+			if tc.status != 0 {
+				if result.Code() != dupe.NotRunMissingCredentials {
+					t.Fatalf("rejected key outcome = %s", result.Code())
+				}
+				return
+			}
+			entries, evidence := result.Entries(), result.SearchEvidence()
+			if calls != tc.pages || len(entries) != tc.pages || evidence.Pages != tc.pages || !evidence.Complete ||
+				evidence.EffectiveComplete() == (tc.scope == dupe.WorkScopeTitle) || evidence.WorkScope != tc.scope {
+				t.Fatalf("calls=%d entries=%d evidence=%+v outcome=%s", calls, len(entries), evidence, result.Code())
+			}
+			entry := entries[0]
+			if entry.Name != "Synthetic.Series.S02E03.DUAL.2160p.WEB-DL-GRP" || !entry.DisplayNameOnly || entry.Res != "2160p" ||
+				entry.Link != siteURL+"/torrents/1" || !entry.Internal || entry.SizeBytes != 1024 || entry.FileCount != 2 ||
+				!slices.Equal(entry.Files, []string{"Synthetic.Series.S02E03.2160p.WEB-DL-GRP.mkv", "Synthetic.nfo"}) {
+				t.Fatalf("unexpected duplicate entry: %+v", entry)
 			}
 		})
 	}
