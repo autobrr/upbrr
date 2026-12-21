@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/autobrr/go-torrent/bencode"
 	"github.com/autobrr/go-torrent/metainfo"
 
 	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
@@ -67,7 +68,7 @@ func TestSubmitASCAPI(t *testing.T) {
 				}
 				form := req.MultipartForm
 				if len(form.File["torrent"]) != 1 || len(form.File[apiScreenshotField]) != 2 ||
-					len(form.Value[apiGenreField]) != 1 || len(form.Value[screenshotField]) != 0 {
+					len(form.Value["imdb_id"]) != 1 {
 					return nil, errors.New("unexpected API payload")
 				}
 				headers := make(http.Header)
@@ -90,7 +91,7 @@ func TestSubmitASCAPI(t *testing.T) {
 				{FileName: "second.png", Content: []byte("second")},
 			}
 			path := filepath.Join(t.TempDir(), "registered.torrent")
-			summary, err := submitASCAPI(t.Context(), client, "synthetic-key", map[string][]string{apiGenreField: {"Drama"}}, files, screens, path)
+			summary, err := submitASCAPI(t.Context(), client, "synthetic-key", map[string][]string{"imdb_id": {"tt1234567"}}, files, screens, path)
 			if got := submission.OutcomeOf(err); got != tc.want {
 				t.Fatalf("outcome %v != %v: %v", got, tc.want, err)
 			}
@@ -120,4 +121,27 @@ func TestSubmitASCAPI(t *testing.T) {
 			}
 		})
 	}
+}
+
+func ascProtocolTorrent(t *testing.T, root, source string, files ...metainfo.FileInfo) []byte {
+	t.Helper()
+	info := metainfo.Info{
+		Name:        root,
+		Source:      source,
+		PieceLength: 4,
+		Pieces:      make([]byte, metainfo.HashSize),
+		Files:       files,
+	}
+	if len(files) == 0 {
+		info.Length = 2
+	}
+	encoded, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload bytes.Buffer
+	if err := (&metainfo.MetaInfo{InfoBytes: encoded}).Write(&payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload.Bytes()
 }

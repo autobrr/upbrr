@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/autobrr/upbrr/internal/languageutil"
 	"github.com/autobrr/upbrr/internal/metadata/metautil"
 	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/internal/trackers"
@@ -136,50 +135,11 @@ func resolveGenres(meta api.UploadSubject, answers map[string]string) string {
 	return strings.Join(out, ", ")
 }
 
-func resolveTrailer(meta api.UploadSubject) string {
-	value := ""
-	ptBR := api.ExtractTrackerLocalizedPTBR(meta)
-	if ptBR.TrailerURL != "" {
-		value = ptBR.TrailerURL
-	}
-	if value == "" && meta.ProviderMetadata.TMDB != nil {
-		value = strings.TrimSpace(meta.ProviderMetadata.TMDB.YouTube)
-	}
-	if value == "" {
-		return ""
-	}
-	if strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
-		return value
-	}
-	return "https://www.youtube.com/watch?v=" + value
-}
-
 func resolveIMDbIDText(meta api.UploadSubject) string {
 	if meta.Identity.IMDBID > 0 {
 		return providerid.IMDb(meta.Identity.IMDBID).Prefixed()
 	}
 	return ""
-}
-
-func resolveOriginalLanguage(meta api.UploadSubject) string {
-	provider := ""
-	switch {
-	case meta.ProviderMetadata.TMDB != nil && strings.TrimSpace(meta.ProviderMetadata.TMDB.OriginalLanguage) != "":
-		provider = meta.ProviderMetadata.TMDB.OriginalLanguage
-	case meta.ProviderMetadata.IMDB != nil && strings.TrimSpace(meta.ProviderMetadata.IMDB.OriginalLanguage) != "":
-		provider = meta.ProviderMetadata.IMDB.OriginalLanguage
-	case meta.ProviderMetadata.TVDB != nil && strings.TrimSpace(meta.ProviderMetadata.TVDB.OriginalLanguage) != "":
-		provider = meta.ProviderMetadata.TVDB.OriginalLanguage
-	case meta.ProviderMetadata.TVmaze != nil && strings.TrimSpace(meta.ProviderMetadata.TVmaze.Language) != "":
-		provider = meta.ProviderMetadata.TVmaze.Language
-	}
-	value := trackers.PreferredOriginalLanguage(meta, provider)
-	if meta.EffectiveMetadata.OriginalLanguageProvenance.IsManual() {
-		if normalized := languageutil.NormalizeLanguageCode(value); normalized != "" {
-			return normalized
-		}
-	}
-	return strings.TrimSpace(value)
 }
 
 func resolveRuntime(meta api.UploadSubject) string {

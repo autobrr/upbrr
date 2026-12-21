@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 )
 
 const (
+	ascUploadPath      = "/torrents"
 	ascAPIUploadPath   = "/api/v1/torrents"
 	apiScreenshotField = "screenshots[]"
 )
@@ -63,7 +67,7 @@ func submitASCAPI(
 	if err != nil && !result.BodyComplete {
 		return api.UploadSummary{}, fmt.Errorf("trackers: ASC API submission outcome unknown: %w", err)
 	}
-	if rejection := ascRejection(result, "", fields, attachments); rejection != nil {
+	if rejection := ascRejection(result, fields, attachments); rejection != nil {
 		return api.UploadSummary{}, rejection
 	}
 	// A 200 can repeat the receipt from a prior attempt. Require a positive ID
@@ -105,4 +109,71 @@ func downloadASCAPITorrent(ctx context.Context, client *http.Client, signedURL, 
 		}
 	}
 	return ""
+}
+
+// ascRejection returns a definite rejection, or nil when the outcome is not
+// known to be a rejection.
+func ascRejection(result commonhttp.UploadExecution, fields map[string][]string, files []commonhttp.FileField) error {
+	switch {
+	case !result.BodyComplete:
+		return nil
+	case result.StatusCode == http.StatusUnauthorized:
+		return submission.NewError(submission.Rejected, fmt.Errorf("trackers: ASC rejected the upload (status %d)", result.StatusCode))
+	case result.StatusCode == http.StatusUnprocessableEntity:
+		invalid := ascInvalidFields(result.ProtocolBody, fields, files)
+		if len(invalid) == 0 {
+			return nil
+		}
+		return submission.NewError(submission.Rejected,
+			fmt.Errorf("trackers: ASC rejected the upload (status %d): check %s", result.StatusCode, strings.Join(invalid, ", ")))
+	default:
+		return nil
+	}
+}
+
+func ascInvalidFields(body []byte, fields map[string][]string, files []commonhttp.FileField) []string {
+	var validation struct {
+		Errors map[string][]string `json:"errors"`
+	}
+	if json.Unmarshal(body, &validation) != nil {
+		return nil
+	}
+
+	// Report only fields from the multipart request, never error text or unexpected keys from ASC.
+	invalid := make(map[string]struct{})
+	for key, messages := range validation.Errors {
+		if len(messages) == 0 {
+			continue
+		}
+		field, index, indexed := strings.Cut(key, ".")
+		if indexed {
+			_, repeated := fields[field+"[]"]
+			repeated = repeated || slices.ContainsFunc(files, func(file commonhttp.FileField) bool { return file.FieldName == field+"[]" })
+			if _, err := strconv.ParseUint(index, 10, 64); repeated && err == nil {
+				invalid[field] = struct{}{}
+			}
+			continue
+		}
+		_, scalar := fields[field]
+		_, repeated := fields[field+"[]"]
+		if scalar || repeated || slices.ContainsFunc(files, func(file commonhttp.FileField) bool {
+			return file.FieldName == field || file.FieldName == field+"[]"
+		}) {
+			invalid[strings.TrimSuffix(field, "[]")] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(invalid))
+}
+
+func ascAcceptedUpload(id, registeredPath string) api.UploadSummary {
+	// Client injection requires the exact registered torrent.
+	return api.UploadSummary{
+		Uploaded: 1,
+		UploadedTorrents: []api.UploadedTorrent{{
+			Tracker:     "ASC",
+			TorrentID:   id,
+			TorrentURL:  siteURL + ascUploadPath + "/" + id,
+			TorrentPath: registeredPath,
+		}},
+	}
 }

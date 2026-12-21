@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/trackers"
-	authcontract "github.com/autobrr/upbrr/internal/trackers/auth/contract"
 	"github.com/autobrr/upbrr/internal/trackers/impl/standalone"
 	"github.com/autobrr/upbrr/pkg/api"
 )
@@ -15,7 +14,7 @@ import (
 // Profile returns ASC identity, preparation, dupe, auth, and policy behavior.
 func Profile() standalone.Profile {
 	return standalone.Profile{
-		ConnectionProbe:           trackers.ConnectionProbe{Test: testConnection, StoredCookies: true},
+		ConnectionProbe:           trackers.ConnectionProbe{Test: testConnection, DraftConfig: trackers.APIKeyProbeConfig},
 		Name:                      "ASC",
 		BaseURL:                   siteURL,
 		DescriptionGroup:          "asc",
@@ -26,16 +25,8 @@ func Profile() standalone.Profile {
 		DescriptionDefaultsLayout: descriptionDefaultsLayout,
 		DescriptionSample:         renderDescriptionSample,
 		PrepareUpload:             prepareUpload,
-		ProjectionQuestionnaire:   projectionQuestionnaire,
 		ValidationPolicy:          validationPolicy(),
-		MetadataPolicy: &trackers.TrackerMetadataPolicy{
-			CollectTMDBPTBRSeasons: true,
-			Requirements: []trackers.MetadataRequirement{{
-				Scope:       trackers.MetadataScopeAny,
-				AnyOf:       []trackers.MetadataField{trackers.MetadataFieldGenres},
-				Disposition: api.RuleDispositionStrict,
-			}},
-		},
+		MetadataPolicy:            &trackers.TrackerMetadataPolicy{CollectTMDBPTBRSeasons: true},
 		ReleaseNamePolicy: trackers.NewReleaseNamePolicy("standalone/asc/v4", func(input trackers.ReleaseNameInput) (trackers.ResolvedReleaseNames, error) {
 			uploadName := resolveUploadTitle(input.Subject)
 			if input.RequestedName != nil {
@@ -51,8 +42,14 @@ func Profile() standalone.Profile {
 		UploadArtifactPolicy:  &trackers.UploadArtifactPolicy{Source: sourceFlag, RequireAnnounce: true},
 		AudioPolicy:           &trackers.AudioPolicy{AllowBloat: true},
 		TorrentIdentityPolicy: &trackers.TorrentIdentityPolicy{TrackerURLPatterns: []string{"amigos-share.club"}},
-		AuthCapability:        authcontract.CookieCapability("ASC"),
-		AuthResolver:          resolveAuthSession,
+		AuthCapability: &api.TrackerAuthCapability{
+			TrackerID:      "ASC",
+			DisplayName:    "ASC",
+			AuthKind:       "api_key",
+			RequiresAPIKey: true,
+			Notes:          []string{"Generate the integration key under Configurações > Integrações on ASC."},
+		},
+		AuthResolver: resolveAuthSession,
 	}
 }
 
