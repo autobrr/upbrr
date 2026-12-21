@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	siteHost = "amigos-share.club"
-	siteURL  = "https://" + siteHost
+	siteHost  = "amigos-share.club"
+	siteURL   = "https://" + siteHost
+	apiMePath = "/api/v1/me"
 )
 
 func loadSessionCookies(ctx context.Context, dbPath string) (map[string]string, error) {
@@ -52,7 +53,12 @@ func ascXSRFToken(client *http.Client, target *url.URL) string {
 	return ""
 }
 
-func resolveAuthSession(ctx context.Context, _ config.TrackerConfig, dbPath string, _ api.TrackerAuthLoginRequest) error {
+func resolveAuthSession(ctx context.Context, cfg config.TrackerConfig, dbPath string, _ api.TrackerAuthLoginRequest) error {
+	if key := strings.TrimSpace(cfg.APIKey); key != "" {
+		return authResolution(connectiontest.Run(ctx, func(ctx context.Context, client *http.Client) api.ConnectionTestResult {
+			return testAPIKey(ctx, client, key)
+		}))
+	}
 	cookies, err := loadSessionCookies(ctx, dbPath)
 	if errors.Is(err, cookiepkg.ErrTrackerCookiesNotFound) || (err == nil && len(cookies) == 0) {
 		return &trackers.AuthResolutionError{Reason: "ASC cookies missing", AuthRequired: true}
@@ -60,9 +66,12 @@ func resolveAuthSession(ctx context.Context, _ config.TrackerConfig, dbPath stri
 	if err != nil {
 		return errors.Join(&trackers.AuthResolutionError{Reason: "could not read ASC cookies", Transient: true}, err)
 	}
-	result := connectiontest.Run(ctx, func(ctx context.Context, client *http.Client) api.ConnectionTestResult {
+	return authResolution(connectiontest.Run(ctx, func(ctx context.Context, client *http.Client) api.ConnectionTestResult {
 		return testConnection(ctx, trackers.ConnectionProbeInput{Cookies: cookies}, client)
-	})
+	}))
+}
+
+func authResolution(result api.ConnectionTestResult) error {
 	switch result.Code {
 	case "success":
 		return nil
@@ -74,6 +83,9 @@ func resolveAuthSession(ctx context.Context, _ config.TrackerConfig, dbPath stri
 }
 
 func testConnection(ctx context.Context, input trackers.ConnectionProbeInput, client *http.Client) api.ConnectionTestResult {
+	if key := strings.TrimSpace(input.Config.APIKey); key != "" {
+		return testAPIKey(ctx, client, key)
+	}
 	if len(input.Cookies) == 0 {
 		return api.ConnectionTestResult{Code: "missing_configuration", Message: "Import a current ASC session cookie before testing."}
 	}
@@ -101,6 +113,39 @@ func testConnection(ctx context.Context, input trackers.ConnectionProbeInput, cl
 		return connectiontest.UnexpectedResponse()
 	}
 	return api.ConnectionTestResult{Code: "success", Message: "ASC returned its authenticated dashboard."}
+}
+
+// testAPIKey reads the key's own account. A 403 means the account no longer
+// meets the key's requirements, such as two-factor authentication.
+func testAPIKey(ctx context.Context, client *http.Client, key string) api.ConnectionTestResult {
+	body, failure := connectiontest.Request(ctx, client, http.MethodGet, siteURL+apiMePath, nil, apiHeaders(key))
+	switch failure.Code {
+	case "":
+	case "authentication_required", "access_denied":
+		return api.ConnectionTestResult{
+			Code:    "authentication_required",
+			Message: "ASC refused the integration key. Check it and its requirements under Configurações > Integrações.",
+		}
+	default:
+		return failure
+	}
+	var payload struct {
+		Data struct {
+			ID int `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || payload.Data.ID <= 0 {
+		return connectiontest.UnexpectedResponse()
+	}
+	return api.ConnectionTestResult{Code: "success", Message: "ASC accepted the integration key."}
+}
+
+func apiHeaders(key string) http.Header {
+	return http.Header{
+		"Accept":        {"application/json"},
+		"Authorization": {"Bearer " + key},
+		"User-Agent":    {userAgent},
+	}
 }
 
 func readPageData(ctx context.Context, client *http.Client, cookies map[string]string, endpoint string) (string, api.ConnectionTestResult) {
