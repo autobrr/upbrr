@@ -55,16 +55,25 @@ func TestASCMigratedUploadPayload(t *testing.T) {
 func TestASCAPIUploadProviderFallback(t *testing.T) {
 	t.Parallel()
 
-	meta := api.UploadSubject{
-		Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV, TMDBID: 123456},
-	}
 	payload := uploadPayload{fields: map[string]string{}}
-	if got := apiUploadFields(meta, payload)["tmdb_code"]; len(got) != 0 {
-		t.Errorf("non-anime without IMDb can never upload, but got TMDB fallback %v", got)
+	for _, tc := range []struct {
+		category api.CanonicalCategory
+		anime    bool
+		want     string
+	}{
+		{api.CanonicalCategoryTV, false, "tv/123456"},
+		{api.CanonicalCategoryMovie, false, "movie/123456"},
+		{api.CanonicalCategoryTV, true, "tv/123456"},
+	} {
+		meta := api.UploadSubject{Anime: tc.anime, Identity: api.ExternalIdentity{Category: tc.category, TMDBID: 123456}}
+		if got := apiUploadFields(meta, payload)["tmdb_code"]; !slices.Equal(got, []string{tc.want}) {
+			t.Errorf("%s anime=%t TMDB fallback = %v, want [%s]", tc.category, tc.anime, got, tc.want)
+		}
 	}
-	meta.Anime = true
-	if got := apiUploadFields(meta, payload)["tmdb_code"]; !slices.Equal(got, []string{"tv/123456"}) {
-		t.Errorf("anime TMDB fallback = %v, want [tv/123456]", got)
+	withIMDb := uploadPayload{fields: map[string]string{"imdb_id": "tt1234567"}}
+	fields := apiUploadFields(api.UploadSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryMovie, TMDBID: 123456}}, withIMDb)
+	if !slices.Equal(fields["imdb_id"], []string{"tt1234567"}) || len(fields["tmdb_code"]) != 0 {
+		t.Errorf("IMDb must take precedence over TMDB, got %v", fields)
 	}
 }
 

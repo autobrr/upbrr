@@ -37,6 +37,10 @@ func validationPolicy() trackers.ValidationPolicyBinding {
 					api.RuleDispositionStrict,
 				))
 			}
+			if subject.HasAPIKey {
+				// ASC reads these from the MediaInfo report and the linked work.
+				return failures, nil
+			}
 			if strings.TrimSpace(resolvePoster(meta)) == "" {
 				failures = append(failures, trackers.NewRuleFailure("required_poster", "missing poster URL", api.RuleDispositionStrict))
 			}
@@ -58,11 +62,14 @@ func missingProviderID(meta api.UploadSubject, apiUpload bool) string {
 	if strings.TrimSpace(resolveIMDbIDText(meta)) != "" {
 		return ""
 	}
+	if apiUpload {
+		if meta.Identity.TMDBID <= 0 {
+			return "ASC API upload requires an IMDb or TMDB ID"
+		}
+		return ""
+	}
 	if !meta.Anime {
 		return "missing IMDb ID"
-	}
-	if apiUpload && meta.Identity.TMDBID <= 0 {
-		return "ASC API upload requires an IMDb or TMDB ID"
 	}
 	return ""
 }
@@ -71,6 +78,9 @@ func missingProviderID(meta api.UploadSubject, apiUpload bool) string {
 // a blocking reason, or "" when the site's required fields are satisfied.
 // Movies, series and anime share the site's video profile requirements.
 func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, apiFields map[string][]string, screenshotCount int, coverURL string) string {
+	if apiFields != nil {
+		return validateAPIFields(payload, apiFields, screenshotCount)
+	}
 	fields := payload.fields
 	switch {
 	case fields["category_id"] == "":
@@ -99,10 +109,25 @@ func validatePayloadFields(meta api.UploadSubject, payload uploadPayload, apiFie
 		return "missing poster URL"
 	case screenshotCount < minScreenshots:
 		return fmt.Sprintf("needs at least %d local screenshots, found %d", minScreenshots, screenshotCount)
-	case apiFields != nil && len(apiFields["imdb_id"]) == 0 && len(apiFields["tmdb_code"]) == 0:
+	}
+	return ""
+}
+
+// validateAPIFields checks only what the integration API asks for. ASC reads the
+// year, characteristics and cover from the MediaInfo report and the linked work.
+func validateAPIFields(payload uploadPayload, apiFields map[string][]string, screenshotCount int) string {
+	description := payload.fields["description"]
+	switch {
+	case len(apiFields["imdb_id"]) == 0 && len(apiFields["tmdb_code"]) == 0:
 		return "ASC API upload requires an IMDb or TMDB ID"
-	case apiFields != nil && len(apiFields[apiGenreField]) == 0:
-		return "select at least one genre supported by the ASC API"
+	case strings.TrimSpace(description) == "":
+		return "missing description"
+	case hasForeignImages(description):
+		return "description embeds images hosted outside ASC"
+	case strings.TrimSpace(payload.fields["mediainfo"]) == "":
+		return "missing MediaInfo report"
+	case screenshotCount < minScreenshots:
+		return fmt.Sprintf("needs at least %d local screenshots, found %d", minScreenshots, screenshotCount)
 	}
 	return ""
 }

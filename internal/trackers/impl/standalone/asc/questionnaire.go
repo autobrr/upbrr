@@ -16,6 +16,10 @@ func projectionQuestionnaire(input trackers.PreparationInput) *api.TrackerQuesti
 }
 
 func buildQuestionnaire(meta api.UploadSubject, apiUpload bool) *api.TrackerQuestionnaire {
+	if apiUpload {
+		// ASC takes the synopsis and genres from the linked work.
+		return nil
+	}
 	answers := standalone.QuestionnaireAnswers(meta, "ASC")
 	overview := strings.TrimSpace(resolveOverview(meta, answers))
 	genres := strings.TrimSpace(resolveGenres(meta, answers))
@@ -29,9 +33,7 @@ func buildQuestionnaire(meta api.UploadSubject, apiUpload bool) *api.TrackerQues
 			Required: true,
 		})
 	}
-	genreIDs, apiGenres := resolveGenreOptions(genres)
-	needsAPIGenre := apiUpload && !meta.Anime && len(apiGenres) == 0
-	if _, answered := answers["genre"]; len(genreIDs) == 0 || needsAPIGenre || answered {
+	if _, answered := answers["genre"]; len(resolveGenreIDs(genres)) == 0 || answered {
 		fields = append(fields, api.TrackerQuestionnaireField{
 			Key:         "genre",
 			Label:       "Gêneros",
@@ -39,7 +41,6 @@ func buildQuestionnaire(meta api.UploadSubject, apiUpload bool) *api.TrackerQues
 			Value:       genres,
 			Placeholder: "Drama, Action",
 			Required:    true,
-			NeedsReview: needsAPIGenre,
 		})
 	}
 	if len(fields) == 0 {

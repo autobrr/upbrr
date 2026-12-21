@@ -51,15 +51,20 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 	}
 
 	paths := screenshotPaths(assets)
-	cookies, cookieErr := loadSessionCookies(ctx, req.Runtime.DBPath)
+	var cookies map[string]string
+	var cookieErr error
+	if apiFields == nil {
+		cookies, cookieErr = loadSessionCookies(ctx, req.Runtime.DBPath)
+	}
 	if err := ctx.Err(); err != nil {
 		return trackers.PreparedOperation{}, fmt.Errorf("trackers: ASC preparation canceled: %w", err)
 	}
 	reason := validatePayloadFields(req.Meta, payload, apiFields, len(paths), coverURL)
-	if cookieErr != nil || len(cookies) == 0 {
+	if apiFields == nil && (cookieErr != nil || len(cookies) == 0) {
 		reason = "import a current ASC session cookie"
 	}
-	if reason == "" && !validCoverURL(coverURL) {
+	// Without a cover, the API takes the linked work's cover or its TMDB poster.
+	if reason == "" && (apiFields == nil || coverURL != "") && !validCoverURL(coverURL) {
 		reason = "ASC cover must use an HTTPS metadata image host"
 	}
 
@@ -79,21 +84,21 @@ func prepareUpload(ctx context.Context, req trackers.PreparationInput) (trackers
 	}
 
 	client := httpclient.New(httpclient.DefaultTimeout)
-	cover, err := fetchCover(ctx, client, coverURL)
-	if err != nil {
-		return trackers.PreparedOperation{}, err
+	files := []commonhttp.FileField{{
+		FieldName: "torrent",
+		FileName:  filepath.Base(torrentFile),
+		Content:   torrentBytes,
+	}}
+	if coverURL != "" {
+		cover, err := fetchCover(ctx, client, coverURL)
+		if err != nil {
+			return trackers.PreparedOperation{}, err
+		}
+		files = append(files, cover)
 	}
 	artifactPath, err := trackers.ResolveTrackerTorrentArtifactPath(req.Meta, req.Runtime.DBPath, "ASC")
 	if err != nil {
 		return trackers.PreparedOperation{}, fmt.Errorf("trackers: ASC registered torrent path: %w", err)
-	}
-	files := []commonhttp.FileField{
-		{
-			FieldName: "torrent",
-			FileName:  filepath.Base(torrentFile),
-			Content:   torrentBytes,
-		},
-		cover,
 	}
 	fields := payload.multipartFields(nil)
 	return trackers.NewPreparedOperation(preview, func(submitCtx context.Context) (api.UploadSummary, error) {

@@ -67,7 +67,7 @@ func TestSubmitASCAPI(t *testing.T) {
 				}
 				form := req.MultipartForm
 				if len(form.File["torrent"]) != 1 || len(form.File[apiScreenshotField]) != 2 ||
-					len(form.Value[apiGenreField]) != 1 || len(form.Value[screenshotField]) != 0 {
+					len(form.Value["imdb_id"]) != 1 || len(form.Value[screenshotField]) != 0 {
 					return nil, errors.New("unexpected API payload")
 				}
 				headers := make(http.Header)
@@ -90,7 +90,7 @@ func TestSubmitASCAPI(t *testing.T) {
 				{FileName: "second.png", Content: []byte("second")},
 			}
 			path := filepath.Join(t.TempDir(), "registered.torrent")
-			summary, err := submitASCAPI(t.Context(), client, "synthetic-key", map[string][]string{apiGenreField: {"Drama"}}, files, screens, path)
+			summary, err := submitASCAPI(t.Context(), client, "synthetic-key", map[string][]string{"imdb_id": {"tt1234567"}}, files, screens, path)
 			if got := submission.OutcomeOf(err); got != tc.want {
 				t.Fatalf("outcome %v != %v: %v", got, tc.want, err)
 			}

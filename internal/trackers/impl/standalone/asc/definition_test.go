@@ -184,28 +184,40 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 	req.ExecutionMode = ""
 	req.Intent = trackers.PreparationIntentDryRun
 	req.TrackerConfig.APIKey = "synthetic-key"
+	// The integration key replaces the browser session, and ASC reads genres,
+	// quality and the poster from the MediaInfo report and the linked work.
+	cookieFile := filepath.Join(cookieDir, testCookieFileName)
+	if err := os.Remove(cookieFile); err != nil {
+		t.Fatal(err)
+	}
+	req.Meta.ProviderMetadata.TMDB.Genres = "Esportes" //nolint:misspell // Portuguese genre name.
+	req.Meta.ProviderMetadata.TMDB.Poster = ""
+	req.Meta.ProviderMetadata.TMDB.Overview = ""
 	apiPlan, apiFailure := New().Prepare(t.Context(), req)
 	if apiFailure != nil {
 		t.Fatal(apiFailure)
 	}
 	apiPreview := apiPlan.DryRun()
-	if apiPreview.Status != "ready" || apiPreview.Endpoint != siteURL+ascAPIUploadPath ||
-		apiPreview.Payload[apiGenreField] != "Drama" || apiPreview.Payload["imdb_id"] != "tt1234567" ||
-		len(apiPreview.Files) != 4 || apiPreview.Files[2].Field != apiScreenshotField || apiPreview.Files[3].Field != apiScreenshotField {
+	if apiPreview.Status != "ready" || apiPreview.Endpoint != siteURL+ascAPIUploadPath || apiPreview.Payload["imdb_id"] != "tt1234567" ||
+		len(apiPreview.Files) != 4 || apiPreview.Files[1].Present || apiPreview.Files[2].Field != apiScreenshotField || apiPreview.Files[3].Field != apiScreenshotField {
 		t.Fatalf("unexpected API preview: %+v", apiPreview)
+	}
+	for field := range apiPreview.Payload {
+		if strings.HasPrefix(field, "attributes") {
+			t.Errorf("API upload sent %s, which ASC ignores for films and series", field)
+		}
+	}
+	if apiPreview.Questionnaire != nil && slices.ContainsFunc(apiPreview.Questionnaire.Fields, func(field api.TrackerQuestionnaireField) bool {
+		return field.Key == "genre"
+	}) {
+		t.Fatalf("API dry run asked for genres: %+v", apiPreview.Questionnaire)
 	}
 	if _, err := apiPlan.Submit(t.Context()); !errors.Is(err, trackers.ErrPlanNotSubmittable) {
 		t.Fatalf("API dry-run plan was submittable: %v", err)
 	}
-	req.Meta.ProviderMetadata.TMDB.Genres = "Esportes" //nolint:misspell // Portuguese genre name.
-	blockedGenre, err := prepareDryRun(t.Context(), req)
-	if err != nil || blockedGenre.Status != "blocked" || !strings.Contains(blockedGenre.Message, "genre supported by the ASC API") {
-		t.Fatalf("API-only genre check status=%s message=%s err=%v", blockedGenre.Status, blockedGenre.Message, err)
-	}
-	if blockedGenre.Questionnaire == nil || len(blockedGenre.Questionnaire.Fields) != 1 ||
-		blockedGenre.Questionnaire.Fields[0].Key != "genre" || !blockedGenre.Questionnaire.Fields[0].NeedsReview {
-		t.Fatalf("API dry run should offer a genre correction: %+v", blockedGenre.Questionnaire)
-	}
+	write(cookieFile, "amigos-share.club\tFALSE\t/\tTRUE\t0\tasc-session\tsynthetic\n")
+	req.Meta.ProviderMetadata.TMDB.Poster = "https://image.tmdb.org/t/p/original/synthetic.jpg"
+	req.Meta.ProviderMetadata.TMDB.Overview = "Synthetic overview"
 	req.Meta.ProviderMetadata.TMDB.Genres = "Drama"
 	animeReq := req
 	animeReq.Meta.Anime = true
@@ -229,6 +241,18 @@ func TestASCMigratedUploadDryRun(t *testing.T) {
 	failures, err = trackers.EvaluatePreparationRules(t.Context(), animeReq, animeSubject, validationPolicy())
 	if err != nil || len(failures) != 0 {
 		t.Fatalf("browser anime should still allow a missing provider ID: %+v, err=%v", failures, err)
+	}
+	filmReq := req
+	filmReq.Meta.Identity.IMDBID, filmReq.Meta.Identity.TMDBID = 0, 7654321
+	filmSubject := api.NewTrackerValidationSubject(filmReq.Meta, "ASC")
+	failures, err = trackers.EvaluatePreparationRules(t.Context(), filmReq, filmSubject, validationPolicy())
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("API film with only a TMDB ID should pass pre-dupe validation: %+v, err=%v", failures, err)
+	}
+	filmReq.TrackerConfig.APIKey = ""
+	failures, err = trackers.EvaluatePreparationRules(t.Context(), filmReq, filmSubject, validationPolicy())
+	if err != nil || !slices.ContainsFunc(failures, func(failure api.RuleFailure) bool { return failure.Rule == "required_provider_id" }) {
+		t.Fatalf("browser film without an IMDb ID should still fail pre-dupe validation: %+v, err=%v", failures, err)
 	}
 	req.TrackerConfig.APIKey = ""
 	req.Assets = &trackers.DescriptionAssets{Screenshots: images[:1]}
