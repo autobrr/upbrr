@@ -116,6 +116,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 // path is configured, the same handler is mounted under that prefix with the
 // prefix stripped before dispatch.
 func (s *Server) registerRootRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/api/health", handleHealth)
 	mux.HandleFunc("/api/auth/status", func(w http.ResponseWriter, r *http.Request) { s.handleAuthStatus(w, r, session{}) })
 	mux.HandleFunc("/api/auth/bootstrap", func(w http.ResponseWriter, r *http.Request) { s.handleBootstrap(w, r, session{}) })
 	mux.HandleFunc("/api/auth/login", func(w http.ResponseWriter, r *http.Request) { s.handleLogin(w, r, session{}) })
@@ -371,6 +372,11 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request, _ sess
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		if !ok {
+			// An authenticating reverse proxy already signed this visitor in.
+			current, ok = s.proxyAuthSession(w, r, record)
+			payload["authenticated"] = ok
+		}
 		if ok {
 			browseRoots := recordBrowseRoots(record)
 			payload["browseRoot"] = joinBrowsePolicyRoots(browseRoots)
@@ -567,7 +573,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, current se
 			Secure:   s.requestScheme(r) == "https",
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	response := map[string]any{"ok": true}
+	if redirect := s.proxyAuthAfterLogout(w, r); redirect != "" {
+		response["redirect"] = redirect
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleBrowsePolicy(w http.ResponseWriter, r *http.Request, current session) {

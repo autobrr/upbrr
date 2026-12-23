@@ -436,5 +436,5 @@ export const authClient = {
   /** Saves the first browse policy; the server rejects later mutations. */
   saveInitialBrowsePolicy: (browseRoot: string, allowUnrestrictedBrowse: boolean) =>
     postJSON("/api/auth/browse-policy", { browseRoot, allowUnrestrictedBrowse }),
-  logout: () => postJSON("/api/auth/logout"),
+  logout: () => postJSON<{ ok: boolean; redirect?: string }>("/api/auth/logout"),
 };

@@ -61,6 +61,7 @@ type Server struct {
 	server             *http.Server
 	assets             fs.FS
 	developmentNoAuth  bool
+	proxyAuth          *proxyAuthConfig
 	developmentSession session
 }
 
@@ -137,6 +138,7 @@ func New(opts Options) (*Server, error) {
 		apiTokens:      apiTokens,
 		trustedProxies: parseTrustedProxies(cliCfg.TrustedProxies),
 		assets:         assets,
+		proxyAuth:      proxyAuthFromEnv(nil),
 	}
 	if opts.DevelopmentNoAuth {
 		csrf, err := randomStringForServer(24)

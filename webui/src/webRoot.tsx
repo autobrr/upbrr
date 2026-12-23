@@ -231,8 +231,14 @@ export default function WebRoot() {
               }
               logoutApproved.current = true;
               try {
-                await authClient.logout();
+                const result = await authClient.logout();
                 updateWebCSRFToken("");
+                // Set when sign-in is delegated to a reverse proxy: go to the
+                // proxy's sign-out so its session ends too.
+                if (result?.redirect) {
+                  window.location.assign(result.redirect);
+                  return;
+                }
                 window.location.reload();
               } catch (err) {
                 logoutApproved.current = false;
