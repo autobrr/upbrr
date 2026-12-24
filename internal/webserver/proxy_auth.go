@@ -32,10 +32,11 @@ const (
 	// rejected request. A session that ended while a tab was open is reported as
 	// ended there, not silently replaced; the next page load signs in again.
 	proxyAuthRefreshHeader = "X-Upbrr-Session-Refresh"
-	// proxyAuthMaxSessions bounds the live sessions created by proxy sign-in.
-	// Past it the oldest one is ended, so a client that discards the cookie it
-	// is given cannot pile sessions up. The bound is not keyed on a client
-	// address: behind a proxy that address is shared, or client-supplied.
+	// proxyAuthMaxSessions bounds the sessions created by proxy sign-in. Past
+	// it the oldest one is ended, whichever browser holds it, so a client that
+	// discards the cookie it is given cannot pile sessions up. The bound is not
+	// keyed on a client address: behind a proxy that address is shared, or
+	// client-supplied.
 	proxyAuthMaxSessions = 32
 )
 
@@ -87,8 +88,11 @@ func proxyAuthFromEnv(getenv func(string) string) *proxyAuthConfig {
 }
 
 // admit records a session created by proxy sign-in and returns the oldest
-// ones to end so that no more than proxyAuthMaxSessions stay live. Sessions
-// that have already ended are dropped from the list.
+// ones to end so that the list holds at most proxyAuthMaxSessions. Sessions
+// that have already ended are dropped from the list. The session is live
+// before it is counted and the displaced ones are ended by the caller, so
+// sign-ins in flight can exceed the bound for a moment; it holds again once
+// they have finished.
 func (c *proxyAuthConfig) admit(sessionID string, live func(string) bool) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -228,29 +232,6 @@ func (s *Server) proxyAuthAfterLogout(w http.ResponseWriter, r *http.Request) st
 		Secure:   s.requestScheme(r) == "https",
 	})
 	return ""
-}
-
-// proxyAuthLogoutRetry lets Logout be repeated when its first response was
-// lost: the session is already gone, so the normal handler would refuse, and
-// the browser would never learn the proxy sign-out address. A request whose
-// cookie names a session Logout ended a moment ago gets that address again.
-// Nothing changes on the server, so no session or CSRF token is required.
-//
-// Only when that session is really gone. Logout records the session before it
-// deletes it, and deleting a retained session can fail and leave it live; such
-// a retry must reach the normal handler and delete the session.
-func (s *Server) proxyAuthLogoutRetry(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if s.proxyAuth != nil && s.proxyAuth.logoutURL != "" && s.sessions != nil && r.Method == http.MethodPost {
-			if cookie, err := r.Cookie(sessionCookieName); err == nil && s.proxyAuth.wasSignedOut(cookie.Value) {
-				if _, live := s.sessions.Get(cookie.Value); !live {
-					writeJSON(w, http.StatusOK, map[string]any{"ok": true, "redirect": s.proxyAuth.logoutURL})
-					return
-				}
-			}
-		}
-		next(w, r)
-	}
 }
 
 // handleHealth answers liveness probes without touching sessions. A monitor
