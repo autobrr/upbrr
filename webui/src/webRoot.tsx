@@ -54,6 +54,17 @@ function AuthShell({ children }: Readonly<{ children: ReactNode }>) {
   );
 }
 
+// One status request per page start. Overlapping mounts (React StrictMode
+// repeats the mount effect in development) share it, so a server that signs in
+// through a reverse proxy cannot hand two sessions to one page.
+let startupStatus: ReturnType<typeof authClient.status> | null = null;
+const loadStartupStatus = () => {
+  startupStatus ??= authClient.status().finally(() => {
+    startupStatus = null;
+  });
+  return startupStatus;
+};
+
 /** Gates the embedded app on Web authentication and initial browse setup. */
 export default function WebRoot() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
@@ -69,9 +80,10 @@ export default function WebRoot() {
   const logoutApproved = useRef(false);
 
   useEffect(() => {
-    authClient
-      .status()
+    let active = true;
+    loadStartupStatus()
       .then((payload) => {
+        if (!active) return;
         const next = { ...initialStatus, ...payload };
         setStatus(next);
         setBrowseRoot(next.browseRoot || "");
@@ -79,10 +91,14 @@ export default function WebRoot() {
         initializeWebClient(next.csrfToken || "", !!next.caseInsensitivePaths);
       })
       .catch((err) => {
+        if (!active) return;
         setError(String(err));
         setStatus(initialStatus);
         initializeWebClient("");
       });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(
@@ -231,8 +247,14 @@ export default function WebRoot() {
               }
               logoutApproved.current = true;
               try {
-                await authClient.logout();
+                const result = await authClient.logout();
                 updateWebCSRFToken("");
+                // Set when sign-in is delegated to a reverse proxy: go to the
+                // proxy's sign-out so its session ends too.
+                if (result?.redirect) {
+                  window.location.assign(result.redirect);
+                  return;
+                }
                 window.location.reload();
               } catch (err) {
                 logoutApproved.current = false;

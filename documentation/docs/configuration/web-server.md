@@ -39,6 +39,10 @@ Supported environment variables:
 | `UPBRR_WEB_BASE_URL`        | External URL or path prefix                         |
 | `UPBRR_WEB_OPEN_BROWSER`    | Whether to open a browser at startup                |
 | `UPBRR_WEB_TRUSTED_PROXIES` | Comma-separated trusted proxy addresses or networks |
+| `UPBRR_WEB_PROXY_AUTH_SECRET` | Turns on reverse-proxy sign-in. At least 32 characters; the proxy must send it as `X-Proxy-Auth-Secret` |
+| `UPBRR_WEB_PROXY_AUTH_USERS` | Comma-separated usernames the proxy may sign in, matched exactly, capitals included (required with the secret) |
+| `UPBRR_WEB_PROXY_AUTH_USER_HEADER` | Header carrying the signed-in user; default `X-Authentik-Username` |
+| `UPBRR_WEB_PROXY_AUTH_LOGOUT_URL` | Where Logout sends the browser so the proxy session ends too |
 
 Use `--persist-web-config` to save the full effective `serve` configuration, including listen settings and the base URL. With `--persist-listen` alone, only explicitly supplied `--addr`, `--host`, or `--port` settings are updated, and the saved `base_url` is cleared. This clears any saved path prefix even when `--base-url` is supplied for the current run. To save a base URL with the listen settings, use `--persist-web-config` with `--base-url`.
 
@@ -137,3 +141,21 @@ The supported layout keeps `/upbrr/` on both sides. Rewriting only some HTML, AP
 When a trusted reverse proxy terminates HTTPS and forwards HTTP to upbrr, add its address or network to `trusted_proxies` in `web-config.json` or `UPBRR_WEB_TRUSTED_PROXIES`. upbrr trusts forwarded scheme information only from configured proxies when deciding whether cookies require the secure flag.
 
 Do not trust broad networks unless every host in them is under your control.
+
+## Reverse-proxy sign-in
+
+When an authenticating reverse proxy (Authentik, Authelia, oauth2-proxy and similar) already signs you in, upbrr can accept that sign-in instead of showing its own form. It is off unless both `UPBRR_WEB_PROXY_AUTH_SECRET` and `UPBRR_WEB_PROXY_AUTH_USERS` are set.
+
+A request is believed only when it carries the shared secret in `X-Proxy-Auth-Secret` and a username on the allow list. The proxy must set **both** headers itself on every request it forwards: the secret, and the username header from the identity it has verified, each replacing any value a client sent. A proxy that adds the secret but passes a client-supplied username header through lets any visitor it admits name an allowed user. upbrr must also be reachable only through that proxy. The browser session that is created belongs to upbrr's own account; the proxy username only decides who may enter, and every allowed user has that account's full authority.
+
+Usernames on the allow list are matched exactly, capitals included: write each one as the proxy reports it. The allow list is checked when a session is created. Removing a user at the proxy or from the list does not end a session that user already holds; it ends at Logout, at expiry, or when upbrr restarts.
+
+A proxy sign-in is not accepted while the stored account still needs a password login to finish an authentication upgrade; sign in with the password once and the proxy sign-in resumes.
+
+Logout ends the session it is called for. With `UPBRR_WEB_PROXY_AUTH_LOGOUT_URL` set it then returns that address and the Web UI sends the browser there, so the proxy session can end as well. Without one, upbrr keeps its login form up for five minutes for that browser instead of signing straight back in.
+
+A session that ends while a tab is open is reported as ended in that tab; reloading the page signs in again through the proxy. Sessions created by proxy sign-in are bounded at 32: past that the oldest is ended, whichever browser holds it, so a client that discards its session cookie cannot pile them up. That browser is told its session ended and signs in again on reload. The bound is shared by everyone the proxy admits, and sign-ins in flight can exceed it for a moment. Send scripts and monitors to `/api/health` or give them an API token.
+
+Set `UPBRR_WEB_PROXY_AUTH_LOGOUT_URL` where the proxy has a sign-out address. Logout ends upbrr's session first and then sends the browser there; the proxy session ends only when the browser has actually visited that address. If the answer to Logout is lost, upbrr's session is already gone: sign out at the proxy itself. Without an address, the login form covers the session that logged out: another tab that was still starting can hold a session of its own and stays signed in until it logs out too.
+
+`/api/health` answers `{"ok":true}` without a login. Point monitors at it rather than at `/api/auth/status` when a proxy guards the app. Switch monitors to it after upgrading to a version that serves it, and back before rolling back to one that does not.

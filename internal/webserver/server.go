@@ -61,7 +61,11 @@ type Server struct {
 	server             *http.Server
 	assets             fs.FS
 	developmentNoAuth  bool
+	proxyAuth          *proxyAuthConfig
 	developmentSession session
+	// logoutRecordedHook runs in Logout after the session is recorded as ended
+	// and before it is deleted. Tests use it to hold that moment open.
+	logoutRecordedHook func()
 }
 
 var (
@@ -137,6 +141,7 @@ func New(opts Options) (*Server, error) {
 		apiTokens:      apiTokens,
 		trustedProxies: parseTrustedProxies(cliCfg.TrustedProxies),
 		assets:         assets,
+		proxyAuth:      proxyAuthFromEnv(nil),
 	}
 	if opts.DevelopmentNoAuth {
 		csrf, err := randomStringForServer(24)

@@ -315,6 +315,7 @@ describe("web client", () => {
     );
     expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/auth/status", {
       credentials: "include",
+      headers: { "X-Upbrr-Session-Refresh": "1" },
       signal: undefined,
     });
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -432,6 +433,7 @@ describe("web client", () => {
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/auth/status", {
       credentials: "include",
+      headers: { "X-Upbrr-Session-Refresh": "1" },
       signal: controller.signal,
     });
     const rejected = expect(request).rejects.toMatchObject({ name: "AbortError" });
