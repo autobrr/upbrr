@@ -553,6 +553,10 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, current se
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
+	// Before the session is deleted: a status call still in flight with this
+	// cookie must find it either live or remembered as ended, never neither,
+	// or reverse-proxy sign-in would mint a replacement.
+	s.proxyAuth.rememberSignedOut(current.ID)
 	if err := s.sessions.Delete(current.ID); err != nil {
 		s.logErrorf("web: failed to delete session during logout: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to clear session"})

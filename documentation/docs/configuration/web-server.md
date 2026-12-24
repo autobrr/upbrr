@@ -152,4 +152,6 @@ A proxy sign-in is not accepted while the stored account still needs a password 
 
 Logout returns the configured sign-out address so the proxy session ends as well. Without one, upbrr shows its login form for five minutes instead of signing straight back in.
 
+A session that ends while a tab is open is reported as ended in that tab; reloading the page signs in again through the proxy. A client that discards its session cookie gets at most ten proxy sign-ins per five minutes from one address, so send scripts and monitors to `/api/health` or give them an API token.
+
 `/api/health` answers `{"ok":true}` without a login. Point monitors at it rather than at `/api/auth/status` when a proxy guards the app.

@@ -92,6 +92,9 @@ const refreshAuthState = async (signal?: AbortSignal | null) => {
   const expectedCSRFToken = csrfToken;
   const response = await fetch(withBasePath("/api/auth/status"), {
     credentials: "include",
+    // Tells a server with reverse-proxy sign-in that this is the check after a
+    // rejected request: report the ended session rather than mint a new one.
+    headers: { "X-Upbrr-Session-Refresh": "1" },
     signal,
   });
   const payload = await parseJSONResponse<

@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/authmaterial"
@@ -33,7 +35,7 @@ func newProxyAuthTestServer(t *testing.T, logoutURL string) *Server {
 	recorder := httptest.NewRecorder()
 	server.handleBootstrap(recorder, req, session{})
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("handleBootstrap returned %d: %s", recorder.Code, recorder.Body.String())
+		t.Fatalf("handleBootstrap returned %d", recorder.Code)
 	}
 	server.proxyAuth = proxyAuthFromEnv(proxyAuthTestEnv(map[string]string{
 		"UPBRR_WEB_PROXY_AUTH_SECRET":     proxyAuthTestSecret,
@@ -61,7 +63,7 @@ func proxyAuthStatus(t *testing.T, server *Server, headers map[string]string, co
 	recorder := httptest.NewRecorder()
 	server.handleAuthStatus(recorder, req, session{})
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("handleAuthStatus returned %d: %s", recorder.Code, recorder.Body.String())
+		t.Fatalf("handleAuthStatus returned %d", recorder.Code)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
@@ -165,7 +167,7 @@ func TestProxyAuthLogoutReturnsProxySignOutAddress(t *testing.T) {
 	server.handleLogout(recorder, req, current)
 
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("handleLogout returned %d: %s", recorder.Code, recorder.Body.String())
+		t.Fatalf("handleLogout returned %d", recorder.Code)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
@@ -202,6 +204,124 @@ func TestProxyAuthLogoutWithoutAddressKeepsTheLoginFormUp(t *testing.T) {
 	}, marker)
 	if payload["authenticated"] != false {
 		t.Fatalf("authenticated = %v, want false right after Logout", payload["authenticated"])
+	}
+}
+
+func TestProxyAuthDoesNotReplaceASessionEndedByLogout(t *testing.T) {
+	// A status call from another tab can still be in flight, carrying the old
+	// cookie and no marker, when Logout ends the session.
+	for _, logoutURL := range []string{"", "/outpost.goauthentik.io/sign_out"} {
+		server := newProxyAuthTestServer(t, logoutURL)
+		current, err := server.sessions.Create("admin", false)
+		if err != nil {
+			t.Fatalf("Create session: %v", err)
+		}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/auth/logout", nil)
+		recorder := httptest.NewRecorder()
+		server.handleLogout(recorder, req, current)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("handleLogout returned %d", recorder.Code)
+		}
+
+		headers := map[string]string{
+			proxyAuthSecretHeader:  proxyAuthTestSecret,
+			"X-Authentik-Username": "alice",
+		}
+		payload, cookies := proxyAuthStatus(t, server, headers, &http.Cookie{Name: sessionCookieName, Value: current.ID})
+		if payload["authenticated"] != false {
+			t.Fatalf("logout address %q: a request with the ended session's cookie was signed in again", logoutURL)
+		}
+		if len(cookies) != 0 {
+			t.Fatalf("logout address %q: expected no cookie, got %d", logoutURL, len(cookies))
+		}
+	}
+}
+
+func TestProxyAuthLogoutRacingStatusCallsNeverMints(t *testing.T) {
+	// Status calls from other tabs run while Logout ends the session they all
+	// carry. Before Logout they see the live session; after it they must be
+	// refused. None may come back with a different session.
+	server := newProxyAuthTestServer(t, "")
+	for range 25 {
+		current, err := server.sessions.Create("admin", false)
+		if err != nil {
+			t.Fatalf("Create session: %v", err)
+		}
+		var replaced atomic.Int32
+		var group sync.WaitGroup
+		start := make(chan struct{})
+		for range 8 {
+			group.Go(func() {
+				<-start
+				req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/auth/status", nil)
+				req.Host = "upbrr.example.test"
+				req.RemoteAddr = "172.16.0.2:40000"
+				req.Header.Set(proxyAuthSecretHeader, proxyAuthTestSecret)
+				req.Header.Set("X-Authentik-Username", "alice")
+				req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: current.ID})
+				recorder := httptest.NewRecorder()
+				server.handleAuthStatus(recorder, req, session{})
+				for _, cookie := range recorder.Result().Cookies() {
+					if cookie.Name == sessionCookieName && cookie.Value != "" && cookie.Value != current.ID {
+						replaced.Add(1)
+					}
+				}
+			})
+		}
+		group.Go(func() {
+			<-start
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/auth/logout", nil)
+			server.handleLogout(httptest.NewRecorder(), req, current)
+		})
+		close(start)
+		group.Wait()
+		if count := replaced.Load(); count != 0 {
+			t.Fatalf("%d status call(s) racing Logout were given a new session", count)
+		}
+	}
+}
+
+func TestProxyAuthLeavesAnEndedSessionToTheRefreshCall(t *testing.T) {
+	server := newProxyAuthTestServer(t, "")
+	headers := map[string]string{
+		proxyAuthSecretHeader:  proxyAuthTestSecret,
+		"X-Authentik-Username": "alice",
+		proxyAuthRefreshHeader: "1",
+	}
+	// An expired or unknown session cookie on the Web UI's refresh call.
+	payload, cookies := proxyAuthStatus(t, server, headers, &http.Cookie{Name: sessionCookieName, Value: "no-such-session"})
+	if payload["authenticated"] != false {
+		t.Fatal("the refresh call must report the ended session, not mint a new one")
+	}
+	if len(cookies) != 0 {
+		t.Fatalf("expected no cookie, got %d", len(cookies))
+	}
+
+	// The next page load, without the refresh header, signs in again.
+	delete(headers, proxyAuthRefreshHeader)
+	payload, _ = proxyAuthStatus(t, server, headers, &http.Cookie{Name: sessionCookieName, Value: "no-such-session"})
+	if payload["authenticated"] != true {
+		t.Fatal("a page load after the session ended should sign in through the proxy")
+	}
+}
+
+func TestProxyAuthBoundsSessionsForAClientThatDropsItsCookie(t *testing.T) {
+	server := newProxyAuthTestServer(t, "")
+	headers := map[string]string{
+		proxyAuthSecretHeader:  proxyAuthTestSecret,
+		"X-Authentik-Username": "alice",
+	}
+	for attempt := 1; attempt <= proxyAuthMintLimit; attempt++ {
+		if payload, _ := proxyAuthStatus(t, server, headers); payload["authenticated"] != true {
+			t.Fatalf("status call %d should have been signed in", attempt)
+		}
+	}
+	payload, cookies := proxyAuthStatus(t, server, headers)
+	if payload["authenticated"] != false {
+		t.Fatal("a client past the limit must not get another session")
+	}
+	if len(cookies) != 0 {
+		t.Fatalf("expected no cookie, got %d", len(cookies))
 	}
 }
 

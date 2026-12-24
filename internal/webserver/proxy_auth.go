@@ -4,10 +4,13 @@
 package webserver
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Sign-in delegated to an authenticating reverse proxy (Authentik, Authelia,
@@ -25,6 +28,14 @@ const (
 	// back in after Logout when no proxy sign-out address is configured.
 	proxyAuthSignedOutCookie = "upbrr_proxy_signed_out"
 	proxyAuthSignedOutMaxAge = 300
+	// proxyAuthRefreshHeader marks the Web UI's status call that follows a
+	// rejected request. A session that ended while a tab was open is reported as
+	// ended there, not silently replaced; the next page load signs in again.
+	proxyAuthRefreshHeader = "X-Upbrr-Session-Refresh"
+	// Sessions minted per client address in one window. A browser needs one per
+	// start; the limit bounds a client that discards the cookie it is given.
+	proxyAuthMintLimit  = 10
+	proxyAuthMintWindow = 5 * time.Minute
 )
 
 type proxyAuthConfig struct {
@@ -32,6 +43,16 @@ type proxyAuthConfig struct {
 	users      map[string]struct{}
 	userHeader string
 	logoutURL  string
+
+	// mintLimiter is separate from the login limiter so status calls cannot
+	// spend the password-login budget of the same client address.
+	mintLimiter *fixedWindowLimiter
+
+	// signedOut remembers sessions ended by Logout for a few minutes, keyed by
+	// a digest of the session ID, so a request still in flight with the revoked
+	// cookie cannot mint a replacement.
+	signedOutMu sync.Mutex
+	signedOut   map[[sha256.Size]byte]time.Time
 }
 
 // proxyAuthFromEnv returns nil when the feature is off: no secret, a secret
@@ -58,11 +79,40 @@ func proxyAuthFromEnv(getenv func(string) string) *proxyAuthConfig {
 		header = proxyAuthDefaultUserField
 	}
 	return &proxyAuthConfig{
-		secret:     secret,
-		users:      users,
-		userHeader: header,
-		logoutURL:  strings.TrimSpace(getenv("UPBRR_WEB_PROXY_AUTH_LOGOUT_URL")),
+		secret:      secret,
+		users:       users,
+		userHeader:  header,
+		logoutURL:   strings.TrimSpace(getenv("UPBRR_WEB_PROXY_AUTH_LOGOUT_URL")),
+		mintLimiter: newFixedWindowLimiter(proxyAuthMintLimit, proxyAuthMintWindow),
+		signedOut:   make(map[[sha256.Size]byte]time.Time),
 	}
+}
+
+// rememberSignedOut records a session ended by Logout and drops old entries.
+func (c *proxyAuthConfig) rememberSignedOut(sessionID string) {
+	if c == nil || sessionID == "" {
+		return
+	}
+	now := time.Now().UTC()
+	c.signedOutMu.Lock()
+	defer c.signedOutMu.Unlock()
+	for key, until := range c.signedOut {
+		if now.After(until) {
+			delete(c.signedOut, key)
+		}
+	}
+	c.signedOut[sha256.Sum256([]byte(sessionID))] = now.Add(proxyAuthSignedOutMaxAge * time.Second)
+}
+
+// wasSignedOut reports whether Logout ended this session a short while ago.
+func (c *proxyAuthConfig) wasSignedOut(sessionID string) bool {
+	if c == nil || sessionID == "" {
+		return false
+	}
+	c.signedOutMu.Lock()
+	defer c.signedOutMu.Unlock()
+	until, found := c.signedOut[sha256.Sum256([]byte(sessionID))]
+	return found && !time.Now().UTC().After(until)
 }
 
 // verify reports whether the request carries the proxy secret and an allowed user.
@@ -84,13 +134,21 @@ func (c *proxyAuthConfig) verify(r *http.Request) bool {
 
 // proxyAuthSession mints a browser session for the configured account when the
 // request was authenticated by the reverse proxy. It never runs for a request
-// that already has a session, not right after Logout, and not while the auth
-// record still needs a password login to finish an upgrade.
+// that already has a session, not right after Logout (marker cookie, or a
+// cookie naming a session Logout just ended), not for the Web UI's refresh
+// after a rejected request, and not while the auth record still needs a
+// password login to finish an upgrade.
 func (s *Server) proxyAuthSession(w http.ResponseWriter, r *http.Request, record authRecord) (session, bool) {
 	if s == nil || s.proxyAuth == nil || s.sessions == nil {
 		return session{}, false
 	}
 	if _, err := r.Cookie(proxyAuthSignedOutCookie); err == nil {
+		return session{}, false
+	}
+	if cookie, err := r.Cookie(sessionCookieName); err == nil && s.proxyAuth.wasSignedOut(cookie.Value) {
+		return session{}, false
+	}
+	if r.Header.Get(proxyAuthRefreshHeader) != "" {
 		return session{}, false
 	}
 	if !s.proxyAuth.verify(r) {
@@ -105,6 +163,9 @@ func (s *Server) proxyAuthSession(w http.ResponseWriter, r *http.Request, record
 	}
 	username := strings.TrimSpace(record.Username)
 	if username == "" {
+		return session{}, false
+	}
+	if !s.proxyAuth.mintLimiter.Allow(s.clientIP(r)) {
 		return session{}, false
 	}
 	current, err := s.sessions.Create(username, false)
