@@ -120,7 +120,7 @@ func (s *Server) registerRootRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/auth/status", func(w http.ResponseWriter, r *http.Request) { s.handleAuthStatus(w, r, session{}) })
 	mux.HandleFunc("/api/auth/bootstrap", func(w http.ResponseWriter, r *http.Request) { s.handleBootstrap(w, r, session{}) })
 	mux.HandleFunc("/api/auth/login", func(w http.ResponseWriter, r *http.Request) { s.handleLogin(w, r, session{}) })
-	mux.HandleFunc("/api/auth/logout", s.requireSession(s.handleLogout))
+	mux.HandleFunc("/api/auth/logout", s.proxyAuthLogoutRetry(s.requireSession(s.handleLogout)))
 	mux.HandleFunc("/api/auth/browse-policy", s.requireSession(s.handleBrowsePolicy))
 	mux.HandleFunc("/api/events", s.requireSession(s.handleEvents))
 	mux.HandleFunc("/api/app/TrackerIcon", s.requireSession(s.handleTrackerIcon))
@@ -334,6 +334,8 @@ func isRootAbsoluteAssetPath(value string) bool {
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request, _ session) {
+	// The answer can carry a new session cookie and its CSRF token.
+	w.Header().Set("Cache-Control", "no-store")
 	if current, ok := s.developmentCurrentSession(r); ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated":             true,
@@ -557,6 +559,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, current se
 	// cookie must find it either live or remembered as ended, never neither,
 	// or reverse-proxy sign-in would mint a replacement.
 	s.proxyAuth.rememberSignedOut(current.ID)
+	if s.logoutRecordedHook != nil {
+		s.logoutRecordedHook()
+	}
 	if err := s.sessions.Delete(current.ID); err != nil {
 		s.logErrorf("web: failed to delete session during logout: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to clear session"})

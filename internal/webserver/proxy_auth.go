@@ -32,10 +32,11 @@ const (
 	// rejected request. A session that ended while a tab was open is reported as
 	// ended there, not silently replaced; the next page load signs in again.
 	proxyAuthRefreshHeader = "X-Upbrr-Session-Refresh"
-	// Sessions minted per client address in one window. A browser needs one per
-	// start; the limit bounds a client that discards the cookie it is given.
-	proxyAuthMintLimit  = 10
-	proxyAuthMintWindow = 5 * time.Minute
+	// proxyAuthMaxSessions bounds the live sessions created by proxy sign-in.
+	// Past it the oldest one is ended, so a client that discards the cookie it
+	// is given cannot pile sessions up. The bound is not keyed on a client
+	// address: behind a proxy that address is shared, or client-supplied.
+	proxyAuthMaxSessions = 32
 )
 
 type proxyAuthConfig struct {
@@ -44,15 +45,13 @@ type proxyAuthConfig struct {
 	userHeader string
 	logoutURL  string
 
-	// mintLimiter is separate from the login limiter so status calls cannot
-	// spend the password-login budget of the same client address.
-	mintLimiter *fixedWindowLimiter
-
+	mu sync.Mutex
 	// signedOut remembers sessions ended by Logout for a few minutes, keyed by
 	// a digest of the session ID, so a request still in flight with the revoked
 	// cookie cannot mint a replacement.
-	signedOutMu sync.Mutex
-	signedOut   map[[sha256.Size]byte]time.Time
+	signedOut map[[sha256.Size]byte]time.Time
+	// minted lists the sessions created by proxy sign-in, oldest first.
+	minted []string
 }
 
 // proxyAuthFromEnv returns nil when the feature is off: no secret, a secret
@@ -79,13 +78,34 @@ func proxyAuthFromEnv(getenv func(string) string) *proxyAuthConfig {
 		header = proxyAuthDefaultUserField
 	}
 	return &proxyAuthConfig{
-		secret:      secret,
-		users:       users,
-		userHeader:  header,
-		logoutURL:   strings.TrimSpace(getenv("UPBRR_WEB_PROXY_AUTH_LOGOUT_URL")),
-		mintLimiter: newFixedWindowLimiter(proxyAuthMintLimit, proxyAuthMintWindow),
-		signedOut:   make(map[[sha256.Size]byte]time.Time),
+		secret:     secret,
+		users:      users,
+		userHeader: header,
+		logoutURL:  strings.TrimSpace(getenv("UPBRR_WEB_PROXY_AUTH_LOGOUT_URL")),
+		signedOut:  make(map[[sha256.Size]byte]time.Time),
 	}
+}
+
+// admit records a session created by proxy sign-in and returns the oldest
+// ones to end so that no more than proxyAuthMaxSessions stay live. Sessions
+// that have already ended are dropped from the list.
+func (c *proxyAuthConfig) admit(sessionID string, live func(string) bool) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kept := make([]string, 0, len(c.minted)+1)
+	for _, existing := range c.minted {
+		if live(existing) {
+			kept = append(kept, existing)
+		}
+	}
+	kept = append(kept, sessionID)
+	var ended []string
+	if over := len(kept) - proxyAuthMaxSessions; over > 0 {
+		ended = append(ended, kept[:over]...)
+		kept = kept[over:]
+	}
+	c.minted = kept
+	return ended
 }
 
 // rememberSignedOut records a session ended by Logout and drops old entries.
@@ -94,8 +114,8 @@ func (c *proxyAuthConfig) rememberSignedOut(sessionID string) {
 		return
 	}
 	now := time.Now().UTC()
-	c.signedOutMu.Lock()
-	defer c.signedOutMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for key, until := range c.signedOut {
 		if now.After(until) {
 			delete(c.signedOut, key)
@@ -109,8 +129,8 @@ func (c *proxyAuthConfig) wasSignedOut(sessionID string) bool {
 	if c == nil || sessionID == "" {
 		return false
 	}
-	c.signedOutMu.Lock()
-	defer c.signedOutMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	until, found := c.signedOut[sha256.Sum256([]byte(sessionID))]
 	return found && !time.Now().UTC().After(until)
 }
@@ -165,13 +185,23 @@ func (s *Server) proxyAuthSession(w http.ResponseWriter, r *http.Request, record
 	if username == "" {
 		return session{}, false
 	}
-	if !s.proxyAuth.mintLimiter.Allow(s.clientIP(r)) {
-		return session{}, false
-	}
 	current, err := s.sessions.Create(username, false)
 	if err != nil {
 		s.logErrorf("web: proxy sign-in could not create a session: %v", err)
 		return session{}, false
+	}
+	isLive := func(id string) bool {
+		_, found := s.sessions.Get(id)
+		return found
+	}
+	for _, oldest := range s.proxyAuth.admit(current.ID, isLive) {
+		if err := s.sessions.Delete(oldest); err != nil {
+			s.logErrorf("web: proxy sign-in could not end its oldest session: %v", err)
+			continue
+		}
+		if s.backend != nil {
+			s.backend.StopSessionLogStreams(oldest)
+		}
 	}
 	s.writeSessionCookie(w, r, current)
 	return current, true
@@ -198,6 +228,23 @@ func (s *Server) proxyAuthAfterLogout(w http.ResponseWriter, r *http.Request) st
 		Secure:   s.requestScheme(r) == "https",
 	})
 	return ""
+}
+
+// proxyAuthLogoutRetry lets Logout be repeated when its first response was
+// lost: the session is already gone, so the normal handler would refuse, and
+// the browser would never learn the proxy sign-out address. A request whose
+// cookie names a session Logout ended a moment ago gets that address again.
+// Nothing changes on the server, so no session or CSRF token is required.
+func (s *Server) proxyAuthLogoutRetry(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.proxyAuth != nil && s.proxyAuth.logoutURL != "" && r.Method == http.MethodPost {
+			if cookie, err := r.Cookie(sessionCookieName); err == nil && s.proxyAuth.wasSignedOut(cookie.Value) {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "redirect": s.proxyAuth.logoutURL})
+				return
+			}
+		}
+		next(w, r)
+	}
 }
 
 // handleHealth answers liveness probes without touching sessions. A monitor

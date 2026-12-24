@@ -63,6 +63,9 @@ type Server struct {
 	developmentNoAuth  bool
 	proxyAuth          *proxyAuthConfig
 	developmentSession session
+	// logoutRecordedHook runs in Logout after the session is recorded as ended
+	// and before it is deleted. Tests use it to hold that moment open.
+	logoutRecordedHook func()
 }
 
 var (

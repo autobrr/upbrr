@@ -10,8 +10,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/autobrr/upbrr/internal/authmaterial"
@@ -237,47 +235,87 @@ func TestProxyAuthDoesNotReplaceASessionEndedByLogout(t *testing.T) {
 	}
 }
 
-func TestProxyAuthLogoutRacingStatusCallsNeverMints(t *testing.T) {
-	// Status calls from other tabs run while Logout ends the session they all
-	// carry. Before Logout they see the live session; after it they must be
-	// refused. None may come back with a different session.
+func TestProxyAuthStatusDuringLogoutNeverMints(t *testing.T) {
+	// A status call from another tab lands while Logout is ending the session
+	// it carries. The hook holds Logout at that point: the session is recorded
+	// as ended and not yet deleted. Recording it after the delete would leave a
+	// moment where the call finds neither and is given a new session.
 	server := newProxyAuthTestServer(t, "")
-	for range 25 {
-		current, err := server.sessions.Create("admin", false)
-		if err != nil {
-			t.Fatalf("Create session: %v", err)
+	current, err := server.sessions.Create("admin", false)
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+	headers := map[string]string{
+		proxyAuthSecretHeader:  proxyAuthTestSecret,
+		"X-Authentik-Username": "alice",
+	}
+	replaced := 0
+	hookRan := false
+	server.logoutRecordedHook = func() {
+		hookRan = true
+		_, cookies := proxyAuthStatus(t, server, headers, &http.Cookie{Name: sessionCookieName, Value: current.ID})
+		for _, cookie := range cookies {
+			if cookie.Name == sessionCookieName && cookie.Value != "" && cookie.Value != current.ID {
+				replaced++
+			}
 		}
-		var replaced atomic.Int32
-		var group sync.WaitGroup
-		start := make(chan struct{})
-		for range 8 {
-			group.Go(func() {
-				<-start
-				req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/auth/status", nil)
-				req.Host = "upbrr.example.test"
-				req.RemoteAddr = "172.16.0.2:40000"
-				req.Header.Set(proxyAuthSecretHeader, proxyAuthTestSecret)
-				req.Header.Set("X-Authentik-Username", "alice")
-				req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: current.ID})
-				recorder := httptest.NewRecorder()
-				server.handleAuthStatus(recorder, req, session{})
-				for _, cookie := range recorder.Result().Cookies() {
-					if cookie.Name == sessionCookieName && cookie.Value != "" && cookie.Value != current.ID {
-						replaced.Add(1)
-					}
-				}
-			})
+	}
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/auth/logout", nil)
+	recorder := httptest.NewRecorder()
+	server.handleLogout(recorder, req, current)
+	server.logoutRecordedHook = nil
+
+	if !hookRan {
+		t.Fatal("Logout did not reach the point between recording and deleting the session")
+	}
+	if replaced != 0 {
+		t.Fatal("a status call during Logout was given a new session")
+	}
+	// And once Logout has finished, the same call is still refused.
+	payload, cookies := proxyAuthStatus(t, server, headers, &http.Cookie{Name: sessionCookieName, Value: current.ID})
+	if payload["authenticated"] != false || len(cookies) != 0 {
+		t.Fatal("a status call after Logout was signed in with the ended session's cookie")
+	}
+}
+
+func TestProxyAuthLogoutCanBeRepeatedAfterALostResponse(t *testing.T) {
+	server := newProxyAuthTestServer(t, "/outpost.goauthentik.io/sign_out")
+	handler := server.proxyAuthLogoutRetry(server.requireSession(server.handleLogout))
+	current, err := server.sessions.Create("admin", false)
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+	logout := func(sessionID string, withToken bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/auth/logout", nil)
+		req.Host = "upbrr.example.test"
+		req.RemoteAddr = "172.16.0.2:40000"
+		req.Header.Set("Origin", "http://upbrr.example.test")
+		if withToken {
+			req.Header.Set("X-Csrf-Token", current.CSRFToken)
 		}
-		group.Go(func() {
-			<-start
-			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/auth/logout", nil)
-			server.handleLogout(httptest.NewRecorder(), req, current)
-		})
-		close(start)
-		group.Wait()
-		if count := replaced.Load(); count != 0 {
-			t.Fatalf("%d status call(s) racing Logout were given a new session", count)
-		}
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: sessionID})
+		recorder := httptest.NewRecorder()
+		handler(recorder, req)
+		return recorder
+	}
+	if first := logout(current.ID, true); first.Code != http.StatusOK {
+		t.Fatalf("first Logout returned %d", first.Code)
+	}
+	// The browser never saw that answer and asks again with the same cookie.
+	second := logout(current.ID, true)
+	if second.Code != http.StatusOK {
+		t.Fatalf("repeated Logout returned %d", second.Code)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode repeated logout: %v", err)
+	}
+	if payload["redirect"] != "/outpost.goauthentik.io/sign_out" {
+		t.Fatal("repeated Logout did not return the proxy sign-out address")
+	}
+	// A cookie that Logout never ended gets the ordinary refusal.
+	if other := logout("no-such-session", false); other.Code != http.StatusUnauthorized {
+		t.Fatalf("Logout with an unknown session returned %d", other.Code)
 	}
 }
 
@@ -311,17 +349,44 @@ func TestProxyAuthBoundsSessionsForAClientThatDropsItsCookie(t *testing.T) {
 		proxyAuthSecretHeader:  proxyAuthTestSecret,
 		"X-Authentik-Username": "alice",
 	}
-	for attempt := 1; attempt <= proxyAuthMintLimit; attempt++ {
-		if payload, _ := proxyAuthStatus(t, server, headers); payload["authenticated"] != true {
+	const extra = 3
+	issued := make([]string, 0, proxyAuthMaxSessions+extra)
+	for attempt := 1; attempt <= proxyAuthMaxSessions+extra; attempt++ {
+		payload, cookies := proxyAuthStatus(t, server, headers)
+		if payload["authenticated"] != true {
 			t.Fatalf("status call %d should have been signed in", attempt)
 		}
+		for _, cookie := range cookies {
+			if cookie.Name == sessionCookieName {
+				issued = append(issued, cookie.Value)
+			}
+		}
 	}
-	payload, cookies := proxyAuthStatus(t, server, headers)
-	if payload["authenticated"] != false {
-		t.Fatal("a client past the limit must not get another session")
+	if len(issued) != proxyAuthMaxSessions+extra {
+		t.Fatalf("expected %d session cookies, got %d", proxyAuthMaxSessions+extra, len(issued))
 	}
-	if len(cookies) != 0 {
-		t.Fatalf("expected no cookie, got %d", len(cookies))
+	live := 0
+	for index, id := range issued {
+		_, found := server.sessions.Get(id)
+		if found {
+			live++
+		}
+		if index < extra && found {
+			t.Fatalf("session %d should have been ended when the bound was passed", index+1)
+		}
+	}
+	if live != proxyAuthMaxSessions {
+		t.Fatalf("live proxy sessions = %d, want %d", live, proxyAuthMaxSessions)
+	}
+}
+
+func TestProxyAuthStatusIsNotCacheable(t *testing.T) {
+	server := newProxyAuthTestServer(t, "")
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/auth/status", nil)
+	recorder := httptest.NewRecorder()
+	server.handleAuthStatus(recorder, req, session{})
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
 }
 
