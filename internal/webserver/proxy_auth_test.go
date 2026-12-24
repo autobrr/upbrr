@@ -319,6 +319,45 @@ func TestProxyAuthLogoutCanBeRepeatedAfterALostResponse(t *testing.T) {
 	}
 }
 
+func TestProxyAuthLogoutRetryStillEndsALiveSession(t *testing.T) {
+	// Logout records the session before deleting it, and the delete can fail
+	// and leave the session live. The repeated Logout must then run the normal
+	// handler, checks included, and end the session.
+	server := newProxyAuthTestServer(t, "/outpost.goauthentik.io/sign_out")
+	handler := server.proxyAuthLogoutRetry(server.requireSession(server.handleLogout))
+	current, err := server.sessions.Create("admin", false)
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+	server.proxyAuth.rememberSignedOut(current.ID)
+
+	logout := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/auth/logout", nil)
+		req.Host = "upbrr.example.test"
+		req.RemoteAddr = "172.16.0.2:40000"
+		req.Header.Set("Origin", "http://upbrr.example.test")
+		if token != "" {
+			req.Header.Set("X-Csrf-Token", token)
+		}
+		req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: current.ID})
+		recorder := httptest.NewRecorder()
+		handler(recorder, req)
+		return recorder
+	}
+	if unchecked := logout(""); unchecked.Code == http.StatusOK {
+		t.Fatal("a repeated Logout for a live session skipped the normal checks")
+	}
+	if _, live := server.sessions.Get(current.ID); !live {
+		t.Fatal("the refused Logout must leave the session as it was")
+	}
+	if checked := logout(current.CSRFToken); checked.Code != http.StatusOK {
+		t.Fatalf("repeated Logout returned %d", checked.Code)
+	}
+	if _, live := server.sessions.Get(current.ID); live {
+		t.Fatal("the repeated Logout returned success and left the session live")
+	}
+}
+
 func TestProxyAuthLeavesAnEndedSessionToTheRefreshCall(t *testing.T) {
 	server := newProxyAuthTestServer(t, "")
 	headers := map[string]string{

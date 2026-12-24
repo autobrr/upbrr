@@ -235,12 +235,18 @@ func (s *Server) proxyAuthAfterLogout(w http.ResponseWriter, r *http.Request) st
 // the browser would never learn the proxy sign-out address. A request whose
 // cookie names a session Logout ended a moment ago gets that address again.
 // Nothing changes on the server, so no session or CSRF token is required.
+//
+// Only when that session is really gone. Logout records the session before it
+// deletes it, and deleting a retained session can fail and leave it live; such
+// a retry must reach the normal handler and delete the session.
 func (s *Server) proxyAuthLogoutRetry(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.proxyAuth != nil && s.proxyAuth.logoutURL != "" && r.Method == http.MethodPost {
+		if s.proxyAuth != nil && s.proxyAuth.logoutURL != "" && s.sessions != nil && r.Method == http.MethodPost {
 			if cookie, err := r.Cookie(sessionCookieName); err == nil && s.proxyAuth.wasSignedOut(cookie.Value) {
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "redirect": s.proxyAuth.logoutURL})
-				return
+				if _, live := s.sessions.Get(cookie.Value); !live {
+					writeJSON(w, http.StatusOK, map[string]any{"ok": true, "redirect": s.proxyAuth.logoutURL})
+					return
+				}
 			}
 		}
 		next(w, r)
