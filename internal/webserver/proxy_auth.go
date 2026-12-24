@@ -66,8 +66,10 @@ func proxyAuthFromEnv(getenv func(string) string) *proxyAuthConfig {
 		return nil
 	}
 	users := map[string]struct{}{}
+	// Names are kept as written: an identity provider may hold two accounts
+	// whose names differ only by case, and only the listed one is allowed.
 	for name := range strings.SplitSeq(getenv("UPBRR_WEB_PROXY_AUTH_USERS"), ",") {
-		if trimmed := strings.ToLower(strings.TrimSpace(name)); trimmed != "" {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
 			users[trimmed] = struct{}{}
 		}
 	}
@@ -152,7 +154,7 @@ func (c *proxyAuthConfig) verify(r *http.Request) bool {
 	if user == "" {
 		return false
 	}
-	_, allowed := c.users[strings.ToLower(user)]
+	_, allowed := c.users[user]
 	return allowed
 }
 

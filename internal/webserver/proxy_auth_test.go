@@ -37,7 +37,7 @@ func newProxyAuthTestServer(t *testing.T, logoutURL string) *Server {
 	}
 	server.proxyAuth = proxyAuthFromEnv(proxyAuthTestEnv(map[string]string{
 		"UPBRR_WEB_PROXY_AUTH_SECRET":     proxyAuthTestSecret,
-		"UPBRR_WEB_PROXY_AUTH_USERS":      "Alice, bob",
+		"UPBRR_WEB_PROXY_AUTH_USERS":      "alice, bob",
 		"UPBRR_WEB_PROXY_AUTH_LOGOUT_URL": logoutURL,
 	}))
 	if server.proxyAuth == nil {
@@ -93,7 +93,10 @@ func TestProxyAuthVerify(t *testing.T) {
 		headers map[string]string
 		wantOK  bool
 	}{
-		{"allowed user, right secret, case-insensitive", map[string]string{proxyAuthSecretHeader: proxyAuthTestSecret, "X-Authentik-Username": "ALICE"}, true},
+		{"allowed user, right secret", map[string]string{proxyAuthSecretHeader: proxyAuthTestSecret, "X-Authentik-Username": "Alice"}, true},
+		{"allowed user, surrounding spaces", map[string]string{proxyAuthSecretHeader: proxyAuthTestSecret, "X-Authentik-Username": " bob "}, true},
+		{"same name in another case is another user", map[string]string{proxyAuthSecretHeader: proxyAuthTestSecret, "X-Authentik-Username": "ALICE"}, false},
+		{"listed case only", map[string]string{proxyAuthSecretHeader: proxyAuthTestSecret, "X-Authentik-Username": "alice"}, false},
 		{"username without the secret", map[string]string{"X-Authentik-Username": "alice"}, false},
 		{"wrong secret", map[string]string{proxyAuthSecretHeader: strings.Repeat("x", 48), "X-Authentik-Username": "alice"}, false},
 		{"secret without a user", map[string]string{proxyAuthSecretHeader: proxyAuthTestSecret}, false},

@@ -40,7 +40,7 @@ Supported environment variables:
 | `UPBRR_WEB_OPEN_BROWSER`    | Whether to open a browser at startup                |
 | `UPBRR_WEB_TRUSTED_PROXIES` | Comma-separated trusted proxy addresses or networks |
 | `UPBRR_WEB_PROXY_AUTH_SECRET` | Turns on reverse-proxy sign-in. At least 32 characters; the proxy must send it as `X-Proxy-Auth-Secret` |
-| `UPBRR_WEB_PROXY_AUTH_USERS` | Comma-separated usernames the proxy may sign in (required with the secret) |
+| `UPBRR_WEB_PROXY_AUTH_USERS` | Comma-separated usernames the proxy may sign in, matched exactly, capitals included (required with the secret) |
 | `UPBRR_WEB_PROXY_AUTH_USER_HEADER` | Header carrying the signed-in user; default `X-Authentik-Username` |
 | `UPBRR_WEB_PROXY_AUTH_LOGOUT_URL` | Where Logout sends the browser so the proxy session ends too |
 
@@ -148,7 +148,7 @@ When an authenticating reverse proxy (Authentik, Authelia, oauth2-proxy and simi
 
 A request is believed only when it carries the shared secret in `X-Proxy-Auth-Secret` and a username on the allow list. The proxy must set **both** headers itself on every request it forwards: the secret, and the username header from the identity it has verified, each replacing any value a client sent. A proxy that adds the secret but passes a client-supplied username header through lets any visitor it admits name an allowed user. upbrr must also be reachable only through that proxy. The browser session that is created belongs to upbrr's own account; the proxy username only decides who may enter, and every allowed user has that account's full authority.
 
-The allow list is checked when a session is created. Removing a user at the proxy or from the list does not end a session that user already holds; it ends at Logout, at expiry, or when upbrr restarts.
+Usernames on the allow list are matched exactly, capitals included: write each one as the proxy reports it. The allow list is checked when a session is created. Removing a user at the proxy or from the list does not end a session that user already holds; it ends at Logout, at expiry, or when upbrr restarts.
 
 A proxy sign-in is not accepted while the stored account still needs a password login to finish an authentication upgrade; sign in with the password once and the proxy sign-in resumes.
 
