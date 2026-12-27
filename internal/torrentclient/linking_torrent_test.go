@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	qbittorrent "github.com/autobrr/go-qbittorrent"
 	"github.com/autobrr/go-torrent/bencode"
 	"github.com/autobrr/go-torrent/metainfo"
 
@@ -112,6 +113,90 @@ func TestBuildTorrentLinkPlanUsesInjectedSingleFileName(t *testing.T) {
 	}
 	if plan.root != "Tracker.Name.2026.mkv" || len(plan.files) != 1 || plan.files[0].destRel != "Tracker.Name.2026.mkv" {
 		t.Fatalf("unexpected single-file torrent plan")
+	}
+}
+
+func TestApplyTorrentContentLayoutMapsStagingPaths(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		plan      torrentLinkPlan
+		layout    qbittorrent.ContentLayout
+		wantRoot  string
+		wantDests []string
+	}{
+		{
+			name: "single file original",
+			plan: torrentLinkPlan{
+				root:  "Example.Release.2026.mkv",
+				files: []torrentLinkFile{{destRel: "Example.Release.2026.mkv"}},
+			},
+			layout:    qbittorrent.ContentLayoutOriginal,
+			wantRoot:  "Example.Release.2026.mkv",
+			wantDests: []string{"Example.Release.2026.mkv"},
+		},
+		{
+			name: "single file create subfolder",
+			plan: torrentLinkPlan{
+				root:  "Example.Release.2026.mkv",
+				files: []torrentLinkFile{{destRel: "Example.Release.2026.mkv"}},
+			},
+			layout:    qbittorrent.ContentLayoutSubfolderCreate,
+			wantRoot:  "Example.Release.2026",
+			wantDests: []string{filepath.Join("Example.Release.2026", "Example.Release.2026.mkv")},
+		},
+		{
+			name: "multi file original",
+			plan: torrentLinkPlan{
+				root:           "Example.Release.2026",
+				files:          []torrentLinkFile{{destRel: filepath.Join("Example.Release.2026", "Feature", "Example.mkv")}},
+				torrentIsMulti: true,
+			},
+			layout:    qbittorrent.ContentLayoutOriginal,
+			wantRoot:  "Example.Release.2026",
+			wantDests: []string{filepath.Join("Example.Release.2026", "Feature", "Example.mkv")},
+		},
+		{
+			name: "multi file create subfolder",
+			plan: torrentLinkPlan{
+				root:           "Example.Release.2026",
+				files:          []torrentLinkFile{{destRel: filepath.Join("Example.Release.2026", "Feature", "Example.mkv")}},
+				torrentIsMulti: true,
+			},
+			layout:    qbittorrent.ContentLayoutSubfolderCreate,
+			wantRoot:  "Example.Release.2026",
+			wantDests: []string{filepath.Join("Example.Release.2026", "Feature", "Example.mkv")},
+		},
+		{
+			name: "multi file no subfolder",
+			plan: torrentLinkPlan{
+				root:           "Example.Release.2026",
+				files:          []torrentLinkFile{{destRel: filepath.Join("Example.Release.2026", "Feature", "Example.mkv")}},
+				torrentIsMulti: true,
+			},
+			layout:    qbittorrent.ContentLayoutSubfolderNone,
+			wantRoot:  "Example.Release.2026",
+			wantDests: []string{filepath.Join("Feature", "Example.mkv")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := applyTorrentContentLayout(tt.plan, tt.layout)
+			if err != nil {
+				t.Fatalf("apply layout: %v", err)
+			}
+			if got.root != tt.wantRoot || len(got.files) != len(tt.wantDests) {
+				t.Fatalf("layout root=%q files=%d", got.root, len(got.files))
+			}
+			for index, file := range got.files {
+				if file.destRel != tt.wantDests[index] {
+					t.Fatalf("destRel[%d] = %q, want %q", index, file.destRel, tt.wantDests[index])
+				}
+			}
+		})
 	}
 }
 
@@ -338,7 +423,7 @@ func TestPrepareLinkStagingReturnsPlannerCancellation(t *testing.T) {
 	}, api.ClientSubject{
 		SourcePath: source,
 		FileList:   []string{source},
-	}, api.TorrentResult{Path: filepath.Join(root, "injected.torrent"), Tracker: "EXAMPLE"}, nil)
+	}, api.TorrentResult{Path: filepath.Join(root, "injected.torrent"), Tracker: "EXAMPLE"}, nil, "")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal("expected planner cancellation")
 	}
@@ -362,7 +447,7 @@ func TestPrepareLinkStagingRejectsURLOnlyWhenFallbackDisabled(t *testing.T) {
 	_, err := service.prepareLinkStaging(context.Background(), "qbit", client, api.ClientSubject{
 		SourcePath: source,
 		FileList:   []string{source},
-	}, api.TorrentResult{URL: "https://tracker.example/torrent/1", Tracker: "EXAMPLE"}, nil)
+	}, api.TorrentResult{URL: "https://tracker.example/torrent/1", Tracker: "EXAMPLE"}, nil, "")
 	if err == nil {
 		t.Fatal("expected URL-only layout validation error")
 	}

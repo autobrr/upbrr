@@ -135,6 +135,8 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 						}
 						_, _ = w.Write([]byte("[]"))
 					}
+				case "/api/v2/app/preferences":
+					_, _ = w.Write([]byte(`{"torrent_content_layout":"Original"}`))
 				case "/api/v2/app/webapiVersion":
 					if outcome == "already installed" {
 						t.Error("unexpected version probe without an attempted add")

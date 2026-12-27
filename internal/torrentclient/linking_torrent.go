@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	qbittorrent "github.com/autobrr/go-qbittorrent"
 	"github.com/autobrr/go-torrent/metainfo"
 
 	pathutil "github.com/autobrr/upbrr/internal/pathing"
@@ -135,6 +136,97 @@ func buildTorrentLinkPlan(ctx context.Context, torrentPath string, meta api.Clie
 		return torrentLinkPlan{}, err
 	}
 	return plan, nil
+}
+
+// normalizeTorrentContentLayout applies the default for missing values and
+// rejects unrecognized layout names.
+func normalizeTorrentContentLayout(layout qbittorrent.ContentLayout) (qbittorrent.ContentLayout, error) {
+	switch layout {
+	case "", qbittorrent.ContentLayoutOriginal:
+		return qbittorrent.ContentLayoutOriginal, nil
+	case qbittorrent.ContentLayoutSubfolderCreate, qbittorrent.ContentLayoutSubfolderNone:
+		return layout, nil
+	default:
+		return "", fmt.Errorf("unsupported torrent content layout %q", layout)
+	}
+}
+
+// applyTorrentContentLayout maps the metainfo-shaped staging plan to the
+// layout requested when qBittorrent adds the torrent. It mirrors qBittorrent's
+// normalization: single-file torrents gain a subfolder named after the file
+// without its extension, while multi-file torrents lose their root folder. The
+// plan is returned unchanged for the original layout and for layouts that
+// already match the metainfo shape.
+func applyTorrentContentLayout(plan torrentLinkPlan, layout qbittorrent.ContentLayout) (torrentLinkPlan, error) {
+	switch layout {
+	case "", qbittorrent.ContentLayoutOriginal:
+		return plan, nil
+	case qbittorrent.ContentLayoutSubfolderCreate:
+		if plan.torrentIsMulti {
+			return plan, nil
+		}
+		folder, err := torrentContentSubfolder(plan.root)
+		if err != nil {
+			return torrentLinkPlan{}, err
+		}
+		for index := range plan.files {
+			plan.files[index].destRel = filepath.Join(folder, plan.files[index].destRel)
+		}
+		plan.root = folder
+		return plan, nil
+	case qbittorrent.ContentLayoutSubfolderNone:
+		if !plan.torrentIsMulti {
+			return plan, nil
+		}
+		for index := range plan.files {
+			rel, err := filepath.Rel(plan.root, plan.files[index].destRel)
+			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return torrentLinkPlan{}, fmt.Errorf("strip torrent root folder from %q", plan.files[index].destRel)
+			}
+			plan.files[index].destRel = rel
+		}
+		return plan, nil
+	default:
+		return torrentLinkPlan{}, fmt.Errorf("unsupported torrent content layout %q", layout)
+	}
+}
+
+// torrentContentSubfolder returns the folder name qBittorrent adds around a
+// single-file torrent: the file name without its final extension.
+func torrentContentSubfolder(name string) (string, error) {
+	folder := strings.TrimSuffix(name, filepath.Ext(name))
+	if folder == "" {
+		folder = name
+	}
+	if folder == "." || folder == ".." || filepath.IsAbs(folder) || filepath.VolumeName(folder) != "" || strings.ContainsAny(folder, `/\`) {
+		return "", fmt.Errorf("unsafe torrent content subfolder %q", folder)
+	}
+	return folder, nil
+}
+
+// torrentLinkDestinations returns the unique top-level paths written beneath
+// trackerDir by plan. Cleanup removes only these paths, never the whole tracker
+// directory.
+func torrentLinkDestinations(trackerDir string, plan torrentLinkPlan) ([]string, error) {
+	seen := make(map[string]struct{}, len(plan.files))
+	dests := make([]string, 0, len(plan.files))
+	for _, file := range plan.files {
+		clean := filepath.Clean(file.destRel)
+		if clean == "." || clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("staged torrent path escapes tracker directory: %q", file.destRel)
+		}
+		first, _, _ := strings.Cut(filepath.ToSlash(clean), "/")
+		dest := filepath.Join(trackerDir, first)
+		if !pathutil.IsWithinRoot(trackerDir, dest) {
+			return nil, fmt.Errorf("staged torrent path escapes tracker directory: %q", file.destRel)
+		}
+		if _, ok := seen[dest]; ok {
+			continue
+		}
+		seen[dest] = struct{}{}
+		dests = append(dests, dest)
+	}
+	return dests, nil
 }
 
 // sourceLinkCandidates enumerates regular files below the prepared source path.

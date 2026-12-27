@@ -17,6 +17,8 @@ import (
 
 	"github.com/autobrr/upbrr/internal/config"
 	internalerrors "github.com/autobrr/upbrr/internal/errors"
+
+	qbittorrent "github.com/autobrr/go-qbittorrent"
 	"github.com/autobrr/upbrr/internal/logging"
 	pathutil "github.com/autobrr/upbrr/internal/pathing"
 	"github.com/autobrr/upbrr/internal/redaction"
@@ -28,21 +30,22 @@ import (
 // staging derived from a local torrent artifact.
 type linkStagingResult struct {
 	SavePath        string
+	ContentLayout   qbittorrent.ContentLayout
 	Linked          bool
 	LayoutValidated bool
 	FileCount       int
 	Cleanup         *linkStagingCleanup
 }
 
-// linkStagingCleanup records the staged destination to remove when client
-// injection fails and whether its now-empty tracker directory may also be removed.
+// linkStagingCleanup records the staged top-level destinations to remove when
+// client injection fails and whether its now-empty tracker directory may also be removed.
 type linkStagingCleanup struct {
 	TrackerDir       string
-	Dest             string
+	Dests            []string
 	RemoveTrackerDir bool
 }
 
-// Run removes the staged destination after proving it is a child of TrackerDir.
+// Run removes each staged destination after proving it is a child of TrackerDir.
 // It removes TrackerDir only when requested and the directory is empty.
 func (c *linkStagingCleanup) Run() error {
 	if c == nil {
@@ -52,19 +55,21 @@ func (c *linkStagingCleanup) Run() error {
 	if err != nil {
 		return err
 	}
-	dest, err := absLocalPath("link staging destination", c.Dest)
-	if err != nil {
-		return err
-	}
-	if !pathutil.IsWithinRoot(trackerDir, dest) || pathutil.SamePath(trackerDir, dest) {
-		return fmt.Errorf("link staging cleanup destination escapes tracker dir: %w", internalerrors.ErrInvalidInput)
-	}
-	if _, err := os.Lstat(dest); err == nil {
-		if err := os.RemoveAll(dest); err != nil {
-			return fmt.Errorf("remove staged destination: %w", err)
+	for _, stagedDest := range c.Dests {
+		dest, err := absLocalPath("link staging destination", stagedDest)
+		if err != nil {
+			return err
 		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat staged destination: %w", err)
+		if !pathutil.IsWithinRoot(trackerDir, dest) || pathutil.SamePath(trackerDir, dest) {
+			return fmt.Errorf("link staging cleanup destination escapes tracker dir: %w", internalerrors.ErrInvalidInput)
+		}
+		if _, err := os.Lstat(dest); err == nil {
+			if err := os.RemoveAll(dest); err != nil {
+				return fmt.Errorf("remove staged destination: %w", err)
+			}
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("stat staged destination: %w", err)
+		}
 	}
 	if !c.RemoveTrackerDir {
 		return nil
@@ -100,6 +105,7 @@ func (s *Service) prepareLinkStaging(
 	meta api.ClientSubject,
 	torrent api.TorrentResult,
 	payload []byte,
+	contentLayout qbittorrent.ContentLayout,
 ) (linkStagingResult, error) {
 	logger := logging.FromContext(ctx, s.logger)
 	mode := client.LinkingMode()
@@ -109,6 +115,10 @@ func (s *Service) prepareLinkStaging(
 	}
 	if mode != "symlink" && mode != "hardlink" && mode != "reflink" {
 		return linkStagingResult{}, fmt.Errorf("clients: %s linking must be symlink, hardlink, reflink, or empty", clientName)
+	}
+	contentLayout, err := normalizeTorrentContentLayout(contentLayout)
+	if err != nil {
+		return linkStagingResult{}, fmt.Errorf("clients: %s content layout: %w", clientName, err)
 	}
 
 	source, err := sourcePathForLinking(meta)
@@ -146,13 +156,17 @@ func (s *Service) prepareLinkStaging(
 			}
 			return linkStagingResult{}, fmt.Errorf("clients: %s plan %s staging from injected torrent: %w", clientName, mode, err)
 		}
-		torrentPlan = plan
+		torrentPlan, err = applyTorrentContentLayout(plan, contentLayout)
+		if err != nil {
+			return linkStagingResult{}, fmt.Errorf("clients: %s content layout %s: %w", clientName, contentLayout, err)
+		}
 		logger.Debugf(
-			"clients: injected torrent layout ready client=%s tracker=%s root=%q files=%d padding_files=%d multi_file=%t",
+			"clients: injected torrent layout ready client=%s tracker=%s layout=%s root=%q files=%d padding_files=%d multi_file=%t",
 			clientName,
 			tracker,
-			plan.root,
-			len(plan.files),
+			contentLayout,
+			torrentPlan.root,
+			len(torrentPlan.files),
 			plan.paddingFiles,
 			plan.torrentIsMulti,
 		)
@@ -233,14 +247,25 @@ func (s *Service) prepareLinkStaging(
 			continue
 		}
 
-		dest := filepath.Join(trackerDir, torrentPlan.root)
-		if !pathutil.IsWithinRoot(trackerDir, dest) {
-			lastErr = fmt.Errorf("clients: %s link destination escapes target: %w", clientName, internalerrors.ErrInvalidInput)
+		dests, err := torrentLinkDestinations(trackerDir, torrentPlan)
+		if err != nil {
+			lastErr = fmt.Errorf("clients: %s link destination: %w", clientName, err)
 			continue
 		}
-		destExisted, err := pathExists(dest)
-		if err != nil {
-			lastErr = fmt.Errorf("clients: %s stat link destination: %w", clientName, err)
+		destExisted := false
+		var statErr error
+		for _, dest := range dests {
+			exists, existsErr := pathExists(dest)
+			if existsErr != nil {
+				statErr = existsErr
+				break
+			}
+			if exists {
+				destExisted = true
+			}
+		}
+		if statErr != nil {
+			lastErr = fmt.Errorf("clients: %s stat link destination: %w", clientName, statErr)
 			continue
 		}
 		linkErr := createTorrentLinkPlan(ctx, trackerDir, torrentPlan, mode)
@@ -248,7 +273,7 @@ func (s *Service) prepareLinkStaging(
 			if !destExisted {
 				if cleanupErr := (&linkStagingCleanup{
 					TrackerDir:       trackerDir,
-					Dest:             dest,
+					Dests:            dests,
 					RemoveTrackerDir: !trackerDirExisted,
 				}).Run(); cleanupErr != nil {
 					logger.Warnf("clients: %s cleanup failed after staged link error target=%s: %v", clientName, linkTarget, cleanupErr)
@@ -262,22 +287,24 @@ func (s *Service) prepareLinkStaging(
 		if !destExisted {
 			cleanup = &linkStagingCleanup{
 				TrackerDir:       trackerDir,
-				Dest:             dest,
+				Dests:            dests,
 				RemoveTrackerDir: !trackerDirExisted,
 			}
 		}
 		result := linkStagingResult{
 			SavePath:        qbitSavePath(savePath),
+			ContentLayout:   contentLayout,
 			Linked:          true,
 			LayoutValidated: true,
 			FileCount:       len(torrentPlan.files),
 			Cleanup:         cleanup,
 		}
 		logger.Debugf(
-			"clients: linked torrent staging ready client=%s tracker=%s mode=%s files=%d layout_validated=%t path_mapping=%s save_path=[REDACTED]",
+			"clients: linked torrent staging ready client=%s tracker=%s mode=%s layout=%s files=%d layout_validated=%t path_mapping=%s save_path=[REDACTED]",
 			clientName,
 			tracker,
 			mode,
+			result.ContentLayout,
 			result.FileCount,
 			result.LayoutValidated,
 			mappingState,

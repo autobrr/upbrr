@@ -511,14 +511,6 @@ func (s *Service) injectQbit(
 	var qbitLogins qbitLoginTracker
 	qbitHTTP.Transport = qbitLoginValidatingTransport{base: baseTransport, logins: &qbitLogins}
 
-	var staging linkStagingResult
-	if verification == nil {
-		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent, payload)
-		if err != nil {
-			return err
-		}
-	}
-
 	qbitCtx, cancel := context.WithTimeout(ctx, qbitInjectHTTPTimeout)
 	defer cancel()
 
@@ -530,12 +522,16 @@ func (s *Service) injectQbit(
 	)
 	if !client.UsesQuiProxy() {
 		if err := qbit.LoginCtx(qbitCtx); err != nil {
-			s.cleanupFailedLinkStaging(ctx, name, torrent.Tracker, staging)
 			return fmt.Errorf("clients: %s qbit login: %w", name, err)
 		}
 		logger.Debugf("clients: connected to qbit client %s", name)
 	} else {
 		logger.Debugf("clients: using qbit proxy for client %s", name)
+	}
+
+	contentLayout := qbittorrent.ContentLayoutOriginal
+	if client.LinkingMode() != "" {
+		contentLayout = s.qbitContentLayout(ctx, name, torrent.Tracker, qbit)
 	}
 
 	if verification != nil {
@@ -544,16 +540,17 @@ func (s *Service) injectQbit(
 			logger.Debugf("clients: qbit injection verification client=%s tracker=%s state=reused", name, logTracker(torrent.Tracker))
 			return nil
 		}
-		cancel()
-		staging, err = s.prepareLinkStaging(ctx, name, client, meta, torrent, payload)
-		if err != nil {
-			return err
-		}
-		// Local staging must not consume the add/readback HTTP deadline. Keep
-		// the session: go-qbittorrent logs in again if a request gets HTTP 403.
-		qbitCtx, cancel = context.WithTimeout(ctx, qbitInjectHTTPTimeout)
-		defer cancel()
 	}
+
+	// Local staging must not consume the add/readback HTTP deadline. Keep the
+	// session: go-qbittorrent logs in again if a request gets HTTP 403.
+	cancel()
+	staging, err := s.prepareLinkStaging(ctx, name, client, meta, torrent, payload, contentLayout)
+	if err != nil {
+		return err
+	}
+	qbitCtx, cancel = context.WithTimeout(ctx, qbitInjectHTTPTimeout)
+	defer cancel()
 
 	options := qbittorrent.TorrentAddOptions{}
 	logger.Debugf("clients: preparing qbit add options client=%s tracker=%s cross_seed=%t", name, strings.TrimSpace(torrent.Tracker), torrent.CrossSeed)
@@ -561,10 +558,12 @@ func (s *Service) injectQbit(
 	options.SkipHashCheck = true
 	if staging.Linked {
 		options.SavePath = staging.SavePath
+		options.ContentLayout = staging.ContentLayout
 		logger.Debugf(
-			"clients: qbit link staging selected client=%s tracker=%s files=%d layout_validated=%t save_path=[REDACTED]",
+			"clients: qbit link staging selected client=%s tracker=%s layout=%s files=%d layout_validated=%t save_path=[REDACTED]",
 			name,
 			strings.TrimSpace(torrent.Tracker),
+			staging.ContentLayout,
 			staging.FileCount,
 			staging.LayoutValidated,
 		)
@@ -772,6 +771,36 @@ func qbitAutomaticManagementEnabled(meta api.ClientSubject, configuredPaths conf
 		}
 	}
 	return false
+}
+
+// qbitContentLayout reads the client's torrent content layout preference so
+// staged links match the tree qBittorrent expects when it adds the torrent.
+// Unavailable, unknown, or blank answers keep the original metainfo layout.
+func (s *Service) qbitContentLayout(ctx context.Context, name string, tracker string, qbit *qbittorrent.Client) qbittorrent.ContentLayout {
+	logger := logging.FromContext(ctx, s.logger)
+	probeCtx, stop := context.WithTimeout(ctx, qbitVersionProbeTimeout)
+	defer stop()
+	source := "client"
+	layout := qbittorrent.ContentLayoutOriginal
+	prefs, err := qbit.GetAppPreferencesCtx(probeCtx)
+	if err != nil {
+		source = "default"
+	} else {
+		value, normalizeErr := normalizeTorrentContentLayout(qbittorrent.ContentLayout(strings.TrimSpace(prefs.TorrentContentLayout)))
+		if normalizeErr != nil {
+			source = "default"
+		} else {
+			layout = value
+		}
+	}
+	logger.Debugf(
+		"clients: qbit content layout client=%s tracker=%s layout=%s layout_source=%s",
+		name,
+		logTracker(tracker),
+		layout,
+		source,
+	)
+	return layout
 }
 
 func logTracker(tracker string) string {

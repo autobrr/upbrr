@@ -1385,6 +1385,126 @@ func TestInjectQbitClientHardlinksSourceAndUsesLinkedSavePath(t *testing.T) {
 	}
 }
 
+func TestInjectQbitClientStagesLinksForClientContentLayout(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		layout        string
+		torrentRoot   string
+		multi         bool
+		relPath       string
+		wantStagedRel string
+	}{
+		{
+			name:          "single file create subfolder",
+			layout:        "Subfolder",
+			torrentRoot:   "Tracker.Name.2026.mkv",
+			wantStagedRel: filepath.Join("Tracker.Name.2026", "Tracker.Name.2026.mkv"),
+		},
+		{
+			name:          "multi file no subfolder",
+			layout:        "NoSubfolder",
+			torrentRoot:   "Tracker.Release.2026",
+			multi:         true,
+			relPath:       filepath.Join("Feature", "Tracker.Name.2026.mkv"),
+			wantStagedRel: filepath.Join("Feature", "Tracker.Name.2026.mkv"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var mu sync.Mutex
+			var addContentLayout string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/auth/login":
+					_, _ = w.Write([]byte("Ok."))
+				case "/api/v2/app/preferences":
+					_, _ = w.Write([]byte(`{"torrent_content_layout":"` + tt.layout + `"}`))
+				case "/api/v2/torrents/add":
+					if err := r.ParseMultipartForm(10 << 20); err != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					mu.Lock()
+					addContentLayout = r.FormValue("contentLayout")
+					mu.Unlock()
+					_, _ = w.Write([]byte("Ok."))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			root := t.TempDir()
+			linkRoot := filepath.Join(root, "links")
+			if err := os.MkdirAll(linkRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var source, sourcePath string
+			if tt.multi {
+				sourceDir := filepath.Join(root, "source")
+				sourcePath = filepath.Join(sourceDir, tt.relPath)
+				if err := os.MkdirAll(filepath.Dir(sourcePath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				source = sourceDir
+			} else {
+				sourcePath = filepath.Join(root, "source.mkv")
+				source = sourcePath
+			}
+			if err := os.WriteFile(sourcePath, []byte("media"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			torrentPath := filepath.Join(root, "sample.torrent")
+			writeQbitTestTorrent(t, torrentPath, tt.torrentRoot, map[string]string{tt.relPath: sourcePath}, tt.multi)
+
+			svc := NewService(config.Config{
+				Trackers: config.TrackersConfig{Trackers: map[string]config.TrackerConfig{
+					"AITHER": {LinkDirName: "aither-links"},
+				}},
+				TorrentClients: map[string]config.TorrentClientConfig{
+					"qbit": {
+						Type:         "qbit",
+						URL:          server.URL,
+						Username:     "user",
+						Password:     "pass",
+						Linking:      "hardlink",
+						LinkedFolder: config.StringList{linkRoot},
+					},
+				},
+			}, nil)
+
+			meta := api.ClientSubject{SourcePath: source, FileList: []string{sourcePath}}
+			if err := svc.Inject(context.Background(), meta, api.TorrentResult{Path: torrentPath, Tracker: "AITHER"}); err != nil {
+				t.Fatalf("inject: %v", err)
+			}
+
+			staged := filepath.Join(linkRoot, "aither-links", tt.wantStagedRel)
+			stagedInfo, err := os.Stat(staged)
+			if err != nil {
+				t.Fatalf("stat staged file: %v", err)
+			}
+			sourceInfo, err := os.Stat(sourcePath)
+			if err != nil {
+				t.Fatalf("stat source file: %v", err)
+			}
+			if !os.SameFile(sourceInfo, stagedInfo) {
+				t.Fatal("staged file is not a hardlink of the source")
+			}
+			mu.Lock()
+			gotAddLayout := addContentLayout
+			mu.Unlock()
+			if gotAddLayout != tt.layout {
+				t.Fatalf("contentLayout = %q, want %q", gotAddLayout, tt.layout)
+			}
+		})
+	}
+}
+
 func TestInjectQbitClientRejectsUnmappedLinkedSavePath(t *testing.T) {
 	t.Parallel()
 
