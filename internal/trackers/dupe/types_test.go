@@ -47,15 +47,15 @@ func TestSearchEvidenceEffectiveCompleteRequiresAuthoritativeWorkScope(t *testin
 		want  bool
 	}{
 		{
-name: "provider",
- scope: WorkScopeProviderID,
- want: true,
-},
+			name:  "provider",
+			scope: WorkScopeProviderID,
+			want:  true,
+		},
 		{
-name: "tracker group",
- scope: WorkScopeTrackerGroup,
- want: true,
-},
+			name:  "tracker group",
+			scope: WorkScopeTrackerGroup,
+			want:  true,
+		},
 		{name: "title", scope: WorkScopeTitle},
 		{name: "unknown", scope: WorkScopeUnknown},
 	} {
@@ -86,12 +86,12 @@ func TestCandidateProviderIdentityEvidence(t *testing.T) {
 		t.Fatal("adapter mutation changed retained provider evidence")
 	}
 	identity := api.ExternalIdentity{
-IMDBID: 12345,
- TVDBID: 100001,
- TMDBID: 200001,
- MALID: 400001,
- TVmazeID: 500001,
-}
+		IMDBID:   12345,
+		TVDBID:   100001,
+		TMDBID:   200001,
+		MALID:    400001,
+		TVmazeID: 500001,
+	}
 	if conflicts := providerIdentityConflicts(candidate.ProviderIDs, identity); len(conflicts) != 1 || conflicts[0] != "tmdb" {
 		t.Fatalf("unexpected conflicts from equivalent, unsupported or missing provider IDs: %v", conflicts)
 	}

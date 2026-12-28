@@ -441,6 +441,9 @@ func normalizeCandidateFacts(candidate TrackerCandidate) normalizedFacts {
 	if candidate.TVScope != nil {
 		coverage := facts.Content.Coverage
 		facts.Content = numberedTVScope(candidate.TVScope, FactOriginTrackerAPI)
+		if numberedScopeContradictsCoverage(facts.Content.Episodes, coverage) {
+			coverage.Status = api.MetadataEvidenceStatusContradictory
+		}
 		facts.Content.Coverage = coverage
 	} else if candidate.contentFromTitle {
 		facts.Content.Origin = FactOriginTrackerTitle

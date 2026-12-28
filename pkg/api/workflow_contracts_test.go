@@ -25,10 +25,10 @@ func TestNumberedTVScopeSurvivesProjectionPersistenceAndClone(t *testing.T) {
 	snapshot := TrackerReleaseProjectionSet{Projections: []TrackerReleaseProjection{{
 		TrackerID: "ANT",
 		DuplicateTarget: TrackerDuplicateTarget{TVScope: &DupeTVScope{
-Season: new(0),
- Episodes: []int{1, 3},
- FromFiles: true,
-}},
+			Season:    new(0),
+			Episodes:  []int{1, 3},
+			FromFiles: true,
+		}},
 	}}}
 	clone, err := snapshot.Clone()
 	if err != nil {

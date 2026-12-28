@@ -541,16 +541,45 @@ func TestDatedCompleteSeasonsRetainSeasonIdentity(t *testing.T) {
 	}
 }
 
+func TestNumberedCandidateFileMembership(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		video     string
+		episodes  []int
+		fileCount int
+		want      api.DupeRelation
+	}{
+		{"Example.S01E01.mkv", []int{1}, 2, api.DupeRelationCoexists},
+		{"Example.S01E02.mkv", []int{1}, 2, api.DupeRelationManualReview},
+		{"Example.S01E01.mkv", []int{1, 3}, 2, api.DupeRelationManualReview},
+		{"Example.S01E01.mkv", []int{1, 3}, 3, api.DupeRelationCoexists},
+		{"Example.S01E02.mkv", []int{1, 3}, 3, api.DupeRelationManualReview},
+	} {
+		candidate := NormalizeCandidate(api.DupeEntry{
+			Name:      "Example.S01",
+			Season:    1,
+			Episode:   1,
+			TVScope:   &api.DupeTVScope{Season: new(1), Episodes: tc.episodes},
+			Files:     []string{tc.video, "Example.nfo"},
+			FileCount: tc.fileCount,
+		}, "")
+		got := Evaluate(api.TrackerDuplicateTarget{Season: 1, Episode: 2}, []TrackerCandidate{candidate}, trackerspkg.DupePolicy{}, SearchEvidence{Complete: true, WorkScope: WorkScopeProviderID})
+		if got.Candidates[0].Relation != tc.want || got.RequiresAction != (tc.want == api.DupeRelationManualReview) {
+			t.Errorf("%s episodes=%v count=%d: relation=%s action=%t", tc.video, tc.episodes, tc.fileCount, got.Candidates[0].Relation, got.RequiresAction)
+		}
+	}
+}
+
 func TestNumberedCandidateRetainsConflictingFileSeason(t *testing.T) {
 	t.Parallel()
 	files := []string{"Example.S02E01.mkv"}
 	candidate := NormalizeCandidate(api.DupeEntry{
-		Name: "Example.S01",
- Season: 1,
- Pack: true,
-		Files: files,
- FileCount: len(files),
-		TVScope: NumberedTVScopeFromFiles(files, len(files), new(1)),
+		Name:      "Example.S01",
+		Season:    1,
+		Pack:      true,
+		Files:     files,
+		FileCount: len(files),
+		TVScope:   NumberedTVScopeFromFiles(files, len(files), new(1)),
 	}, "")
 	got := Evaluate(api.TrackerDuplicateTarget{Season: 2, Episode: 2}, []TrackerCandidate{candidate}, trackerspkg.DupePolicy{}, SearchEvidence{Complete: true, WorkScope: WorkScopeProviderID})
 	if got.Candidates[0].Relation != api.DupeRelationManualReview || !got.RequiresAction {
@@ -563,16 +592,16 @@ func TestNumberedMembershipConflictsWithExplicitTitleRange(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		target := api.TrackerDuplicateTarget{Season: 1, Episode: 2}
 		candidate := TrackerCandidate{
-Name: "Example.S01E01-E03",
- Season: 1,
- TVScope: &api.DupeTVScope{Season: new(1), Episodes: []int{1, 3}},
-}
+			Name:    "Example.S01E01-E03",
+			Season:  1,
+			TVScope: &api.DupeTVScope{Season: new(1), Episodes: []int{1, 3}},
+		}
 		if reverse {
 			target = api.TrackerDuplicateTarget{
-Names: []string{candidate.Name},
- Season: 1,
- TVScope: candidate.TVScope,
-}
+				Names:   []string{candidate.Name},
+				Season:  1,
+				TVScope: candidate.TVScope,
+			}
 			candidate = TrackerCandidate{Season: 1, Episode: 2}
 		}
 		got := Evaluate(target, []TrackerCandidate{candidate}, trackerspkg.DupePolicy{}, SearchEvidence{Complete: true, WorkScope: WorkScopeProviderID})

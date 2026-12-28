@@ -508,8 +508,8 @@ func TestEvaluateRulesPTPRejectsTVPacks(t *testing.T) {
 
 func TestEvaluateRulesANTDoesNotBlanketRejectTV(t *testing.T) {
 	meta := api.RuleSubject{
-		Identity:    api.ExternalIdentity{Category: "tv"},
-		Assessments: api.ReleaseAssessments{MediaInfoUniqueID: api.UniqueIDStatusPresent},
+		Identity:      api.ExternalIdentity{Category: "tv"},
+		Assessments:   api.ReleaseAssessments{MediaInfoUniqueID: api.UniqueIDStatusPresent},
 		LanguageFacts: api.LanguageFacts{ProgrammeLanguages: []string{"English"}, ProgrammeStatus: api.MetadataEvidenceStatusComplete},
 	}
 	failures := evaluateNonMetadataRulesForTest(context.Background(), "ANT", meta)

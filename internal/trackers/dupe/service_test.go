@@ -1136,24 +1136,24 @@ func TestProjectAdapterResultPreservesProviderConflicts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			meta := api.DuplicateSubject{
 				Identity: api.ExternalIdentity{
-Category: api.CanonicalCategoryTV,
- TVDBID: 100001,
- TMDBID: 200001,
-},
+					Category: api.CanonicalCategoryTV,
+					TVDBID:   100001,
+					TMDBID:   200001,
+				},
 				Projection: &api.TrackerReleaseProjection{DuplicateTarget: api.TrackerDuplicateTarget{
-					Names: []string{"Example.S01E01.1080p.WEB-DL-GRP"},
- Category: "tv",
- Season: 1,
- Episode: 1,
- Resolution: "1080p",
+					Names:      []string{"Example.S01E01.1080p.WEB-DL-GRP"},
+					Category:   "tv",
+					Season:     1,
+					Episode:    1,
+					Resolution: "1080p",
 				}},
 			}
 			entry := api.DupeEntry{
-ID: "1",
- Name: "Example.Series",
- Season: 1,
- Episode: test.episode,
- Res: test.resolution,
+				ID:          "1",
+				Name:        "Example.Series",
+				Season:      1,
+				Episode:     test.episode,
+				Res:         test.resolution,
 				ProviderIDs: []api.TrackerProviderID{{Provider: "tvdb", Value: "100001"}, {Provider: "tmdb", Value: test.tmdb}},
 			}
 			entry.Pack = test.pack

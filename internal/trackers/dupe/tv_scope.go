@@ -106,3 +106,19 @@ func numberedScopeContradictsTitle(scope, title contentScope, numbered bool) boo
 	}
 	return contentScopesContradict(scope, title)
 }
+
+func numberedScopeContradictsCoverage(episodes []int, coverage api.EpisodeCoverage) bool {
+	if len(episodes) == 0 || len(coverage.Episodes) == 0 {
+		return false
+	}
+	if coverage.Status == api.MetadataEvidenceStatusComplete {
+		return !slices.Equal(episodes, coverage.Episodes)
+	}
+	// A partial inventory can only contradict the scope by showing an unexpected episode.
+	for _, episode := range coverage.Episodes {
+		if _, found := slices.BinarySearch(episodes, episode); !found {
+			return true
+		}
+	}
+	return false
+}
