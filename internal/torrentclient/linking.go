@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -37,17 +38,19 @@ type linkStagingResult struct {
 	Cleanup         *linkStagingCleanup
 }
 
-// linkStagingCleanup records the staged files to unlink when client injection
-// fails and whether its now-empty tracker directory may also be removed.
+// linkStagingCleanup records the staged files and directories created by an
+// attempt when client injection fails and whether its now-empty tracker
+// directory may also be removed.
 type linkStagingCleanup struct {
 	TrackerDir       string
 	Files            []string
+	Dirs             []string
 	RemoveTrackerDir bool
 }
 
 // Run unlinks each staged file after proving its parent is within TrackerDir,
-// then removes empty parent directories. It removes TrackerDir only when
-// requested and the directory is empty.
+// removes directories created by the attempt, and combines cleanup errors. It
+// removes TrackerDir only when requested and the directory is empty.
 func (c *linkStagingCleanup) Run() error {
 	if c == nil {
 		return nil
@@ -56,55 +59,60 @@ func (c *linkStagingCleanup) Run() error {
 	if err != nil {
 		return err
 	}
+	var cleanupErrs []error
 	for _, stagedFile := range c.Files {
 		file, err := absLocalPath("link staging file", stagedFile)
 		if err != nil {
-			return err
+			cleanupErrs = append(cleanupErrs, err)
+			continue
 		}
 		if pathutil.SamePath(trackerDir, file) || !pathutil.IsWithinRoot(trackerDir, filepath.Dir(file)) {
-			return fmt.Errorf("link staging cleanup destination escapes tracker dir: %w", internalerrors.ErrInvalidInput)
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("link staging cleanup destination escapes tracker dir: %w", internalerrors.ErrInvalidInput))
+			continue
 		}
 		if _, err := os.Lstat(file); err == nil {
 			if err := os.Remove(file); err != nil {
-				return fmt.Errorf("remove staged file: %w", err)
-			}
-			if err := removeEmptyParentDirs(trackerDir, file); err != nil {
-				return err
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("remove staged file: %w", err))
 			}
 		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("stat staged file: %w", err)
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("stat staged file: %w", err))
 		}
 	}
-	if !c.RemoveTrackerDir {
-		return nil
+	cleanupErrs = append(cleanupErrs, removeCreatedDirectories(trackerDir, c.Dirs, false)...)
+	if c.RemoveTrackerDir {
+		if err := removeEmptyDir(trackerDir, "remove staged tracker dir"); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
+		}
 	}
-	return removeEmptyDir(trackerDir, "remove staged tracker dir")
+	return errors.Join(cleanupErrs...)
 }
 
-func removeEmptyParentDirs(trackerDir, file string) error {
-	dir := filepath.Dir(file)
-	for {
-		if !pathutil.IsWithinRoot(trackerDir, dir) {
-			return fmt.Errorf("staged directory escapes tracker dir: %w", internalerrors.ErrInvalidInput)
-		}
-		if pathutil.SamePath(trackerDir, dir) {
-			return nil
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return fmt.Errorf("list staged directory: %w", err)
-		}
-		if len(entries) != 0 {
-			return nil
-		}
-		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove staged directory: %w", err)
-		}
-		dir = filepath.Dir(dir)
+func removeCreatedDirectories(root string, dirs []string, allowRoot bool) []error {
+	rootAbs, err := absLocalPath("link staging directory root", root)
+	if err != nil {
+		return []error{err}
 	}
+	var cleanupErrs []error
+	for _, dir := range slices.Backward(dirs) {
+		dir, err := absLocalPath("link staging directory", dir)
+		if err != nil {
+			cleanupErrs = append(cleanupErrs, err)
+			continue
+		}
+		if pathutil.SamePath(rootAbs, dir) {
+			if !allowRoot {
+				cleanupErrs = append(cleanupErrs, fmt.Errorf("link staging cleanup directory escapes tracker dir: %w", internalerrors.ErrInvalidInput))
+				continue
+			}
+		} else if !pathutil.IsWithinRoot(rootAbs, dir) {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("link staging cleanup directory escapes tracker dir: %w", internalerrors.ErrInvalidInput))
+			continue
+		}
+		if err := removeEmptyDir(dir, "remove staged directory"); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
+		}
+	}
+	return cleanupErrs
 }
 
 func removeEmptyDir(dir, label string) error {
@@ -242,10 +250,19 @@ func (s *Service) prepareLinkStaging(
 			continue
 		}
 
-		savePath := trackerDir
+		stagingDir := trackerDir
+		if contentLayout == qbittorrent.ContentLayoutSubfolderNone && torrentPlan.torrentIsMulti {
+			stagingDir = filepath.Join(trackerDir, torrentPlan.root)
+			if pathutil.SamePath(trackerDir, stagingDir) || !pathutil.IsWithinRoot(trackerDir, stagingDir) {
+				lastErr = fmt.Errorf("clients: %s link staging directory escapes target: %w", clientName, internalerrors.ErrInvalidInput)
+				continue
+			}
+		}
+
+		savePath := stagingDir
 		mappingState := "not-configured"
 		if mappingRequired {
-			mappedPath, mapped := mappedRemotePath(trackerDir, client.LocalPath, client.RemotePath)
+			mappedPath, mapped := mappedRemotePath(stagingDir, client.LocalPath, client.RemotePath)
 			if !mapped {
 				lastErr = fmt.Errorf("clients: %s linked staging path is outside configured local_path roots: %w", clientName, internalerrors.ErrInvalidInput)
 				logger.Debugf(
@@ -253,7 +270,7 @@ func (s *Service) prepareLinkStaging(
 					clientName,
 					tracker,
 					mode,
-					trackerDir,
+					stagingDir,
 				)
 				continue
 			}
@@ -266,7 +283,7 @@ func (s *Service) prepareLinkStaging(
 				tracker,
 				mode,
 				mappingState,
-				trackerDir,
+				stagingDir,
 				savePath,
 			)
 		}
@@ -281,7 +298,7 @@ func (s *Service) prepareLinkStaging(
 			continue
 		}
 
-		created, linkErr := createTorrentLinkPlan(ctx, trackerDir, torrentPlan, mode)
+		created, createdDirs, linkErr := createTorrentLinkPlan(ctx, stagingDir, torrentPlan, mode)
 		if linkErr != nil {
 			if !trackerDirExisted {
 				if cleanupErr := (&linkStagingCleanup{
@@ -296,10 +313,11 @@ func (s *Service) prepareLinkStaging(
 		}
 
 		var cleanup *linkStagingCleanup
-		if len(created) > 0 {
+		if len(created) > 0 || len(createdDirs) > 0 {
 			cleanup = &linkStagingCleanup{
 				TrackerDir:       trackerDir,
 				Files:            created,
+				Dirs:             createdDirs,
 				RemoveTrackerDir: !trackerDirExisted,
 			}
 		}
@@ -484,52 +502,83 @@ func sanitizeTrackerLinkDirName(value string) (string, error) {
 	return cleaned, nil
 }
 
-func createLinkTree(ctx context.Context, source string, dest string, mode string) error {
+func createLinkTree(ctx context.Context, source string, dest string, mode string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("context canceled: %w", err)
+		return nil, fmt.Errorf("context canceled: %w", err)
 	}
 	sourceInfo, err := os.Stat(source)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return internalerrors.ErrNotFound
+			return nil, internalerrors.ErrNotFound
 		}
-		return fmt.Errorf("stat link source: %w", err)
+		return nil, fmt.Errorf("stat link source: %w", err)
 	}
 	if destInfo, err := os.Lstat(dest); err == nil {
 		matches, err := existingLinkDestinationMatchesSource(source, dest, sourceInfo, destInfo, mode)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if matches {
-			return nil
+			return nil, nil
 		}
-		return fmt.Errorf("existing link destination does not match source: %w", internalerrors.ErrInvalidInput)
+		return nil, fmt.Errorf("existing link destination does not match source: %w", internalerrors.ErrInvalidInput)
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat link destination: %w", err)
+		return nil, fmt.Errorf("stat link destination: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		return fmt.Errorf("create link destination directory: %w", err)
+	createdDirs, err := createLinkParentDirs(filepath.Dir(dest))
+	if err != nil {
+		return createdDirs, fmt.Errorf("create link destination directory: %w", err)
 	}
 
 	if mode == "symlink" {
-		return symlink(source, dest, sourceInfo.IsDir())
+		return createdDirs, symlink(source, dest, sourceInfo.IsDir())
 	}
 	if mode == "reflink" {
 		if !sourceInfo.IsDir() {
 			if err := createReflink(source, dest); err != nil {
-				return fmt.Errorf("create reflink: %w", err)
+				return createdDirs, fmt.Errorf("create reflink: %w", err)
 			}
-			return nil
+			return createdDirs, nil
 		}
-		return reflinkDirectory(ctx, source, dest)
+		return createdDirs, reflinkDirectory(ctx, source, dest)
 	}
 	if !sourceInfo.IsDir() {
 		if err := os.Link(source, dest); err != nil {
-			return fmt.Errorf("create hardlink: %w", err)
+			return createdDirs, fmt.Errorf("create hardlink: %w", err)
 		}
-		return nil
+		return createdDirs, nil
 	}
-	return hardlinkDirectory(ctx, source, dest)
+	return createdDirs, hardlinkDirectory(ctx, source, dest)
+}
+
+func createLinkParentDirs(dir string) ([]string, error) {
+	var missing []string
+	for current := dir; ; {
+		_, err := os.Lstat(current)
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("stat link destination directory: %w", err)
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil, fmt.Errorf("create link destination directory: %w", internalerrors.ErrInvalidInput)
+		}
+		missing = append(missing, current)
+		current = parent
+	}
+	created := make([]string, 0, len(missing))
+	for _, dir := range slices.Backward(missing) {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return created, fmt.Errorf("create link destination directory: %w", err)
+		}
+		created = append(created, dir)
+	}
+	return created, nil
 }
 
 func existingLinkDestinationMatchesSource(source string, dest string, sourceInfo os.FileInfo, destInfo os.FileInfo, mode string) (bool, error) {

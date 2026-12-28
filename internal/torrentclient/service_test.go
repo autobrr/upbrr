@@ -1389,12 +1389,13 @@ func TestInjectQbitClientStagesLinksForClientContentLayout(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name          string
-		layout        string
-		torrentRoot   string
-		multi         bool
-		relPath       string
-		wantStagedRel string
+		name           string
+		layout         string
+		torrentRoot    string
+		multi          bool
+		relPath        string
+		wantStagedRel  string
+		wantSaveSubdir string
 	}{
 		{
 			name:          "single file create subfolder",
@@ -1403,12 +1404,13 @@ func TestInjectQbitClientStagesLinksForClientContentLayout(t *testing.T) {
 			wantStagedRel: filepath.Join("Tracker.Name.2026", "Tracker.Name.2026.mkv"),
 		},
 		{
-			name:          "multi file no subfolder",
-			layout:        "NoSubfolder",
-			torrentRoot:   "Tracker.Release.2026",
-			multi:         true,
-			relPath:       filepath.Join("Feature", "Tracker.Name.2026.mkv"),
-			wantStagedRel: filepath.Join("Feature", "Tracker.Name.2026.mkv"),
+			name:           "multi file no subfolder",
+			layout:         "NoSubfolder",
+			torrentRoot:    "Tracker.Release.2026",
+			multi:          true,
+			relPath:        filepath.Join("Feature", "Tracker.Name.2026.mkv"),
+			wantStagedRel:  filepath.Join("Tracker.Release.2026", "Feature", "Tracker.Name.2026.mkv"),
+			wantSaveSubdir: "Tracker.Release.2026",
 		},
 		{
 			name:          "multi file original",
@@ -1426,6 +1428,7 @@ func TestInjectQbitClientStagesLinksForClientContentLayout(t *testing.T) {
 
 			var mu sync.Mutex
 			var addContentLayout string
+			var addSavePath string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v2/auth/login":
@@ -1439,6 +1442,7 @@ func TestInjectQbitClientStagesLinksForClientContentLayout(t *testing.T) {
 					}
 					mu.Lock()
 					addContentLayout = r.FormValue("contentLayout")
+					addSavePath = r.FormValue("savepath")
 					mu.Unlock()
 					_, _ = w.Write([]byte("Ok."))
 				default:
@@ -1505,9 +1509,14 @@ func TestInjectQbitClientStagesLinksForClientContentLayout(t *testing.T) {
 			}
 			mu.Lock()
 			gotAddLayout := addContentLayout
+			gotAddSavePath := addSavePath
 			mu.Unlock()
 			if gotAddLayout != tt.layout {
 				t.Fatalf("contentLayout = %q, want %q", gotAddLayout, tt.layout)
+			}
+			wantSavePath := qbitSavePath(filepath.Join(linkRoot, "aither-links", tt.wantSaveSubdir))
+			if gotAddSavePath != wantSavePath {
+				t.Fatalf("savepath = %q, want %q", gotAddSavePath, wantSavePath)
 			}
 		})
 	}
