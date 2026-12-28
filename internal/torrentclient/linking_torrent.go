@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	qbittorrent "github.com/autobrr/go-qbittorrent"
 	"github.com/autobrr/go-torrent/metainfo"
 
 	pathutil "github.com/autobrr/upbrr/internal/pathing"
@@ -135,6 +136,76 @@ func buildTorrentLinkPlan(ctx context.Context, torrentPath string, meta api.Clie
 		return torrentLinkPlan{}, err
 	}
 	return plan, nil
+}
+
+// normalizeTorrentContentLayout applies the default for missing values and
+// rejects unrecognized layout names.
+func normalizeTorrentContentLayout(layout qbittorrent.ContentLayout) (qbittorrent.ContentLayout, error) {
+	switch layout {
+	case "", qbittorrent.ContentLayoutOriginal:
+		return qbittorrent.ContentLayoutOriginal, nil
+	case qbittorrent.ContentLayoutSubfolderCreate, qbittorrent.ContentLayoutSubfolderNone:
+		return layout, nil
+	default:
+		return "", fmt.Errorf("unsupported torrent content layout %q", layout)
+	}
+}
+
+// applyTorrentContentLayout maps the metainfo-shaped staging plan to the
+// layout requested when qBittorrent adds the torrent. It mirrors qBittorrent's
+// normalization: single-file torrents gain a subfolder named after the file
+// without its extension, while multi-file torrents lose their root folder. The
+// plan is returned unchanged for the original layout and for layouts that
+// already match the metainfo shape.
+func applyTorrentContentLayout(plan torrentLinkPlan, layout qbittorrent.ContentLayout) (torrentLinkPlan, error) {
+	switch layout {
+	case "", qbittorrent.ContentLayoutOriginal:
+		return plan, nil
+	case qbittorrent.ContentLayoutSubfolderCreate:
+		if plan.torrentIsMulti {
+			return plan, nil
+		}
+		folder, err := torrentContentSubfolder(plan.root)
+		if err != nil {
+			return torrentLinkPlan{}, err
+		}
+		for index := range plan.files {
+			plan.files[index].destRel = filepath.Join(folder, plan.files[index].destRel)
+		}
+		plan.root = folder
+		return plan, nil
+	case qbittorrent.ContentLayoutSubfolderNone:
+		if !plan.torrentIsMulti {
+			return plan, nil
+		}
+		for index := range plan.files {
+			destRel := filepath.Clean(plan.files[index].destRel)
+			if pathutil.SamePath(plan.root, destRel) || !pathutil.IsWithinRoot(plan.root, destRel) {
+				return torrentLinkPlan{}, fmt.Errorf("strip torrent root folder from %q", plan.files[index].destRel)
+			}
+			rel, err := filepath.Rel(plan.root, destRel)
+			if err != nil {
+				return torrentLinkPlan{}, fmt.Errorf("strip torrent root folder from %q", plan.files[index].destRel)
+			}
+			plan.files[index].destRel = rel
+		}
+		return plan, nil
+	default:
+		return torrentLinkPlan{}, fmt.Errorf("unsupported torrent content layout %q", layout)
+	}
+}
+
+// torrentContentSubfolder returns the folder name qBittorrent adds around a
+// single-file torrent: the file name without its final extension.
+func torrentContentSubfolder(name string) (string, error) {
+	folder := strings.TrimSuffix(name, filepath.Ext(name))
+	if folder == "" {
+		folder = name
+	}
+	if folder == "." || folder == ".." || filepath.IsAbs(folder) || filepath.VolumeName(folder) != "" || strings.ContainsAny(folder, `/\`) {
+		return "", fmt.Errorf("unsafe torrent content subfolder %q", folder)
+	}
+	return folder, nil
 }
 
 // sourceLinkCandidates enumerates regular files below the prepared source path.
@@ -362,47 +433,55 @@ func safeTorrentLinkComponent(value string) (string, error) {
 }
 
 // createTorrentLinkPlan materializes a metainfo-shaped staging tree and checks
-// that every destination is a regular file with the declared length. On failure
-// it removes links created by the current attempt while preserving pre-existing
-// destinations. qBittorrent performs the subsequent piece hash check.
-func createTorrentLinkPlan(ctx context.Context, trackerDir string, plan torrentLinkPlan, mode string) error {
+// that every destination is a regular file with the declared length. It returns
+// only the files and directories created by this attempt. On failure it removes
+// those links and directories while preserving pre-existing paths.
+// qBittorrent performs the subsequent piece hash check.
+func createTorrentLinkPlan(ctx context.Context, stagingRoot string, plan torrentLinkPlan, mode string) ([]string, []string, error) {
 	created := make([]string, 0, len(plan.files))
+	var createdDirs []string
 	for _, file := range plan.files {
-		dest := filepath.Join(trackerDir, file.destRel)
-		if !pathutil.IsWithinRoot(trackerDir, dest) {
-			return rollbackTorrentLinkPlan(trackerDir, created, errors.New("torrent link destination escapes tracker directory"))
+		dest := filepath.Join(stagingRoot, file.destRel)
+		if pathutil.SamePath(stagingRoot, dest) || !pathutil.IsWithinRoot(stagingRoot, filepath.Dir(dest)) {
+			return nil, nil, rollbackTorrentLinkPlan(stagingRoot, created, createdDirs, errors.New("torrent link destination escapes tracker directory"))
+		}
+		if mode != "symlink" && !pathutil.IsWithinRoot(stagingRoot, dest) {
+			return nil, nil, rollbackTorrentLinkPlan(stagingRoot, created, createdDirs, errors.New("torrent link destination escapes tracker directory"))
 		}
 		destExisted, err := pathExists(dest)
 		if err != nil {
-			return rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("stat staged torrent file: %w", err))
+			return nil, nil, rollbackTorrentLinkPlan(stagingRoot, created, createdDirs, fmt.Errorf("stat staged torrent file: %w", err))
 		}
-		if err := createLinkTree(ctx, file.sourcePath, dest, mode); err != nil {
-			return rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("create metainfo-shaped %s link: %w", mode, err))
+		newDirs, err := createLinkTree(ctx, file.sourcePath, dest, mode)
+		createdDirs = append(createdDirs, newDirs...)
+		if err != nil {
+			return nil, nil, rollbackTorrentLinkPlan(stagingRoot, created, createdDirs, fmt.Errorf("create metainfo-shaped %s link: %w", mode, err))
 		}
 		if !destExisted {
 			created = append(created, dest)
 		}
 		info, err := os.Stat(dest)
 		if err != nil {
-			return rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("validate staged torrent file: %w", err))
+			return nil, nil, rollbackTorrentLinkPlan(stagingRoot, created, createdDirs, fmt.Errorf("validate staged torrent file: %w", err))
 		}
 		if !info.Mode().IsRegular() || info.Size() != file.length {
-			return rollbackTorrentLinkPlan(
-				trackerDir,
+			return nil, nil, rollbackTorrentLinkPlan(
+				stagingRoot,
 				created,
+				createdDirs,
 				fmt.Errorf("staged torrent file size mismatch: expected=%d actual=%d", file.length, info.Size()),
 			)
 		}
 	}
-	return nil
+	return created, createdDirs, nil
 }
 
-// rollbackTorrentLinkPlan removes created links in reverse order and combines
-// cleanup failures with the original plan error.
-func rollbackTorrentLinkPlan(trackerDir string, created []string, planErr error) error {
+// rollbackTorrentLinkPlan removes created links and directories in reverse
+// order and combines cleanup failures with the original plan error.
+func rollbackTorrentLinkPlan(stagingRoot string, created []string, createdDirs []string, planErr error) error {
 	var rollbackErrs []error
 	for _, dest := range slices.Backward(created) {
-		if !pathutil.IsWithinRoot(trackerDir, dest) {
+		if pathutil.SamePath(stagingRoot, dest) || !pathutil.IsWithinRoot(stagingRoot, filepath.Dir(dest)) {
 			rollbackErrs = append(rollbackErrs, errors.New("torrent link rollback destination escapes tracker directory"))
 			continue
 		}
@@ -410,6 +489,7 @@ func rollbackTorrentLinkPlan(trackerDir string, created []string, planErr error)
 			rollbackErrs = append(rollbackErrs, fmt.Errorf("remove staged torrent link: %w", err))
 		}
 	}
+	rollbackErrs = append(rollbackErrs, removeCreatedDirectories(stagingRoot, createdDirs, true)...)
 	if len(rollbackErrs) == 0 {
 		return planErr
 	}

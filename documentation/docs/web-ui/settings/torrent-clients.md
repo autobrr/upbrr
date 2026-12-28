@@ -63,6 +63,8 @@ upbrr requests seed mode on qBittorrent 5.3.0 and newer and uses the older skip-
 
 Use **Local path mapping roots** and **Client path mapping roots** when upbrr and qBittorrent see the same files through different paths, such as Docker bind mounts. Keep each pair in the same item order. The local and client mappings are grouped together, beside link staging and automatic-management roots on wider screens.
 
+When link staging is enabled, upbrr reads the qBittorrent client's **Torrent content layout** preference, including through a qui proxy. It stages links in that layout and sends the same layout with the add. If the client does not report the preference, upbrr uses the original torrent layout. Keep the setting consistent for later rechecks and manual adds.
+
 Hardlinks require source and destination on the same filesystem. Reflinks require supported storage and same-filesystem cloning. Symlinks require the needed OS permissions and a path qBittorrent can resolve. Turn off fallback when silently using the original path would be unsafe.
 
 ## Verify the entry
