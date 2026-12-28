@@ -23,6 +23,7 @@ import (
 
 	"github.com/autobrr/upbrr/internal/httpclient"
 	"github.com/autobrr/upbrr/internal/logging"
+	"github.com/autobrr/upbrr/internal/providerid"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/commonhttp"
 	"github.com/autobrr/upbrr/internal/trackers/impl/standalone"
@@ -306,8 +307,9 @@ func prepareUploadState(ctx context.Context, req trackers.PreparationInput) (upl
 		return uploadState{}, errors.New("trackers: ANT missing api_key")
 	}
 	isTV := req.Meta.Identity.Category == api.CanonicalCategoryTV
-	if req.Meta.Identity.TMDBID == 0 && (!isTV || req.Meta.Identity.TVDBID == 0) {
-		return uploadState{}, errors.New("trackers: ANT missing tmdb id or TV series tvdb id")
+	identity := req.Meta.Identity
+	if identity.TMDBID <= 0 && identity.IMDBID <= 0 && (!isTV || identity.TVDBID <= 0) {
+		return uploadState{}, errors.New("trackers: ANT requires a TMDB or IMDb ID, or a TVDB ID for TV")
 	}
 
 	torrentPath, err := trackers.PreparedUploadTorrentPath(req.Meta)
@@ -352,14 +354,16 @@ func prepareUploadState(ctx context.Context, req trackers.PreparationInput) (upl
 		"release_desc": description,
 		"screenshots":  screenshots,
 	}
-	if req.Meta.Identity.TMDBID != 0 {
-		fields["tmdbid"] = strconv.Itoa(req.Meta.Identity.TMDBID)
+	if identity.TMDBID > 0 {
+		fields["tmdbid"] = strconv.Itoa(identity.TMDBID)
+	} else if identity.IMDBID > 0 {
+		fields["imdbid"] = providerid.IMDb(identity.IMDBID).Digits()
 	}
 	if isTV {
 		delete(fields, "release_desc")
 		delete(fields, "screenshots")
-		if req.Meta.Identity.TVDBID != 0 {
-			fields["tvdbid"] = strconv.Itoa(req.Meta.Identity.TVDBID)
+		if identity.TVDBID > 0 {
+			fields["tvdbid"] = strconv.Itoa(identity.TVDBID)
 		}
 		coordinates, err := tvCoordinates(req.Meta)
 		if err != nil {

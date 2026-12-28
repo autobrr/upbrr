@@ -24,8 +24,24 @@ func TestCombinedAPIUploadCategoriesAndTVPayload(t *testing.T) {
 		name, kind, season, episode string
 		category                    api.CanonicalCategory
 		pack, batch                 bool
+		imdbOnly                    bool
 		seasonNumber, episodeNumber int
 	}{
+		{
+			name:     "IMDb movie",
+			category: api.CanonicalCategoryMovie,
+			kind:     "1",
+			imdbOnly: true,
+		},
+		{
+			name:         "IMDb season",
+			category:     api.CanonicalCategoryTV,
+			kind:         "3",
+			pack:         true,
+			seasonNumber: 2,
+			season:       "2",
+			imdbOnly:     true,
+		},
 		{
 			name:     "feature",
 			category: api.CanonicalCategoryMovie,
@@ -93,7 +109,15 @@ func TestCombinedAPIUploadCategoriesAndTVPayload(t *testing.T) {
 			if test.name == "special" {
 				meta.SeasonStr = "S00"
 			}
-			if test.category == api.CanonicalCategoryTV {
+			switch {
+			case test.imdbOnly:
+				meta.Identity.IMDBID = 12345
+				meta.ProviderMetadata.IMDB = &api.IMDBMetadata{
+					IMDBID: 12345,
+					Title:  "Example",
+					Genres: "Drama",
+				}
+			case test.category == api.CanonicalCategoryTV:
 				meta.Identity.TVDBID = 100001
 				meta.ProviderMetadata.TVDB = &api.TVDBMetadata{
 					TVDBID: 100001,
@@ -102,8 +126,9 @@ func TestCombinedAPIUploadCategoriesAndTVPayload(t *testing.T) {
 				}
 				// Old film/screenshot answers must not alter TV payloads or add image controls.
 				meta.TrackerQuestionnaireAnswers = map[string]map[string]string{"ANT": {"type": "Short Film", "adult_screens": "yes"}}
-			} else {
+			default:
 				meta.Identity.TMDBID = 200001
+				meta.Identity.IMDBID = 12345
 				meta.ProviderMetadata.TMDB = &api.TMDBMetadata{
 					TMDBID: 200001,
 					Title:  "Example Film",
@@ -128,7 +153,12 @@ func TestCombinedAPIUploadCategoriesAndTVPayload(t *testing.T) {
 			if entry.Payload["mediainfo"] != "General\nVideo\nFormat : AVC" || entry.Payload["tags"] != "drama" {
 				t.Fatalf("raw media or genres lost: %#v", entry.Payload)
 			}
-			if test.category == api.CanonicalCategoryTV {
+			switch {
+			case test.imdbOnly:
+				if entry.Payload["imdbid"] != "0012345" || entry.Payload["tmdbid"] != "" || entry.Payload["tvdbid"] != "" {
+					t.Fatalf("wrong IMDb fallback: %#v", entry.Payload)
+				}
+			case test.category == api.CanonicalCategoryTV:
 				for _, key := range []string{"tmdbid", "screenshots", "release_desc"} {
 					if _, present := entry.Payload[key]; present {
 						t.Fatalf("TVDB-only TV upload has unwanted %s field", key)
@@ -139,8 +169,8 @@ func TestCombinedAPIUploadCategoriesAndTVPayload(t *testing.T) {
 				}) {
 					t.Fatalf("TV identity/content controls = %#v", entry)
 				}
-			} else if entry.Payload["tmdbid"] != "200001" {
-				t.Fatal("movie TMDB identity lost")
+			case entry.Payload["tmdbid"] != "200001" || entry.Payload["imdbid"] != "":
+				t.Fatal("movie must prefer TMDB over IMDb")
 			}
 		})
 	}

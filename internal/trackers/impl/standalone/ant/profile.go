@@ -63,11 +63,11 @@ func Profile() standalone.Profile {
 			RequireKnownCategory: true,
 			Requirements: []trackers.MetadataRequirement{{
 				Scope:       trackers.MetadataScopeMovie,
-				AnyOf:       []trackers.MetadataField{trackers.MetadataFieldTMDB},
+				AnyOf:       []trackers.MetadataField{trackers.MetadataFieldTMDB, trackers.MetadataFieldIMDB},
 				Disposition: api.RuleDispositionStrict,
 			}, {
 				Scope:       trackers.MetadataScopeTV,
-				AnyOf:       []trackers.MetadataField{trackers.MetadataFieldTVDB, trackers.MetadataFieldTMDB},
+				AnyOf:       []trackers.MetadataField{trackers.MetadataFieldTVDB, trackers.MetadataFieldTMDB, trackers.MetadataFieldIMDB},
 				Disposition: api.RuleDispositionStrict,
 			}},
 		},

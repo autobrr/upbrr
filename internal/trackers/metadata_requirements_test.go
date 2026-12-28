@@ -96,7 +96,7 @@ func TestMetadataRequirementMatrix(t *testing.T) {
 			fail:     true,
 		},
 		{
-			name:     "ant tv wrong provider",
+			name:     "ant tv imdb id only",
 			tracker:  "ANT",
 			category: "tv",
 			ids:      api.ExternalIdentity{IMDBID: 1234567},
@@ -110,7 +110,7 @@ func TestMetadataRequirementMatrix(t *testing.T) {
 			metadata: api.SourceScopedMetadata{TMDB: &api.TMDBMetadata{TMDBID: 1, Title: "Example Release"}},
 		},
 		{
-			name:     "ant imdb rejected",
+			name:     "ant movie imdb id only",
 			tracker:  "ANT",
 			category: "movie",
 			ids:      api.ExternalIdentity{IMDBID: 1234567},
@@ -405,8 +405,8 @@ func newMetadataRegistry(t *testing.T) *Registry {
 	t.Helper()
 	registry := NewRegistry()
 	policy := &TrackerMetadataPolicy{RequireKnownCategory: true, Requirements: []MetadataRequirement{
-		{Scope: MetadataScopeMovie, AnyOf: []MetadataField{MetadataFieldTMDB}},
-		{Scope: MetadataScopeTV, AnyOf: []MetadataField{MetadataFieldTVDB, MetadataFieldTMDB}},
+		{Scope: MetadataScopeMovie, AnyOf: []MetadataField{MetadataFieldTMDB, MetadataFieldIMDB}},
+		{Scope: MetadataScopeTV, AnyOf: []MetadataField{MetadataFieldTVDB, MetadataFieldTMDB, MetadataFieldIMDB}},
 	}}
 	if err := registry.RegisterDescriptor(Descriptor{
 		Name:       "ANT",

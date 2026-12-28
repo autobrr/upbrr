@@ -11,14 +11,18 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-func TestANTTVRequiresSeriesMetadataBeforePreparation(t *testing.T) {
+func TestANTRequiresMetadataBeforePreparation(t *testing.T) {
 	t.Parallel()
 	registry := trackers.NewRegistry()
 	if err := registry.Register(New()); err != nil {
 		t.Fatal(err)
 	}
-	for _, provider := range []string{"none", "tmdb", "tvdb", "tvmaze"} {
-		subject := api.RuleSubject{Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV}}
+	for _, provider := range []string{"none", "tmdb", "imdb", "tvdb", "tvmaze"} {
+		var subject api.RuleSubject
+		if provider == "imdb" {
+			subject.Identity.IMDBID = 100001
+			subject.ProviderMetadata.IMDB = &api.IMDBMetadata{IMDBID: 100001}
+		}
 		if provider == "tmdb" {
 			subject.Identity.TMDBID = 100001
 			subject.ProviderMetadata.TMDB = &api.TMDBMetadata{TMDBID: 100001}
@@ -31,15 +35,18 @@ func TestANTTVRequiresSeriesMetadataBeforePreparation(t *testing.T) {
 			subject.Identity.TVmazeID = 100001
 			subject.ProviderMetadata.TVmaze = &api.TVmazeMetadata{TVmazeID: 100001}
 		}
-		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), registry, "ANT", subject, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		blocked := slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
-			return f.Rule == "require_metadata_id" && f.Disposition == api.RuleDispositionStrict
-		})
-		if blocked != (provider == "none" || provider == "tvmaze") {
-			t.Fatalf("TV metadata readiness with provider=%s: %+v", provider, failures)
+		for _, category := range []api.CanonicalCategory{api.CanonicalCategoryMovie, api.CanonicalCategoryTV} {
+			subject.Identity.Category = category
+			failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), registry, "ANT", subject, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			blocked := slices.ContainsFunc(failures, func(f api.RuleFailure) bool {
+				return f.Rule == "require_metadata_id" && f.Disposition == api.RuleDispositionStrict
+			})
+			if blocked != (provider == "none" || provider == "tvmaze" || provider == "tvdb" && category == api.CanonicalCategoryMovie) {
+				t.Fatalf("%s metadata readiness with provider=%s: %+v", category, provider, failures)
+			}
 		}
 	}
 }
