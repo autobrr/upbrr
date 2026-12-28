@@ -179,8 +179,12 @@ func applyTorrentContentLayout(plan torrentLinkPlan, layout qbittorrent.ContentL
 			return plan, nil
 		}
 		for index := range plan.files {
-			rel, err := filepath.Rel(plan.root, plan.files[index].destRel)
-			if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			destRel := filepath.Clean(plan.files[index].destRel)
+			if pathutil.SamePath(plan.root, destRel) || !pathutil.IsWithinRoot(plan.root, destRel) {
+				return torrentLinkPlan{}, fmt.Errorf("strip torrent root folder from %q", plan.files[index].destRel)
+			}
+			rel, err := filepath.Rel(plan.root, destRel)
+			if err != nil {
 				return torrentLinkPlan{}, fmt.Errorf("strip torrent root folder from %q", plan.files[index].destRel)
 			}
 			plan.files[index].destRel = rel
@@ -202,31 +206,6 @@ func torrentContentSubfolder(name string) (string, error) {
 		return "", fmt.Errorf("unsafe torrent content subfolder %q", folder)
 	}
 	return folder, nil
-}
-
-// torrentLinkDestinations returns the unique top-level paths written beneath
-// trackerDir by plan. Cleanup removes only these paths, never the whole tracker
-// directory.
-func torrentLinkDestinations(trackerDir string, plan torrentLinkPlan) ([]string, error) {
-	seen := make(map[string]struct{}, len(plan.files))
-	dests := make([]string, 0, len(plan.files))
-	for _, file := range plan.files {
-		clean := filepath.Clean(file.destRel)
-		if clean == "." || clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return nil, fmt.Errorf("staged torrent path escapes tracker directory: %q", file.destRel)
-		}
-		first, _, _ := strings.Cut(filepath.ToSlash(clean), "/")
-		dest := filepath.Join(trackerDir, first)
-		if !pathutil.IsWithinRoot(trackerDir, dest) {
-			return nil, fmt.Errorf("staged torrent path escapes tracker directory: %q", file.destRel)
-		}
-		if _, ok := seen[dest]; ok {
-			continue
-		}
-		seen[dest] = struct{}{}
-		dests = append(dests, dest)
-	}
-	return dests, nil
 }
 
 // sourceLinkCandidates enumerates regular files below the prepared source path.
@@ -454,39 +433,43 @@ func safeTorrentLinkComponent(value string) (string, error) {
 }
 
 // createTorrentLinkPlan materializes a metainfo-shaped staging tree and checks
-// that every destination is a regular file with the declared length. On failure
-// it removes links created by the current attempt while preserving pre-existing
-// destinations. qBittorrent performs the subsequent piece hash check.
-func createTorrentLinkPlan(ctx context.Context, trackerDir string, plan torrentLinkPlan, mode string) error {
+// that every destination is a regular file with the declared length. It returns
+// only the files created by this attempt. On failure it removes those links
+// while preserving pre-existing destinations. qBittorrent performs the
+// subsequent piece hash check.
+func createTorrentLinkPlan(ctx context.Context, trackerDir string, plan torrentLinkPlan, mode string) ([]string, error) {
 	created := make([]string, 0, len(plan.files))
 	for _, file := range plan.files {
 		dest := filepath.Join(trackerDir, file.destRel)
-		if !pathutil.IsWithinRoot(trackerDir, dest) {
-			return rollbackTorrentLinkPlan(trackerDir, created, errors.New("torrent link destination escapes tracker directory"))
+		if pathutil.SamePath(trackerDir, dest) || !pathutil.IsWithinRoot(trackerDir, filepath.Dir(dest)) {
+			return nil, rollbackTorrentLinkPlan(trackerDir, created, errors.New("torrent link destination escapes tracker directory"))
+		}
+		if mode != "symlink" && !pathutil.IsWithinRoot(trackerDir, dest) {
+			return nil, rollbackTorrentLinkPlan(trackerDir, created, errors.New("torrent link destination escapes tracker directory"))
 		}
 		destExisted, err := pathExists(dest)
 		if err != nil {
-			return rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("stat staged torrent file: %w", err))
+			return nil, rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("stat staged torrent file: %w", err))
 		}
 		if err := createLinkTree(ctx, file.sourcePath, dest, mode); err != nil {
-			return rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("create metainfo-shaped %s link: %w", mode, err))
+			return nil, rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("create metainfo-shaped %s link: %w", mode, err))
 		}
 		if !destExisted {
 			created = append(created, dest)
 		}
 		info, err := os.Stat(dest)
 		if err != nil {
-			return rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("validate staged torrent file: %w", err))
+			return nil, rollbackTorrentLinkPlan(trackerDir, created, fmt.Errorf("validate staged torrent file: %w", err))
 		}
 		if !info.Mode().IsRegular() || info.Size() != file.length {
-			return rollbackTorrentLinkPlan(
+			return nil, rollbackTorrentLinkPlan(
 				trackerDir,
 				created,
 				fmt.Errorf("staged torrent file size mismatch: expected=%d actual=%d", file.length, info.Size()),
 			)
 		}
 	}
-	return nil
+	return created, nil
 }
 
 // rollbackTorrentLinkPlan removes created links in reverse order and combines
@@ -494,12 +477,18 @@ func createTorrentLinkPlan(ctx context.Context, trackerDir string, plan torrentL
 func rollbackTorrentLinkPlan(trackerDir string, created []string, planErr error) error {
 	var rollbackErrs []error
 	for _, dest := range slices.Backward(created) {
-		if !pathutil.IsWithinRoot(trackerDir, dest) {
+		if pathutil.SamePath(trackerDir, dest) || !pathutil.IsWithinRoot(trackerDir, filepath.Dir(dest)) {
 			rollbackErrs = append(rollbackErrs, errors.New("torrent link rollback destination escapes tracker directory"))
 			continue
 		}
-		if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
-			rollbackErrs = append(rollbackErrs, fmt.Errorf("remove staged torrent link: %w", err))
+		if err := os.Remove(dest); err != nil {
+			if !os.IsNotExist(err) {
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("remove staged torrent link: %w", err))
+				continue
+			}
+		}
+		if err := removeEmptyParentDirs(trackerDir, dest); err != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("remove staged torrent directories: %w", err))
 		}
 	}
 	if len(rollbackErrs) == 0 {

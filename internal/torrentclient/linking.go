@@ -37,16 +37,17 @@ type linkStagingResult struct {
 	Cleanup         *linkStagingCleanup
 }
 
-// linkStagingCleanup records the staged top-level destinations to remove when
-// client injection fails and whether its now-empty tracker directory may also be removed.
+// linkStagingCleanup records the staged files to unlink when client injection
+// fails and whether its now-empty tracker directory may also be removed.
 type linkStagingCleanup struct {
 	TrackerDir       string
-	Dests            []string
+	Files            []string
 	RemoveTrackerDir bool
 }
 
-// Run removes each staged destination after proving it is a child of TrackerDir.
-// It removes TrackerDir only when requested and the directory is empty.
+// Run unlinks each staged file after proving its parent is within TrackerDir,
+// then removes empty parent directories. It removes TrackerDir only when
+// requested and the directory is empty.
 func (c *linkStagingCleanup) Run() error {
 	if c == nil {
 		return nil
@@ -55,37 +56,70 @@ func (c *linkStagingCleanup) Run() error {
 	if err != nil {
 		return err
 	}
-	for _, stagedDest := range c.Dests {
-		dest, err := absLocalPath("link staging destination", stagedDest)
+	for _, stagedFile := range c.Files {
+		file, err := absLocalPath("link staging file", stagedFile)
 		if err != nil {
 			return err
 		}
-		if !pathutil.IsWithinRoot(trackerDir, dest) || pathutil.SamePath(trackerDir, dest) {
+		if pathutil.SamePath(trackerDir, file) || !pathutil.IsWithinRoot(trackerDir, filepath.Dir(file)) {
 			return fmt.Errorf("link staging cleanup destination escapes tracker dir: %w", internalerrors.ErrInvalidInput)
 		}
-		if _, err := os.Lstat(dest); err == nil {
-			if err := os.RemoveAll(dest); err != nil {
-				return fmt.Errorf("remove staged destination: %w", err)
+		if _, err := os.Lstat(file); err == nil {
+			if err := os.Remove(file); err != nil {
+				return fmt.Errorf("remove staged file: %w", err)
+			}
+			if err := removeEmptyParentDirs(trackerDir, file); err != nil {
+				return err
 			}
 		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("stat staged destination: %w", err)
+			return fmt.Errorf("stat staged file: %w", err)
 		}
 	}
 	if !c.RemoveTrackerDir {
 		return nil
 	}
-	entries, err := os.ReadDir(trackerDir)
+	return removeEmptyDir(trackerDir, "remove staged tracker dir")
+}
+
+func removeEmptyParentDirs(trackerDir, file string) error {
+	dir := filepath.Dir(file)
+	for {
+		if !pathutil.IsWithinRoot(trackerDir, dir) {
+			return fmt.Errorf("staged directory escapes tracker dir: %w", internalerrors.ErrInvalidInput)
+		}
+		if pathutil.SamePath(trackerDir, dir) {
+			return nil
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return fmt.Errorf("list staged directory: %w", err)
+		}
+		if len(entries) != 0 {
+			return nil
+		}
+		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove staged directory: %w", err)
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
+func removeEmptyDir(dir, label string) error {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("list staged tracker dir: %w", err)
+		return fmt.Errorf("list %s: %w", label, err)
 	}
 	if len(entries) != 0 {
 		return nil
 	}
-	if err := os.Remove(trackerDir); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("remove staged tracker dir: %w", err)
+	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("%s: %w", label, err)
 	}
 	return nil
 }
@@ -247,34 +281,12 @@ func (s *Service) prepareLinkStaging(
 			continue
 		}
 
-		dests, err := torrentLinkDestinations(trackerDir, torrentPlan)
-		if err != nil {
-			lastErr = fmt.Errorf("clients: %s link destination: %w", clientName, err)
-			continue
-		}
-		destExisted := false
-		var statErr error
-		for _, dest := range dests {
-			exists, existsErr := pathExists(dest)
-			if existsErr != nil {
-				statErr = existsErr
-				break
-			}
-			if exists {
-				destExisted = true
-			}
-		}
-		if statErr != nil {
-			lastErr = fmt.Errorf("clients: %s stat link destination: %w", clientName, statErr)
-			continue
-		}
-		linkErr := createTorrentLinkPlan(ctx, trackerDir, torrentPlan, mode)
+		created, linkErr := createTorrentLinkPlan(ctx, trackerDir, torrentPlan, mode)
 		if linkErr != nil {
-			if !destExisted {
+			if !trackerDirExisted {
 				if cleanupErr := (&linkStagingCleanup{
 					TrackerDir:       trackerDir,
-					Dests:            dests,
-					RemoveTrackerDir: !trackerDirExisted,
+					RemoveTrackerDir: true,
 				}).Run(); cleanupErr != nil {
 					logger.Warnf("clients: %s cleanup failed after staged link error target=%s: %v", clientName, linkTarget, cleanupErr)
 				}
@@ -284,10 +296,10 @@ func (s *Service) prepareLinkStaging(
 		}
 
 		var cleanup *linkStagingCleanup
-		if !destExisted {
+		if len(created) > 0 {
 			cleanup = &linkStagingCleanup{
 				TrackerDir:       trackerDir,
-				Dests:            dests,
+				Files:            created,
 				RemoveTrackerDir: !trackerDirExisted,
 			}
 		}

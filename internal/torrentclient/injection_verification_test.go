@@ -279,6 +279,88 @@ func TestVerifiedQbitInjectionStagesOnlyForAnAdd(t *testing.T) {
 	}
 }
 
+func TestUnverifiedQbitInjectionRecoversSessionExpiredDuringStaging(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	source := filepath.Join(root, "Example.Release.2026.mkv")
+	if err := os.WriteFile(source, []byte("synthetic media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	torrentPath := filepath.Join(root, "sample.torrent")
+	writeQbitTestTorrentForSource(t, torrentPath, source)
+
+	var logins atomic.Int32
+	var liveSID atomic.Value
+	var addForm atomic.Value
+	sessionLive := func(r *http.Request) bool {
+		cookie, err := r.Cookie("SID")
+		current, _ := liveSID.Load().(string)
+		return err == nil && current != "" && cookie.Value == current
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/auth/login" && !sessionLive(r) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			value := "fixture-session-" + strconv.Itoa(int(logins.Add(1)))
+			liveSID.Store(value)
+			http.SetCookie(w, &http.Cookie{
+				Name:  "SID",
+				Value: value,
+				Path:  "/",
+			})
+			w.WriteHeader(http.StatusNoContent)
+		case "/api/v2/app/preferences":
+			_, _ = w.Write([]byte(`{"torrent_content_layout":"Original"}`))
+			// Simulate the session expiring while links are staged after prefs.
+			liveSID.Store("")
+		case "/api/v2/app/webapiVersion":
+			_, _ = w.Write([]byte("2.16.0"))
+		case "/api/v2/torrents/add":
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("parse add form: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer func() { _ = r.MultipartForm.RemoveAll() }()
+			addForm.Store("seedMode=" + r.FormValue("seedMode") + " skip_checking=" + r.FormValue("skip_checking"))
+			_, _ = w.Write([]byte("Ok."))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	linkRoot := t.TempDir()
+	service := NewService(config.Config{
+		Trackers: config.TrackersConfig{Trackers: map[string]config.TrackerConfig{"ALPHA": {LinkDirName: "alpha"}}},
+		TorrentClients: map[string]config.TorrentClientConfig{"qbit": {
+			Type:         "qbit",
+			URL:          server.URL,
+			Username:     "fixture",
+			Password:     "fixture-password",
+			Linking:      "hardlink",
+			LinkedFolder: config.StringList{linkRoot},
+		}},
+	}, nil)
+	if err := service.Inject(context.Background(), api.ClientSubject{SourcePath: source, FileList: []string{source}},
+		api.TorrentResult{Path: torrentPath, Tracker: "ALPHA"}); err != nil {
+		t.Fatalf("inject: %v", err)
+	}
+	if logins.Load() != 2 {
+		t.Fatalf("qbit logins = %d, want 2", logins.Load())
+	}
+	if got, _ := addForm.Load().(string); got != "seedMode=true skip_checking=" {
+		t.Fatalf("add form = %q, want seedMode=true skip_checking=", got)
+	}
+	if _, err := os.Stat(filepath.Join(linkRoot, "alpha", filepath.Base(source))); err != nil {
+		t.Fatalf("staged link missing after recovery: %v", err)
+	}
+}
+
 // After link staging, the version probe meets an expired session first. A
 // re-login that the probe deadline cuts short must still finish so the add
 // keeps seedMode; a version endpoint that stalls after a prompt re-login must

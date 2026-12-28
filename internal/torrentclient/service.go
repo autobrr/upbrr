@@ -591,10 +591,13 @@ func (s *Service) injectQbit(
 	}
 	autoManagement := !staging.Linked && qbitAutomaticManagementEnabled(meta, client.AutomaticManagementPaths)
 	addOptions := options.Prepare()
+	if staging.Linked {
+		addOptions["contentLayout"] = string(staging.ContentLayout)
+	}
 	addOptions["autoTMM"] = strconv.FormatBool(autoManagement)
 	if options.SkipHashCheck {
-		// Only a verified add reuses a session that may have expired during staging.
-		sessionMayBeStale := verification != nil && !client.UsesQuiProxy()
+		// Link staging and the installed-state check can outlive the login session.
+		sessionMayBeStale := (verification != nil || client.LinkingMode() != "") && !client.UsesQuiProxy()
 		version, loginErr := qbitWebAPIVersion(qbitCtx, qbitVersionProbeTimeout, qbit, &qbitLogins, sessionMayBeStale)
 		if loginErr != nil {
 			// No add was sent. Stop here rather than send it on a dead session

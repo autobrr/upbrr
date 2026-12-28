@@ -121,7 +121,7 @@ func TestKeptSingleVideoFolderUsesFolderSavePathAndLinksOnlyVideo(t *testing.T) 
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := createTorrentLinkPlan(t.Context(), staging, plan, "hardlink"); err != nil {
+	if _, err := createTorrentLinkPlan(t.Context(), staging, plan, "hardlink"); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(filepath.Join(staging, filepath.Base(folder)))

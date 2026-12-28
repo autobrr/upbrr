@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/autobrr/go-torrent/metainfo"
 
 	"github.com/autobrr/upbrr/internal/config"
+	pathutil "github.com/autobrr/upbrr/internal/pathing"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -228,7 +230,7 @@ func TestBuildTorrentLinkPlanUsesInjectedMultiFileLayout(t *testing.T) {
 	if err := os.MkdirAll(trackerDir, 0o700); err != nil {
 		t.Fatalf("mkdir tracker staging: %v", err)
 	}
-	if err := createTorrentLinkPlan(context.Background(), trackerDir, plan, "hardlink"); err != nil {
+	if _, err := createTorrentLinkPlan(context.Background(), trackerDir, plan, "hardlink"); err != nil {
 		t.Fatalf("create torrent link plan: %v", err)
 	}
 	stagedInfo, err := os.Stat(filepath.Join(trackerDir, wantDest))
@@ -281,7 +283,7 @@ func TestCreateTorrentLinkPlanRollsBackCreatedLinksUnderExistingRoot(t *testing.
 		},
 		torrentIsMulti: true,
 	}
-	if err := createTorrentLinkPlan(context.Background(), trackerDir, plan, "hardlink"); err == nil {
+	if _, err := createTorrentLinkPlan(context.Background(), trackerDir, plan, "hardlink"); err == nil {
 		t.Fatal("expected stale destination to fail link plan")
 	}
 	if _, err := os.Stat(filepath.Join(planRoot, "first.mkv")); !errors.Is(err, os.ErrNotExist) {
@@ -455,5 +457,137 @@ func TestPrepareLinkStagingRejectsURLOnlyWhenFallbackDisabled(t *testing.T) {
 		if !strings.Contains(err.Error(), expected) {
 			t.Fatalf("expected URL-only error to contain %q", expected)
 		}
+	}
+}
+
+func TestLinkStagingCleanupTracksOwnedFilesAndPreservesSiblings(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	sourceRoot := filepath.Join(root, "source")
+	if err := os.MkdirAll(sourceRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	existingSource := filepath.Join(sourceRoot, "existing.mkv")
+	newSource := filepath.Join(sourceRoot, "new.mkv")
+	for _, source := range []string{existingSource, newSource} {
+		if err := os.WriteFile(source, []byte("media"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	torrentPath := filepath.Join(root, "sample.torrent")
+	writeQbitTestTorrent(t, torrentPath, "Tracker.Release.2026", map[string]string{
+		filepath.Join("Feature", "existing.mkv"): existingSource,
+		filepath.Join("Feature", "new.mkv"):      newSource,
+	}, true)
+
+	linkRoot := filepath.Join(root, "links")
+	trackerDir := filepath.Join(linkRoot, "EXAMPLE")
+	featureDir := filepath.Join(trackerDir, "Feature")
+	if err := os.MkdirAll(featureDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	existingDest := filepath.Join(featureDir, "existing.mkv")
+	if err := os.Link(existingSource, existingDest); err != nil {
+		t.Fatal(err)
+	}
+	siblingDest := filepath.Join(featureDir, "other.mkv")
+	if err := os.WriteFile(siblingDest, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := NewService(config.Config{}, nil)
+	staging, err := service.prepareLinkStaging(context.Background(), "qbit", config.TorrentClientConfig{
+		Linking:      "hardlink",
+		LinkedFolder: config.StringList{linkRoot},
+	}, api.ClientSubject{SourcePath: sourceRoot}, api.TorrentResult{
+		Path:    torrentPath,
+		Tracker: "EXAMPLE",
+	}, nil, qbittorrent.ContentLayoutSubfolderNone)
+	if err != nil {
+		t.Fatalf("prepare link staging: %v", err)
+	}
+	if staging.Cleanup == nil || len(staging.Cleanup.Files) != 1 {
+		t.Fatalf("cleanup files = %+v, want only newly created file", staging.Cleanup)
+	}
+	newDest := filepath.Join(featureDir, "new.mkv")
+	if !pathutil.SamePath(staging.Cleanup.Files[0], newDest) {
+		t.Fatalf("cleanup files = %v, want [%s]", staging.Cleanup.Files, newDest)
+	}
+
+	if err := staging.Cleanup.Run(); err != nil {
+		t.Fatalf("run cleanup: %v", err)
+	}
+	if _, err := os.Lstat(newDest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("new staged file remains after cleanup: %v", err)
+	}
+	if _, err := os.Lstat(existingDest); err != nil {
+		t.Fatalf("pre-existing staged file was removed: %v", err)
+	}
+	if _, err := os.Lstat(siblingDest); err != nil {
+		t.Fatalf("shared directory sibling was removed: %v", err)
+	}
+	if info, err := os.Stat(featureDir); err != nil || !info.IsDir() {
+		t.Fatalf("shared directory was removed: info=%v err=%v", info, err)
+	}
+}
+
+func TestSymlinkRootStagingRepeatAndCleanupUnlinksOwnedLink(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	sourceRoot := filepath.Join(root, "source")
+	if err := os.MkdirAll(sourceRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(sourceRoot, "Example.mkv")
+	if err := os.WriteFile(source, []byte("media"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	torrentPath := filepath.Join(root, "sample.torrent")
+	writeQbitTestTorrent(t, torrentPath, "Tracker.Release.2026", map[string]string{
+		"Example.mkv": source,
+	}, true)
+
+	linkRoot := filepath.Join(root, "links")
+	service := NewService(config.Config{}, nil)
+	client := config.TorrentClientConfig{
+		Linking:       "symlink",
+		LinkedFolder:  config.StringList{linkRoot},
+		AllowFallback: new(false),
+	}
+	meta := api.ClientSubject{SourcePath: sourceRoot}
+	torrent := api.TorrentResult{Path: torrentPath, Tracker: "EXAMPLE"}
+	first, err := service.prepareLinkStaging(context.Background(), "qbit", client, meta, torrent, nil, qbittorrent.ContentLayoutSubfolderNone)
+	if err != nil {
+		if runtime.GOOS == "windows" && strings.Contains(strings.ToLower(err.Error()), "privilege") {
+			t.Skipf("symlink creation is unavailable: %v", err)
+		}
+		t.Fatalf("first symlink staging: %v", err)
+	}
+	if first.Cleanup == nil || len(first.Cleanup.Files) != 1 {
+		t.Fatalf("first staging = %+v, want one created symlink", first)
+	}
+	staged := filepath.Join(linkRoot, "EXAMPLE", "Example.mkv")
+	if info, err := os.Lstat(staged); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("staged path is not a symlink: info=%v err=%v", info, err)
+	}
+
+	repeat, err := service.prepareLinkStaging(context.Background(), "qbit", client, meta, torrent, nil, qbittorrent.ContentLayoutSubfolderNone)
+	if err != nil {
+		t.Fatalf("repeat symlink staging: %v", err)
+	}
+	if !repeat.Linked || repeat.Cleanup != nil {
+		t.Fatalf("repeat staging = %+v, want linked without cleanup", repeat)
+	}
+
+	if err := first.Cleanup.Run(); err != nil {
+		t.Fatalf("cleanup symlink: %v", err)
+	}
+	if _, err := os.Lstat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged symlink remains after cleanup: %v", err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Fatalf("symlink cleanup removed source: %v", err)
 	}
 }

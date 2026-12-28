@@ -1410,6 +1410,14 @@ func TestInjectQbitClientStagesLinksForClientContentLayout(t *testing.T) {
 			relPath:       filepath.Join("Feature", "Tracker.Name.2026.mkv"),
 			wantStagedRel: filepath.Join("Feature", "Tracker.Name.2026.mkv"),
 		},
+		{
+			name:          "multi file original",
+			layout:        "Original",
+			torrentRoot:   "Tracker.Release.2026",
+			multi:         true,
+			relPath:       filepath.Join("Feature", "Tracker.Name.2026.mkv"),
+			wantStagedRel: filepath.Join("Tracker.Release.2026", "Feature", "Tracker.Name.2026.mkv"),
+		},
 	}
 
 	for _, tt := range tests {
