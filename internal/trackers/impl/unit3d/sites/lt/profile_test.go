@@ -940,5 +940,24 @@ func TestValidationPolicyWikiConstraints(t *testing.T) {
 				t.Fatalf("expected strict lt_prohibited_source for %s, got %+v", source, failures)
 			}
 		}
+
+		for _, filename := range []string{
+			"Example.Movie.2026.1080p.HDTC-GRP.mkv",
+			"Example.Movie.2026.1080p.WEBSCR-GRP.mkv",
+		} {
+			parsed := metadata.ParseReleaseInfo(filepath.Join(t.TempDir(), filename))
+			subject := api.NewTrackerValidationSubject(api.UploadSubject{
+				Source:  parsed.Source,
+				Type:    parsed.Type,
+				Release: parsed,
+			}, "LT")
+			failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+			if err != nil {
+				t.Fatalf("check %s: %v", filename, err)
+			}
+			if !hasRule(failures, "lt_prohibited_source", api.RuleDispositionStrict) {
+				t.Fatalf("expected strict lt_prohibited_source for %s (parsed source=%q type=%q), got %+v", filename, parsed.Source, parsed.Type, failures)
+			}
+		}
 	})
 }
