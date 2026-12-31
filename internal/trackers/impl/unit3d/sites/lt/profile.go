@@ -8,13 +8,12 @@ import "github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
 // Profile returns LT's Unit3D site manifest.
 func Profile() unit3d.Profile {
 	return unit3d.Profile{
-		Name:         "LT",
-		BaseURL:      "https://lat-team.com",
-		BannedGroups: BannedGroups(),
-		Rules:        Rules(),
+		Name:              "LT",
+		BaseURL:           "https://lat-team.com",
+		BannedGroups:      BannedGroups(),
+		Rules:             Rules(),
+		ReleaseNamePolicy: namePolicy(),
 		Site: unit3d.SiteProfile{
-			BuildName:         buildName,
-			BuildNameVersion:  "v1",
 			CategoryIDs:       categoryIDs,
 			ResolveCategoryID: resolveCategoryID,
 		},

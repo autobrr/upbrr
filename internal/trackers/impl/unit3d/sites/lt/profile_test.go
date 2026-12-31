@@ -5,12 +5,10 @@ package lt
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/autobrr/upbrr/internal/config"
+	"github.com/autobrr/upbrr/internal/metadata"
 	"github.com/autobrr/upbrr/internal/trackers"
 	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
 	"github.com/autobrr/upbrr/pkg/api"
@@ -117,102 +115,207 @@ func TestProfileResolveCategoryID(t *testing.T) {
 	}
 }
 
-func TestProfileBuildName(t *testing.T) {
-	profile := Profile().Site
+func ltReviewedName(t *testing.T, subject api.UploadSubject) string {
+	t.Helper()
+	prepared, failure := trackers.PrepareInputWithReleaseNamePolicy(trackers.PreparationInput{
+		Tracker: "LT",
+		Meta:    subject,
+	}, unit3d.NewWithProfile(Profile()).ReleaseNamePolicy())
+	if failure != nil {
+		t.Fatalf("PrepareInputWithReleaseNamePolicy failed: %#v (cause=%v)", failure, failure.Unwrap())
+	}
+	name, err := prepared.ReviewedUploadName()
+	if err != nil {
+		t.Fatalf("ReviewedUploadName failed: %v", err)
+	}
+	return name
+}
 
-	t.Run("strips episode title and dub markers", func(t *testing.T) {
-		meta := api.UploadSubject{
-			ReleaseName:  "Example.Series.S01E04.Pilot.Part.One.Dual-Audio.Dubbed.1080p.WEB-DL-GRP",
-			Tag:          "GRP",
-			Identity:     api.ExternalIdentity{Category: api.CanonicalCategoryTV},
-			EpisodeTitle: "Pilot Part One",
+func markLTManual(t *testing.T, document *api.ReleaseNameDocument, role api.ReleaseNameRole) {
+	t.Helper()
+	for i := range document.Components {
+		if document.Components[i].Role == role {
+			document.Components[i].Manual = true
+			return
 		}
-		got := profile.BuildName(meta, config.TrackerConfig{})
-		want := "Example.Series.S01E04.1080p.WEB-DL [SUBS]-GRP"
-		if got != want {
-			t.Fatalf("BuildName() = %q, want %q", got, want)
-		}
-	})
+	}
+	t.Fatalf("generated document missing %s", role)
+}
 
-	t.Run("removes AKA and replaces with TMDB title", func(t *testing.T) {
-		meta := api.UploadSubject{
-			ReleaseName:    "Example.Title.AKA.Other.Name.2026.1080p.WEB-DL-GRP",
-			Tag:            "GRP",
-			Identity:       api.ExternalIdentity{Category: api.CanonicalCategoryMovie},
-			AudioLanguages: []string{"Spanish"},
+func TestStructuredReleaseNamePolicy(t *testing.T) {
+	t.Run("omits episode title without touching matching group tag", func(t *testing.T) {
+		result := metadata.BuildReleaseName(api.ReleaseNameRequest{
+			Category:     "TV",
+			Type:         "WEBDL",
+			Title:        "Example Series",
+			Season:       "S01",
+			Episode:      "E01",
+			EpisodeTitle: "Pilot",
+			Resolution:   "1080p",
+			Source:       "Web",
+			Tag:          "-PilotGRP",
+		}, api.NopLogger{})
+		subject := api.UploadSubject{
+			SourcePath:       "lt-source",
+			ReleaseName:      result.Name,
+			ReleaseNameNoTag: result.NameNoTag,
+			GeneratedName:    result.GeneratedName,
+			Tag:              "-PilotGRP",
+			Identity:         api.ExternalIdentity{SourcePath: "lt-source", Generation: 1, TMDBID: 1, Category: api.CanonicalCategoryTV},
 			ProviderMetadata: api.SourceScopedMetadata{
-				TMDB: &api.TMDBMetadata{Title: "Example Title"},
+				SourcePath: "lt-source",
+				Generation: 1,
+				TMDB:       &api.TMDBMetadata{TMDBID: 1, Category: "TV", Title: "Example Series"},
 			},
 		}
-		got := profile.BuildName(meta, config.TrackerConfig{})
-		if strings.Contains(strings.ToUpper(got), "AKA") {
-			t.Fatalf("expected AKA to be removed, got %q", got)
-		}
-		if got != "Example.Title.2026.1080p.WEB-DL-GRP" {
-			t.Fatalf("BuildName() = %q, want %q", got, "Example.Title.2026.1080p.WEB-DL-GRP")
+		got := ltReviewedName(t, subject)
+		want := "Example Series S01E01 1080p WEB-DL [SUBS]-PilotGRP"
+		if got != want {
+			t.Fatalf("name = %q, want %q", got, want)
 		}
 	})
 
-	t.Run("keeps original Spanish title", func(t *testing.T) {
-		meta := api.UploadSubject{
-			ReleaseName:    "Serie.de.Ejemplo.S01E01.1080p.WEBDL-GRP",
-			Tag:            "GRP",
-			Identity:       api.ExternalIdentity{Category: api.CanonicalCategoryTV},
-			AudioLanguages: []string{"Spanish"},
+	t.Run("removes automatic AKA and preserves manual title", func(t *testing.T) {
+		result := metadata.BuildReleaseName(api.ReleaseNameRequest{
+			Category:   "MOVIE",
+			Type:       "WEBDL",
+			Title:      "Manual Title",
+			AltTitle:   "AKA Alt Name",
+			Year:       2026,
+			Resolution: "1080p",
+			Source:     "Web",
+			Tag:        "-GRP",
+		}, api.NopLogger{})
+		markLTManual(t, result.GeneratedName, api.NameRoleTitle)
+		subject := api.UploadSubject{
+			SourcePath:       "/media/example.mkv",
+			ReleaseName:      result.GeneratedName.Render().Name,
+			ReleaseNameNoTag: result.NameNoTag,
+			GeneratedName:    result.GeneratedName,
+			Tag:              "-GRP",
+			Identity:         api.ExternalIdentity{SourcePath: "/media/example.mkv", Category: api.CanonicalCategoryMovie, TMDBID: 1},
 			ProviderMetadata: api.SourceScopedMetadata{
+				SourcePath: "/media/example.mkv",
 				TMDB: &api.TMDBMetadata{
-					Title:            "Example Series",
-					OriginalTitle:    "Serie de Ejemplo",
+					TMDBID:           1,
+					Title:            "Provider Title",
+					OriginalTitle:    "Titulo Original",
 					OriginalLanguage: "es",
 				},
 			},
+			AudioLanguages: []string{"Spanish"},
 		}
-		got := profile.BuildName(meta, config.TrackerConfig{})
-		want := "Serie.de.Ejemplo.S01E01.1080p.WEBDL-GRP"
+		got := ltReviewedName(t, subject)
+		if strings.Contains(strings.ToUpper(got), "AKA") {
+			t.Fatalf("expected AKA to be removed, got %q", got)
+		}
+		want := "Manual Title 2026 1080p WEB-DL-GRP"
 		if got != want {
-			t.Fatalf("BuildName() = %q, want %q", got, want)
+			t.Fatalf("name = %q, want %q", got, want)
 		}
 	})
 
-	t.Run("tags CAST and SUBS from MediaInfo JSON", func(t *testing.T) {
-		tmpDir := t.TempDir()
+	t.Run("preserves numeric and keyword titles without duplication", func(t *testing.T) {
+		for _, title := range []string{"1917", "French Example"} {
+			result := metadata.BuildReleaseName(api.ReleaseNameRequest{
+				Category:   "MOVIE",
+				Type:       "WEBDL",
+				Title:      title,
+				Year:       2026,
+				Resolution: "1080p",
+				Source:     "Web",
+				Tag:        "-GRP",
+			}, api.NopLogger{})
+			subject := api.UploadSubject{
+				SourcePath:       "lt-source",
+				ReleaseName:      result.Name,
+				ReleaseNameNoTag: result.NameNoTag,
+				GeneratedName:    result.GeneratedName,
+				Tag:              "-GRP",
+				Identity:         api.ExternalIdentity{SourcePath: "lt-source", Generation: 1, TMDBID: 1, Category: api.CanonicalCategoryMovie},
+				ProviderMetadata: api.SourceScopedMetadata{
+					SourcePath: "lt-source",
+					Generation: 1,
+					TMDB:       &api.TMDBMetadata{TMDBID: 1, Category: "MOVIE", Title: title},
+				},
+				AudioLanguages: []string{"Spanish"},
+			}
+			got := ltReviewedName(t, subject)
+			want := title + " 2026 1080p WEB-DL-GRP"
+			if got != want {
+				t.Fatalf("title %q: name = %q, want %q", title, got, want)
+			}
+		}
+	})
 
-		castPath := filepath.Join(tmpDir, "cast.json")
-		castJSON := `{"media":{"track":[{"@type":"Audio","Language":"es-ES","Title":"Castellano"}]}}`
-		if err := os.WriteFile(castPath, []byte(castJSON), 0o600); err != nil {
-			t.Fatalf("write cast mediainfo: %v", err)
+	t.Run("uses LanguageFacts tracks for CAST, SUBS, and untitled es audio", func(t *testing.T) {
+		newMovie := func() api.UploadSubject {
+			result := metadata.BuildReleaseName(api.ReleaseNameRequest{
+				Category:   "MOVIE",
+				Type:       "WEBDL",
+				Title:      "Example Movie",
+				Year:       2026,
+				Resolution: "1080p",
+				Source:     "Web",
+				Tag:        "-GRP",
+			}, api.NopLogger{})
+			return api.UploadSubject{
+				SourcePath:       "lt-source",
+				ReleaseName:      result.Name,
+				ReleaseNameNoTag: result.NameNoTag,
+				GeneratedName:    result.GeneratedName,
+				Tag:              "-GRP",
+				Identity:         api.ExternalIdentity{SourcePath: "lt-source", Generation: 1, TMDBID: 1, Category: api.CanonicalCategoryMovie},
+				ProviderMetadata: api.SourceScopedMetadata{
+					SourcePath: "lt-source",
+					Generation: 1,
+					TMDB:       &api.TMDBMetadata{TMDBID: 1, Category: "MOVIE", Title: "Example Movie"},
+				},
+			}
 		}
 
-		castMeta := api.UploadSubject{
-			ReleaseName:       "Example.Movie.2026.1080p.WEB-DL-GRP",
-			Tag:               "GRP",
-			Identity:          api.ExternalIdentity{Category: api.CanonicalCategoryMovie},
-			MediaInfoJSONPath: castPath,
-			ProviderMetadata: api.SourceScopedMetadata{
-				TMDB: &api.TMDBMetadata{Title: "Example Movie"},
+		castSubject := newMovie()
+		castSubject.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-ES",
+					Languages:            []string{"Spanish"},
+					Title:                "Castellano",
+				},
 			},
 		}
-		if got, want := profile.BuildName(castMeta, config.TrackerConfig{}), "Example.Movie.2026.1080p.WEB-DL [CAST]-GRP"; got != want {
-			t.Fatalf("CAST BuildName() = %q, want %q", got, want)
+		if got, want := ltReviewedName(t, castSubject), "Example Movie 2026 1080p WEB-DL [CAST]-GRP"; got != want {
+			t.Fatalf("CAST name = %q, want %q", got, want)
 		}
 
-		subsPath := filepath.Join(tmpDir, "subs.json")
-		subsJSON := `{"media":{"track":[{"@type":"Audio","Language":"en","Title":"English"}]}}`
-		if err := os.WriteFile(subsPath, []byte(subsJSON), 0o600); err != nil {
-			t.Fatalf("write subs mediainfo: %v", err)
-		}
-
-		subsMeta := api.UploadSubject{
-			ReleaseName:       "Example.Movie.2026.1080p.WEB-DL-GRP",
-			Tag:               "GRP",
-			Identity:          api.ExternalIdentity{Category: api.CanonicalCategoryMovie},
-			MediaInfoJSONPath: subsPath,
-			ProviderMetadata: api.SourceScopedMetadata{
-				TMDB: &api.TMDBMetadata{Title: "Example Movie"},
+		subsSubject := newMovie()
+		subsSubject.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "en",
+					Languages:            []string{"English"},
+				},
 			},
 		}
-		if got, want := profile.BuildName(subsMeta, config.TrackerConfig{}), "Example.Movie.2026.1080p.WEB-DL [SUBS]-GRP"; got != want {
-			t.Fatalf("SUBS BuildName() = %q, want %q", got, want)
+		if got, want := ltReviewedName(t, subsSubject), "Example Movie 2026 1080p WEB-DL [SUBS]-GRP"; got != want {
+			t.Fatalf("SUBS name = %q, want %q", got, want)
+		}
+
+		untitledES := newMovie()
+		untitledES.AudioLanguages = []string{"Spanish"}
+		untitledES.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es",
+					Languages:            []string{"es"},
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, untitledES), "Example Movie 2026 1080p WEB-DL-GRP"; got != want {
+			t.Fatalf("untitled es name = %q, want %q", got, want)
 		}
 	})
 }
