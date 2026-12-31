@@ -1544,7 +1544,7 @@ func sourceAndType(meta preparationstate.State, doc mediaInfoDoc) (string, strin
 	if typeValue == "" && (strings.EqualFold(meta.DiscType, "BDMV") || strings.EqualFold(meta.DiscType, "DVD") || strings.EqualFold(meta.DiscType, "HDDVD")) {
 		typeValue = "DISC"
 	}
-	if source == "" || !isKnownReleaseSource(source) {
+	if source == "" || (!isKnownReleaseSource(source) && !isPreRetailReleaseSource(source)) {
 		if inferred := inferReleaseSourceFromName(meta.SourcePath, typeValue); inferred != "" {
 			source = inferred
 		}
@@ -1589,6 +1589,15 @@ func sourceAndType(meta preparationstate.State, doc mediaInfoDoc) (string, strin
 	}
 	// Unknown evidence remains missing so Input can request a correction.
 	return source, typeValue
+}
+
+func isPreRetailReleaseSource(source string) bool {
+	switch strings.ToUpper(strings.TrimSpace(source)) {
+	case "CAM", "CAMRIP", "HDCAM", "TELESYNC", "HDTS", "TS", "TELECINE", "HDTC", "TC",
+		"SCREENER", "DVDSCR", "DVDSCRRIP", "BDSCR", "WEBSCR", "SCR", "WORKPRINT", "HDRIP", "WEBHDRIP":
+		return true
+	}
+	return false
 }
 
 func dvdSystemFromMedia(doc mediaInfoDoc) string {

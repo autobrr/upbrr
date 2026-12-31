@@ -20,6 +20,8 @@ import (
 	"github.com/autobrr/upbrr/internal/metadata/discparse"
 	"github.com/autobrr/upbrr/internal/trackers"
 	isimpl "github.com/autobrr/upbrr/internal/trackers/impl/standalone/is"
+	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
+	ltimpl "github.com/autobrr/upbrr/internal/trackers/impl/unit3d/sites/lt"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -2658,6 +2660,63 @@ func TestSourceAndTypeDefaultsDiscSourceForBDMV(t *testing.T) {
 	}
 	if source != "Blu-ray" {
 		t.Fatalf("expected Blu-ray source for BDMV DISC, got %q", source)
+	}
+}
+
+func TestSourceAndTypePreservesPreRetailSourceForLTValidation(t *testing.T) {
+	t.Parallel()
+
+	dvdscrPath := filepath.Join(t.TempDir(), "Example.Movie.2026.DVDSCR.x264-GRP.mkv")
+	dvdscrRelease := ParseReleaseInfo(dvdscrPath)
+	source, typeValue := sourceAndType(preparationstate.State{
+		SourcePath: dvdscrPath,
+		Release:    dvdscrRelease,
+	}, mediaInfoDoc{})
+	if source != "DVDSCR" {
+		t.Fatalf("expected DVDSCR source to be preserved, got %q", source)
+	}
+	if !slices.Contains(unit3d.NormalizeRuleValues([]string{source, typeValue}), "dvdscr") {
+		t.Fatalf("expected normalized rule values to contain dvdscr, got source=%q type=%q", source, typeValue)
+	}
+
+	policy := ltimpl.ValidationPolicy()
+	subject := api.NewTrackerValidationSubject(api.UploadSubject{
+		Source:  source,
+		Type:    typeValue,
+		Release: dvdscrRelease,
+	}, "LT")
+	failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+	if err != nil {
+		t.Fatalf("LT validation for DVDSCR failed: %v", err)
+	}
+	if !slices.ContainsFunc(failures, func(failure api.RuleFailure) bool {
+		return failure.Rule == "lt_prohibited_source" && failure.Disposition == api.RuleDispositionStrict
+	}) {
+		t.Fatalf("expected strict lt_prohibited_source for DVDSCR, got %+v", failures)
+	}
+
+	dvdPath := filepath.Join(t.TempDir(), "Example.Movie.2026.DVDRip.x264-GRP.mkv")
+	dvdRelease := ParseReleaseInfo(dvdPath)
+	dvdSource, dvdType := sourceAndType(preparationstate.State{
+		SourcePath: dvdPath,
+		Release:    dvdRelease,
+	}, mediaInfoDoc{})
+	if dvdSource != "DVD" || dvdType != "ENCODE" {
+		t.Fatalf("expected legitimate DVDRip to finalize as DVD/ENCODE, got source=%q type=%q", dvdSource, dvdType)
+	}
+	dvdSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+		Source:  dvdSource,
+		Type:    dvdType,
+		Release: dvdRelease,
+	}, "LT")
+	dvdFailures, err := policy.Check(t.Context(), dvdSubject, api.NopLogger{})
+	if err != nil {
+		t.Fatalf("LT validation for DVDRip failed: %v", err)
+	}
+	if slices.ContainsFunc(dvdFailures, func(failure api.RuleFailure) bool {
+		return failure.Rule == "lt_prohibited_source"
+	}) {
+		t.Fatalf("did not expect lt_prohibited_source for DVDRip, got %+v", dvdFailures)
 	}
 }
 
