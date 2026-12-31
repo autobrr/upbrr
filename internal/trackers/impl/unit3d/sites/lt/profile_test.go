@@ -845,6 +845,66 @@ func TestValidationPolicyWikiConstraints(t *testing.T) {
 		}
 	})
 
+	t.Run("allows selected media named Sample or Proof and blocks separate extras", func(t *testing.T) {
+		for _, filename := range []string{
+			"Sample.Title.2026.1080p.WEB-DL-GRP.mkv",
+			"Proof.of.Concept.2026.1080p.WEB-DL-GRP.mkv",
+		} {
+			dir := t.TempDir()
+			mainPath := filepath.Join(dir, filename)
+			uploadSubject := api.UploadSubject{
+				SourcePath:  dir,
+				VideoPath:   mainPath,
+				ReleaseName: strings.TrimSuffix(filename, ".mkv"),
+				FileList:    []string{mainPath},
+				PackageInventory: api.PackageInventory{
+					Status: api.MetadataEvidenceStatusComplete,
+					Scope:  api.SubmissionContentScopeSingleFile,
+					Files:  []string{mainPath},
+				},
+			}
+			subject := api.NewTrackerValidationSubject(uploadSubject, "LT")
+			failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+			if err != nil {
+				t.Fatalf("check selected %s: %v", filename, err)
+			}
+			if hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
+				t.Fatalf("did not expect strict lt_package_files for selected media %s, got %+v", filename, failures)
+			}
+		}
+
+		for _, extra := range []struct {
+			name    string
+			relPath string
+		}{
+			{name: "separate sample video", relPath: filepath.Join("Sample", "sample.mkv")},
+			{name: "separate proof image", relPath: filepath.Join("Proof", "proof.jpg")},
+		} {
+			dir := t.TempDir()
+			mainPath := filepath.Join(dir, "Proof.of.Concept.2026.1080p.WEB-DL-GRP.mkv")
+			extraPath := filepath.Join(dir, extra.relPath)
+			uploadSubject := api.UploadSubject{
+				SourcePath:  dir,
+				VideoPath:   mainPath,
+				ReleaseName: "Proof.of.Concept.2026.1080p.WEB-DL-GRP",
+				FileList:    []string{mainPath, extraPath},
+				PackageInventory: api.PackageInventory{
+					Status: api.MetadataEvidenceStatusComplete,
+					Scope:  api.SubmissionContentScopeFileSet,
+					Files:  []string{mainPath, extraPath},
+				},
+			}
+			subject := api.NewTrackerValidationSubject(uploadSubject, "LT")
+			failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+			if err != nil {
+				t.Fatalf("check %s: %v", extra.name, err)
+			}
+			if !hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
+				t.Fatalf("expected strict lt_package_files for %s, got %+v", extra.name, failures)
+			}
+		}
+	})
+
 	t.Run("separate subtitle files fail without extsub name", func(t *testing.T) {
 		dir := t.TempDir()
 		uploadSubject := api.UploadSubject{

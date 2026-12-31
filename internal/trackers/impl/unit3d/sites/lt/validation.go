@@ -6,6 +6,7 @@ package lt
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -65,8 +66,6 @@ func checkRules(ctx context.Context, meta api.TrackerValidationSubject, _ api.Lo
 			extraKinds,
 			api.PackageFileKindImage,
 			api.PackageFileKindText,
-			api.PackageFileKindSample,
-			api.PackageFileKindProof,
 			api.PackageFileKindChecksum,
 			api.PackageFileKindOther,
 		)
@@ -76,6 +75,15 @@ func checkRules(ctx context.Context, meta api.TrackerValidationSubject, _ api.Lo
 		BlockArchives:     true,
 		BlockedExtraKinds: extraKinds,
 	})...)
+
+	if !unit3d.IsDiscType(meta.DiscType) && hasAdditionalSampleOrProof(meta) {
+		failures = append(failures, trackers.NewEvidenceRuleFailure(
+			"lt_package_files",
+			"package contains a blocked sample or proof file",
+			api.RuleDispositionStrict,
+			meta.PackageFacts.Status,
+		))
+	}
 
 	if meta.PackageFacts.ExternalSubtitleFileCount > 0 {
 		failures = append(failures, trackers.NewEvidenceRuleFailure(
@@ -138,4 +146,44 @@ func ltEvidencePolicy(rule string) trackers.EvidencePredicatePolicy {
 		ViolationDisposition:       api.RuleDispositionStrict,
 		MissingEvidenceDisposition: api.RuleDispositionAdvisory,
 	}
+}
+
+// hasAdditionalSampleOrProof rejects sample and proof extras while avoiding
+// false positives when the selected main media filename contains those words.
+func hasAdditionalSampleOrProof(meta api.TrackerValidationSubject) bool {
+	if !slices.Contains(meta.PackageFacts.ExtraKinds, api.PackageFileKindSample) &&
+		!slices.Contains(meta.PackageFacts.ExtraKinds, api.PackageFileKindProof) {
+		return false
+	}
+	if len(meta.FileList) == 0 {
+		return true
+	}
+	sep := string(filepath.Separator)
+	for _, rawFile := range meta.FileList {
+		clean := filepath.Clean(strings.TrimSpace(rawFile))
+		if clean == "" || clean == "." {
+			continue
+		}
+		if isSelectedMainMedia(clean, meta) {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(clean))
+		lowerClean := strings.ToLower(clean)
+		if strings.Contains(base, "sample") ||
+			strings.Contains(lowerClean, sep+"proof"+sep) ||
+			strings.Contains(base, "proof") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSelectedMainMedia(cleanPath string, meta api.TrackerValidationSubject) bool {
+	if video := strings.TrimSpace(meta.VideoPath); video != "" {
+		return cleanPath == filepath.Clean(video)
+	}
+	if source := strings.TrimSpace(meta.SourcePath); source != "" {
+		return cleanPath == filepath.Clean(source)
+	}
+	return false
 }
