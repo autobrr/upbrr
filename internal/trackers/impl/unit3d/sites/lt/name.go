@@ -5,6 +5,7 @@ package lt
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/autobrr/upbrr/internal/config"
@@ -16,17 +17,26 @@ import (
 )
 
 var (
-	audioLatinoCheck = map[string]bool{
-		"lat": true, "es-419": true, "es-mx": true,
-	}
-	audioCastilianCheck = map[string]bool{
-		"castilian": true, "es-es": true,
-	}
-	latinoKeywords = []string{
-		"latino", "lat", "es-419", "mexicano", "argentino", "chileno", "colombiano", "peruano", "venezolano",
+	latStandalonePattern = regexp.MustCompile(`(?i)\blat\b`)
+	latinoKeywords       = []string{
+		"latino",
+		"es-419",
+		"latin america",
+		"latinoamerica",
+		"latinoamérica",
+		"mexicano",
+		"argentino",
+		"chileno",
+		"colombiano",
+		"peruano",
+		"venezolano",
 	}
 	castilianKeywords = []string{
-		"castellano", "castilian", "es-es", "español de españa", "espanol de espana",
+		"castellano",
+		"castilian",
+		"es-es",
+		"español de españa",
+		"espanol de espana",
 	}
 )
 
@@ -69,14 +79,17 @@ func applyNameDefaults(editor *trackers.NameEditor, meta api.UploadSubject, _ co
 	}
 
 	bracket := "[" + label + "]"
-	if _, hasGroup := editor.Component(api.NameRoleGroup); hasGroup {
+	if group, hasGroup := editor.Component(api.NameRoleGroup); hasGroup && group.Present {
 		if err := editor.InsertBefore(api.NameRoleLanguageMarker, bracket, api.NameRoleGroup); err != nil {
-			return fmt.Errorf("insert LT language marker: %w", err)
+			return fmt.Errorf("insert LT language marker before group: %w", err)
 		}
 		return nil
 	}
-	if err := editor.Set(api.NameRoleLanguageMarker, bracket); err != nil {
-		return fmt.Errorf("set LT language marker: %w", err)
+	roles := editor.PresentRoles()
+	if len(roles) > 0 {
+		if err := editor.InsertAfter(api.NameRoleLanguageMarker, bracket, roles[len(roles)-1]); err != nil {
+			return fmt.Errorf("insert LT language marker: %w", err)
+		}
 	}
 	return nil
 }
@@ -87,12 +100,16 @@ func applyTitleDefaults(editor *trackers.NameEditor, meta api.UploadSubject) err
 
 	// Preserve manual title choices; only apply provider/localized defaults to
 	// automatic components.
-	if hasTitle && !title.Manual && meta.ProviderMetadata.IsCurrentFor(meta.SourcePath, meta.Identity) && isSpanishOriginal(meta) {
+	if hasTitle && !title.Manual && isSpanishOriginal(meta) {
 		target := ""
-		if hasAlternate && alternate.Present && !alternate.Manual {
+		if meta.EffectiveMetadata.OriginalTitleProvenance.IsManual() {
+			target = strings.TrimSpace(trackers.PreferredOriginalTitle(meta, ""))
+		} else if hasAlternate && alternate.Present && !alternate.Manual {
 			target = metautil.TrimAKAPrefix(alternate.Value)
 		}
-		if target == "" && meta.ProviderMetadata.TMDB != nil {
+		if target == "" && !meta.EffectiveMetadata.OriginalTitleProvenance.IsManual() &&
+			meta.ProviderMetadata.IsCurrentFor(meta.SourcePath, meta.Identity) &&
+			meta.ProviderMetadata.TMDB != nil {
 			target = strings.TrimSpace(meta.ProviderMetadata.TMDB.OriginalTitle)
 		}
 		if target != "" {
@@ -110,22 +127,41 @@ func applyTitleDefaults(editor *trackers.NameEditor, meta api.UploadSubject) err
 	return nil
 }
 
+func resolveOriginalLanguage(meta api.UploadSubject) string {
+	if meta.EffectiveMetadata.OriginalLanguageProvenance.IsManual() {
+		return strings.TrimSpace(trackers.PreferredOriginalLanguage(meta, ""))
+	}
+	if !meta.ProviderMetadata.IsCurrentFor(meta.SourcePath, meta.Identity) {
+		return ""
+	}
+	switch {
+	case meta.ProviderMetadata.TMDB != nil && strings.TrimSpace(meta.ProviderMetadata.TMDB.OriginalLanguage) != "":
+		return strings.TrimSpace(meta.ProviderMetadata.TMDB.OriginalLanguage)
+	case meta.ProviderMetadata.IMDB != nil && strings.TrimSpace(meta.ProviderMetadata.IMDB.OriginalLanguage) != "":
+		return strings.TrimSpace(meta.ProviderMetadata.IMDB.OriginalLanguage)
+	default:
+		return ""
+	}
+}
+
 func isSpanishOriginal(meta api.UploadSubject) bool {
-	lang := trackers.PreferredOriginalLanguage(meta, "")
-	if lang == "" && meta.ProviderMetadata.TMDB != nil {
-		lang = meta.ProviderMetadata.TMDB.OriginalLanguage
-	}
-	if lang == "" && meta.ProviderMetadata.IMDB != nil {
-		lang = meta.ProviderMetadata.IMDB.OriginalLanguage
-	}
-	return languageutil.SameLanguage(strings.TrimSpace(lang), "es")
+	return languageutil.SameLanguage(resolveOriginalLanguage(meta), "es")
 }
 
 // spanishAudioMarker returns "CAST" for Castilian-only Spanish audio, "SUBS"
-// when no Spanish audio is detected, and "" when Latino or untitled/unclassified
-// Spanish audio is present.
+// when audio is absent or all non-commentary audio languages are known to be
+// non-Spanish, and "" for Spanish-original releases, Latino or unclassified
+// Spanish audio, or unknown audio languages.
 func spanishAudioMarker(meta api.UploadSubject) string {
+	if isSpanishOriginal(meta) {
+		return ""
+	}
+	if meta.LanguageFacts.AudioAbsent {
+		return "SUBS"
+	}
+
 	hasAudioTracks := false
+	allAudioLanguagesKnown := true
 	hasSpanishAudio := false
 	hasLatino := false
 	hasCastilian := false
@@ -137,27 +173,30 @@ func spanishAudioMarker(meta api.UploadSubject) string {
 		hasAudioTracks = true
 
 		titleLower := strings.ToLower(strings.TrimSpace(track.Title))
-		isLatinoTitle := containsAny(titleLower, latinoKeywords)
+		isLatinoTitle := latStandalonePattern.MatchString(titleLower) || containsAny(titleLower, latinoKeywords)
 		isCastilianTitle := containsAny(titleLower, castilianKeywords)
 
+		trackKnown := false
 		trackHasSpanish := false
-		candidates := collectTrackLanguages(track)
-		for _, raw := range candidates {
-			norm := strings.ToLower(strings.TrimSpace(raw))
-			if norm == "" {
-				continue
+		for _, raw := range collectTrackLanguages(track) {
+			known, spanish, castilian, latino := classifyLanguageCandidate(raw)
+			if known {
+				trackKnown = true
 			}
-			if languageutil.SameLanguage(norm, "es") || audioLatinoCheck[norm] || audioCastilianCheck[norm] {
+			if spanish {
 				trackHasSpanish = true
 			}
-			if audioLatinoCheck[norm] {
-				hasLatino = true
-			}
-			if audioCastilianCheck[norm] {
+			if castilian {
 				hasCastilian = true
+			}
+			if latino {
+				hasLatino = true
 			}
 		}
 
+		if !trackKnown {
+			allAudioLanguagesKnown = false
+		}
 		if trackHasSpanish {
 			hasSpanishAudio = true
 			if isLatinoTitle {
@@ -169,25 +208,89 @@ func spanishAudioMarker(meta api.UploadSubject) string {
 		}
 	}
 
-	if !hasAudioTracks {
-		for _, lang := range meta.AudioLanguages {
-			if languageutil.SameLanguage(strings.TrimSpace(lang), "es") {
-				return ""
+	if hasAudioTracks {
+		if hasSpanishAudio {
+			if hasCastilian && !hasLatino {
+				return "CAST"
 			}
+			return ""
 		}
-		return "SUBS"
+		if allAudioLanguagesKnown {
+			return "SUBS"
+		}
+		return ""
 	}
 
-	if !hasSpanishAudio {
-		return "SUBS"
+	if len(meta.AudioLanguages) == 0 {
+		return ""
 	}
-	if hasCastilian && !hasLatino {
-		return "CAST"
+	anyKnown := false
+	allKnown := true
+	for _, raw := range meta.AudioLanguages {
+		known, spanish, castilian, latino := classifyLanguageCandidate(raw)
+		if known {
+			anyKnown = true
+		} else {
+			allKnown = false
+		}
+		if spanish {
+			hasSpanishAudio = true
+		}
+		if castilian {
+			hasCastilian = true
+		}
+		if latino {
+			hasLatino = true
+		}
+	}
+	if hasSpanishAudio {
+		if hasCastilian && !hasLatino {
+			return "CAST"
+		}
+		return ""
+	}
+	if anyKnown && allKnown {
+		return "SUBS"
 	}
 	return ""
 }
 
+func classifyLanguageCandidate(raw string) (known, spanish, castilian, latino bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false, false, false, false
+	}
+	tag, ok := unit3d.ParseLanguageTag(trimmed)
+	if !ok {
+		return false, false, false, false
+	}
+	base, _, region := tag.Raw()
+	switch base.String() {
+	case "", "und", "mul":
+		return false, false, false, false
+	case "zxx":
+		return true, false, false, false
+	case "es":
+		switch region.String() {
+		case "ES":
+			return true, true, true, false
+		case "", "ZZ":
+			if strings.EqualFold(trimmed, "castilian") {
+				return true, true, true, false
+			}
+			return true, true, false, false
+		default:
+			return true, true, false, true
+		}
+	default:
+		return true, false, false, false
+	}
+}
+
 func collectTrackLanguages(track api.MediaTrackFacts) []string {
+	if track.LanguageProvenance.IsManual() {
+		return track.Languages
+	}
 	out := make([]string, 0, 1+len(track.Languages)+len(track.DetectedLanguages))
 	if track.MediaInfoLanguageTag != "" {
 		out = append(out, track.MediaInfoLanguageTag)

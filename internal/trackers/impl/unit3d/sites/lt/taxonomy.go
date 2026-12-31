@@ -11,10 +11,57 @@ import (
 )
 
 var ltAsianCountries = map[string]bool{
-	"AE": true, "AF": true, "AM": true, "AZ": true, "BD": true, "BH": true, "BN": true, "BT": true, "CN": true, "CY": true, "GE": true, "HK": true, "ID": true, "IL": true, "IN": true,
-	"IQ": true, "IR": true, "JO": true, "JP": true, "KG": true, "KH": true, "KP": true, "KR": true, "KW": true, "KZ": true, "LA": true, "LB": true, "LK": true, "MM": true, "MN": true,
-	"MO": true, "MV": true, "MY": true, "NP": true, "OM": true, "PH": true, "PK": true, "PS": true, "QA": true, "SA": true, "SG": true, "SY": true, "TH": true, "TJ": true, "TL": true,
-	"TM": true, "TR": true, "TW": true, "UZ": true, "VN": true, "YE": true,
+	"AE": true,
+	"AF": true,
+	"AM": true,
+	"AZ": true,
+	"BD": true,
+	"BH": true,
+	"BN": true,
+	"BT": true,
+	"CN": true,
+	"CY": true,
+	"GE": true,
+	"HK": true,
+	"ID": true,
+	"IL": true,
+	"IN": true,
+	"IQ": true,
+	"IR": true,
+	"JO": true,
+	"JP": true,
+	"KG": true,
+	"KH": true,
+	"KP": true,
+	"KR": true,
+	"KW": true,
+	"KZ": true,
+	"LA": true,
+	"LB": true,
+	"LK": true,
+	"MM": true,
+	"MN": true,
+	"MO": true,
+	"MV": true,
+	"MY": true,
+	"NP": true,
+	"OM": true,
+	"PH": true,
+	"PK": true,
+	"PS": true,
+	"QA": true,
+	"SA": true,
+	"SG": true,
+	"SY": true,
+	"TH": true,
+	"TJ": true,
+	"TL": true,
+	"TM": true,
+	"TR": true,
+	"TW": true,
+	"UZ": true,
+	"VN": true,
+	"YE": true,
 }
 
 var ltSoapKeywords = map[string]bool{
@@ -32,6 +79,8 @@ func categoryIDs(category api.CanonicalCategory) []string {
 		return []string{"1"}
 	case api.CanonicalCategoryTV:
 		return []string{"2", "5", "8", "20"}
+	case api.CanonicalCategoryUnknown:
+		return nil
 	default:
 		return nil
 	}
@@ -50,11 +99,10 @@ func resolveCategoryID(meta api.UploadSubject) string {
 		// Read genres via unit3d.TMDBGenres so manual corrections and explicit
 		// clears in EffectiveMetadata take precedence over the provider snapshot.
 		genres := strings.ToLower(unit3d.TMDBGenres(meta))
+		keywords := strings.ToLower(unit3d.Keywords(meta))
 
-		keywords := ""
 		var originCountries []string
 		if meta.ProviderMetadata.TMDB != nil {
-			keywords = strings.ToLower(meta.ProviderMetadata.TMDB.Keywords)
 			originCountries = meta.ProviderMetadata.TMDB.OriginCountry
 		}
 

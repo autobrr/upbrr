@@ -4,7 +4,7 @@
 package lt
 
 import (
-	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -142,8 +142,45 @@ func markLTManual(t *testing.T, document *api.ReleaseNameDocument, role api.Rele
 	t.Fatalf("generated document missing %s", role)
 }
 
+func newLTMovieSubject(t *testing.T, title, tag string) api.UploadSubject {
+	t.Helper()
+	sourcePath := filepath.Join(t.TempDir(), "example.mkv")
+	result := metadata.BuildReleaseName(api.ReleaseNameRequest{
+		Category:   "MOVIE",
+		Type:       "WEBDL",
+		Title:      title,
+		Year:       2026,
+		Resolution: "1080p",
+		Source:     "Web",
+		Tag:        tag,
+	}, api.NopLogger{})
+	return api.UploadSubject{
+		SourcePath:       sourcePath,
+		ReleaseName:      result.Name,
+		ReleaseNameNoTag: result.NameNoTag,
+		GeneratedName:    result.GeneratedName,
+		Tag:              tag,
+		Identity: api.ExternalIdentity{
+			SourcePath: sourcePath,
+			Generation: 1,
+			TMDBID:     1,
+			Category:   api.CanonicalCategoryMovie,
+		},
+		ProviderMetadata: api.SourceScopedMetadata{
+			SourcePath: sourcePath,
+			Generation: 1,
+			TMDB: &api.TMDBMetadata{
+				TMDBID:   1,
+				Category: "MOVIE",
+				Title:    title,
+			},
+		},
+	}
+}
+
 func TestStructuredReleaseNamePolicy(t *testing.T) {
 	t.Run("omits episode title without touching matching group tag", func(t *testing.T) {
+		sourcePath := filepath.Join(t.TempDir(), "episode.mkv")
 		result := metadata.BuildReleaseName(api.ReleaseNameRequest{
 			Category:     "TV",
 			Type:         "WEBDL",
@@ -156,16 +193,34 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 			Tag:          "-PilotGRP",
 		}, api.NopLogger{})
 		subject := api.UploadSubject{
-			SourcePath:       "lt-source",
+			SourcePath:       sourcePath,
 			ReleaseName:      result.Name,
 			ReleaseNameNoTag: result.NameNoTag,
 			GeneratedName:    result.GeneratedName,
 			Tag:              "-PilotGRP",
-			Identity:         api.ExternalIdentity{SourcePath: "lt-source", Generation: 1, TMDBID: 1, Category: api.CanonicalCategoryTV},
-			ProviderMetadata: api.SourceScopedMetadata{
-				SourcePath: "lt-source",
+			Identity: api.ExternalIdentity{
+				SourcePath: sourcePath,
 				Generation: 1,
-				TMDB:       &api.TMDBMetadata{TMDBID: 1, Category: "TV", Title: "Example Series"},
+				TMDBID:     1,
+				Category:   api.CanonicalCategoryTV,
+			},
+			ProviderMetadata: api.SourceScopedMetadata{
+				SourcePath: sourcePath,
+				Generation: 1,
+				TMDB: &api.TMDBMetadata{
+					TMDBID:   1,
+					Category: "TV",
+					Title:    "Example Series",
+				},
+			},
+			LanguageFacts: api.LanguageFacts{
+				Tracks: []api.MediaTrackFacts{
+					{
+						Kind:                 api.MediaTrackAudio,
+						MediaInfoLanguageTag: "en",
+						Languages:            []string{"English"},
+					},
+				},
 			},
 		}
 		got := ltReviewedName(t, subject)
@@ -176,6 +231,7 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 	})
 
 	t.Run("removes automatic AKA and preserves manual title", func(t *testing.T) {
+		sourcePath := filepath.Join(t.TempDir(), "example.mkv")
 		result := metadata.BuildReleaseName(api.ReleaseNameRequest{
 			Category:   "MOVIE",
 			Type:       "WEBDL",
@@ -188,14 +244,20 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 		}, api.NopLogger{})
 		markLTManual(t, result.GeneratedName, api.NameRoleTitle)
 		subject := api.UploadSubject{
-			SourcePath:       "/media/example.mkv",
+			SourcePath:       sourcePath,
 			ReleaseName:      result.GeneratedName.Render().Name,
 			ReleaseNameNoTag: result.NameNoTag,
 			GeneratedName:    result.GeneratedName,
 			Tag:              "-GRP",
-			Identity:         api.ExternalIdentity{SourcePath: "/media/example.mkv", Category: api.CanonicalCategoryMovie, TMDBID: 1},
+			Identity: api.ExternalIdentity{
+				SourcePath: sourcePath,
+				Generation: 1,
+				TMDBID:     1,
+				Category:   api.CanonicalCategoryMovie,
+			},
 			ProviderMetadata: api.SourceScopedMetadata{
-				SourcePath: "/media/example.mkv",
+				SourcePath: sourcePath,
+				Generation: 1,
 				TMDB: &api.TMDBMetadata{
 					TMDBID:           1,
 					Title:            "Provider Title",
@@ -217,29 +279,8 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 
 	t.Run("preserves numeric and keyword titles without duplication", func(t *testing.T) {
 		for _, title := range []string{"1917", "French Example"} {
-			result := metadata.BuildReleaseName(api.ReleaseNameRequest{
-				Category:   "MOVIE",
-				Type:       "WEBDL",
-				Title:      title,
-				Year:       2026,
-				Resolution: "1080p",
-				Source:     "Web",
-				Tag:        "-GRP",
-			}, api.NopLogger{})
-			subject := api.UploadSubject{
-				SourcePath:       "lt-source",
-				ReleaseName:      result.Name,
-				ReleaseNameNoTag: result.NameNoTag,
-				GeneratedName:    result.GeneratedName,
-				Tag:              "-GRP",
-				Identity:         api.ExternalIdentity{SourcePath: "lt-source", Generation: 1, TMDBID: 1, Category: api.CanonicalCategoryMovie},
-				ProviderMetadata: api.SourceScopedMetadata{
-					SourcePath: "lt-source",
-					Generation: 1,
-					TMDB:       &api.TMDBMetadata{TMDBID: 1, Category: "MOVIE", Title: title},
-				},
-				AudioLanguages: []string{"Spanish"},
-			}
+			subject := newLTMovieSubject(t, title, "-GRP")
+			subject.AudioLanguages = []string{"Spanish"}
 			got := ltReviewedName(t, subject)
 			want := title + " 2026 1080p WEB-DL-GRP"
 			if got != want {
@@ -249,32 +290,7 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 	})
 
 	t.Run("uses LanguageFacts tracks for CAST, SUBS, and untitled es audio", func(t *testing.T) {
-		newMovie := func() api.UploadSubject {
-			result := metadata.BuildReleaseName(api.ReleaseNameRequest{
-				Category:   "MOVIE",
-				Type:       "WEBDL",
-				Title:      "Example Movie",
-				Year:       2026,
-				Resolution: "1080p",
-				Source:     "Web",
-				Tag:        "-GRP",
-			}, api.NopLogger{})
-			return api.UploadSubject{
-				SourcePath:       "lt-source",
-				ReleaseName:      result.Name,
-				ReleaseNameNoTag: result.NameNoTag,
-				GeneratedName:    result.GeneratedName,
-				Tag:              "-GRP",
-				Identity:         api.ExternalIdentity{SourcePath: "lt-source", Generation: 1, TMDBID: 1, Category: api.CanonicalCategoryMovie},
-				ProviderMetadata: api.SourceScopedMetadata{
-					SourcePath: "lt-source",
-					Generation: 1,
-					TMDB:       &api.TMDBMetadata{TMDBID: 1, Category: "MOVIE", Title: "Example Movie"},
-				},
-			}
-		}
-
-		castSubject := newMovie()
+		castSubject := newLTMovieSubject(t, "Example Movie", "-GRP")
 		castSubject.LanguageFacts = api.LanguageFacts{
 			Tracks: []api.MediaTrackFacts{
 				{
@@ -289,7 +305,7 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 			t.Fatalf("CAST name = %q, want %q", got, want)
 		}
 
-		subsSubject := newMovie()
+		subsSubject := newLTMovieSubject(t, "Example Movie", "-GRP")
 		subsSubject.LanguageFacts = api.LanguageFacts{
 			Tracks: []api.MediaTrackFacts{
 				{
@@ -303,7 +319,7 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 			t.Fatalf("SUBS name = %q, want %q", got, want)
 		}
 
-		untitledES := newMovie()
+		untitledES := newLTMovieSubject(t, "Example Movie", "-GRP")
 		untitledES.AudioLanguages = []string{"Spanish"}
 		untitledES.LanguageFacts = api.LanguageFacts{
 			Tracks: []api.MediaTrackFacts{
@@ -316,6 +332,168 @@ func TestStructuredReleaseNamePolicy(t *testing.T) {
 		}
 		if got, want := ltReviewedName(t, untitledES), "Example Movie 2026 1080p WEB-DL-GRP"; got != want {
 			t.Fatalf("untitled es name = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("inserts language marker when group tag is empty", func(t *testing.T) {
+		subject := newLTMovieSubject(t, "Example Movie", "")
+		subject.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-ES",
+					Languages:            []string{"Spanish [es-ES]"},
+					Title:                "Castellano",
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, subject), "Example Movie 2026 1080p WEB-DL [CAST]"; got != want {
+			t.Fatalf("untagged CAST name = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("omits SUBS when audio language is unknown and adds it when audio is absent", func(t *testing.T) {
+		untaggedTrack := newLTMovieSubject(t, "Example Movie", "-GRP")
+		untaggedTrack.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind: api.MediaTrackAudio,
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, untaggedTrack), "Example Movie 2026 1080p WEB-DL-GRP"; got != want {
+			t.Fatalf("untagged audio track name = %q, want %q", got, want)
+		}
+
+		noEvidence := newLTMovieSubject(t, "Example Movie", "-GRP")
+		if got, want := ltReviewedName(t, noEvidence), "Example Movie 2026 1080p WEB-DL-GRP"; got != want {
+			t.Fatalf("no audio evidence name = %q, want %q", got, want)
+		}
+
+		audioAbsent := newLTMovieSubject(t, "Example Movie", "-GRP")
+		audioAbsent.LanguageFacts = api.LanguageFacts{AudioAbsent: true}
+		if got, want := ltReviewedName(t, audioAbsent), "Example Movie 2026 1080p WEB-DL [SUBS]-GRP"; got != want {
+			t.Fatalf("audio absent name = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("respects manual track language corrections", func(t *testing.T) {
+		correctedToEnglish := newLTMovieSubject(t, "Example Movie", "-GRP")
+		correctedToEnglish.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-ES",
+					DetectedLanguages:    []string{"es-ES"},
+					Languages:            []string{"English"},
+					LanguageProvenance:   api.FactProvenanceManual,
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, correctedToEnglish), "Example Movie 2026 1080p WEB-DL [SUBS]-GRP"; got != want {
+			t.Fatalf("manual English correction name = %q, want %q", got, want)
+		}
+
+		correctedToCast := newLTMovieSubject(t, "Example Movie", "-GRP")
+		correctedToCast.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "en",
+					Languages:            []string{"Spanish [es-ES]"},
+					LanguageProvenance:   api.FactProvenanceManual,
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, correctedToCast), "Example Movie 2026 1080p WEB-DL [CAST]-GRP"; got != want {
+			t.Fatalf("manual Castilian correction name = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("handles regional tags, latin code, and word boundaries", func(t *testing.T) {
+		esESAndAR := newLTMovieSubject(t, "Example Movie", "-GRP")
+		esESAndAR.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-ES",
+					Languages:            []string{"Spanish [es-ES]"},
+				},
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-AR",
+					Languages:            []string{"Spanish [es-AR]"},
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, esESAndAR), "Example Movie 2026 1080p WEB-DL-GRP"; got != want {
+			t.Fatalf("es-ES + es-AR name = %q, want %q", got, want)
+		}
+
+		latinAudio := newLTMovieSubject(t, "Example Movie", "-GRP")
+		latinAudio.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "lat",
+					Languages:            []string{"Latin"},
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, latinAudio), "Example Movie 2026 1080p WEB-DL [SUBS]-GRP"; got != want {
+			t.Fatalf("latin audio name = %q, want %q", got, want)
+		}
+
+		translationTitle := newLTMovieSubject(t, "Example Movie", "-GRP")
+		translationTitle.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-ES",
+					Languages:            []string{"Spanish [es-ES]"},
+					Title:                "Castellano - Translation",
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, translationTitle), "Example Movie 2026 1080p WEB-DL [CAST]-GRP"; got != want {
+			t.Fatalf("translation title name = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("handles Spanish-original works and manual original-language clear", func(t *testing.T) {
+		spanishOriginal := newLTMovieSubject(t, "Example Movie", "-GRP")
+		spanishOriginal.ProviderMetadata.TMDB.OriginalLanguage = "es"
+		spanishOriginal.ProviderMetadata.TMDB.OriginalTitle = "Pelicula de Ejemplo"
+		spanishOriginal.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-ES",
+					Languages:            []string{"Spanish [es-ES]"},
+					Title:                "Castellano",
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, spanishOriginal), "Pelicula de Ejemplo 2026 1080p WEB-DL-GRP"; got != want {
+			t.Fatalf("Spanish original name = %q, want %q", got, want)
+		}
+
+		clearedOriginalLang := newLTMovieSubject(t, "Example Movie", "-GRP")
+		clearedOriginalLang.ProviderMetadata.TMDB.OriginalLanguage = "es"
+		clearedOriginalLang.ProviderMetadata.TMDB.OriginalTitle = "Pelicula de Ejemplo"
+		clearedOriginalLang.EffectiveMetadata.OriginalLanguageProvenance = api.FactProvenanceManualEmpty
+		clearedOriginalLang.LanguageFacts = api.LanguageFacts{
+			Tracks: []api.MediaTrackFacts{
+				{
+					Kind:                 api.MediaTrackAudio,
+					MediaInfoLanguageTag: "es-ES",
+					Languages:            []string{"Spanish [es-ES]"},
+					Title:                "Castellano",
+				},
+			},
+		}
+		if got, want := ltReviewedName(t, clearedOriginalLang), "Example Movie 2026 1080p WEB-DL [CAST]-GRP"; got != want {
+			t.Fatalf("cleared original language name = %q, want %q", got, want)
 		}
 	})
 }
@@ -366,7 +544,7 @@ func TestRulesSpanishRequirements(t *testing.T) {
 	t.Run("spanish audio only passes", func(t *testing.T) {
 		subject := newRuleSubject()
 		subject.AudioLanguages = []string{"Spanish"}
-		failures, err := trackers.EvaluateRulesWithRegistry(context.Background(), reg, "LT", subject, nil)
+		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
 		if err != nil {
 			t.Fatalf("evaluate: %v", err)
 		}
@@ -378,7 +556,7 @@ func TestRulesSpanishRequirements(t *testing.T) {
 	t.Run("spanish subtitle only passes", func(t *testing.T) {
 		subject := newRuleSubject()
 		subject.SubtitleLanguages = []string{"es"}
-		failures, err := trackers.EvaluateRulesWithRegistry(context.Background(), reg, "LT", subject, nil)
+		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
 		if err != nil {
 			t.Fatalf("evaluate: %v", err)
 		}
@@ -391,7 +569,7 @@ func TestRulesSpanishRequirements(t *testing.T) {
 		subject := newRuleSubject()
 		subject.AudioLanguages = []string{"English"}
 		subject.SubtitleLanguages = []string{"French"}
-		failures, err := trackers.EvaluateRulesWithRegistry(context.Background(), reg, "LT", subject, nil)
+		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
 		if err != nil {
 			t.Fatalf("evaluate: %v", err)
 		}
