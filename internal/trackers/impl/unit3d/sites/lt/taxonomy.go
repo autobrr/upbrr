@@ -17,6 +17,15 @@ var ltAsianCountries = map[string]bool{
 	"TM": true, "TR": true, "TW": true, "UZ": true, "VN": true, "YE": true,
 }
 
+var ltSoapKeywords = map[string]bool{
+	"telenovela": true,
+	"novela":     true,
+	"soap":       true,
+	"soap opera": true,
+	"culebrón":   true,
+	"culebron":   true,
+}
+
 func categoryIDs(category api.CanonicalCategory) []string {
 	switch category {
 	case api.CanonicalCategoryMovie:
@@ -38,23 +47,19 @@ func resolveCategoryID(meta api.UploadSubject) string {
 			return "5"
 		}
 
-		keywords := ""
-		overview := ""
-		genres := ""
-		var originCountries []string
+		// Read genres via unit3d.TMDBGenres so manual corrections and explicit
+		// clears in EffectiveMetadata take precedence over the provider snapshot.
+		genres := strings.ToLower(unit3d.TMDBGenres(meta))
 
+		keywords := ""
+		var originCountries []string
 		if meta.ProviderMetadata.TMDB != nil {
 			keywords = strings.ToLower(meta.ProviderMetadata.TMDB.Keywords)
-			overview = strings.ToLower(meta.ProviderMetadata.TMDB.Overview)
-			genres = strings.ToLower(meta.ProviderMetadata.TMDB.Genres)
 			originCountries = meta.ProviderMetadata.TMDB.OriginCountry
 		}
 
-		soapKeywords := []string{"telenovela", "novela", "soap", "culebrón", "culebron"}
-		for _, kw := range soapKeywords {
-			if strings.Contains(keywords, kw) || strings.Contains(overview, kw) {
-				return "8"
-			}
+		if hasSoapClassification(genres, keywords) {
+			return "8"
 		}
 
 		hasAsianCountry := false
@@ -71,4 +76,16 @@ func resolveCategoryID(meta api.UploadSubject) string {
 	}
 
 	return categoryID
+}
+
+func hasSoapClassification(genres, keywords string) bool {
+	if strings.Contains(genres, "soap") {
+		return true
+	}
+	for token := range strings.SplitSeq(keywords, ",") {
+		if ltSoapKeywords[strings.TrimSpace(token)] {
+			return true
+		}
+	}
+	return false
 }

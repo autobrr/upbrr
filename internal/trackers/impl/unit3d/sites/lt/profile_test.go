@@ -61,6 +61,38 @@ func TestProfileResolveCategoryID(t *testing.T) {
 			want: "8",
 		},
 		{
+			name: "overview word soap does not trigger telenovela",
+			meta: api.UploadSubject{
+				Type:     "WEBDL",
+				Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV},
+				ProviderMetadata: api.SourceScopedMetadata{
+					TMDB: &api.TMDBMetadata{
+						Genres:   "Comedy",
+						Overview: "A mystery set inside a soap factory.",
+					},
+				},
+			},
+			want: "2",
+		},
+		{
+			name: "manual genre override takes precedence over TMDB drama",
+			meta: api.UploadSubject{
+				Type:     "WEBDL",
+				Identity: api.ExternalIdentity{Category: api.CanonicalCategoryTV},
+				EffectiveMetadata: api.EffectiveMetadata{
+					Genres:           []string{"Comedy"},
+					GenresProvenance: api.FactProvenanceManual,
+				},
+				ProviderMetadata: api.SourceScopedMetadata{
+					TMDB: &api.TMDBMetadata{
+						Genres:        "Drama",
+						OriginCountry: []string{"KR"},
+					},
+				},
+			},
+			want: "2",
+		},
+		{
 			name: "asian drama",
 			meta: api.UploadSubject{
 				Type:     "WEBDL",
