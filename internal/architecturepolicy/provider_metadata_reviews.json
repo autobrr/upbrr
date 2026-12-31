@@ -1545,7 +1545,7 @@
   },
   "internal/trackers/impl/unit3d/sites/lt/profile.go:Profile": {
     "reason": "Wires site-local LT name policy, taxonomy callbacks, metadata requirements, validation policy, and static banned groups without bypassing manual precedence.",
-    "sha256": "cf585e28903fb92d5bc15236e3efa0a6c3e5bfbb9bbc96432bbf7c5c8ea2f1af"
+    "sha256": "38da1f94ac2be150130504ceeea45fdb3a23a6821ee81137122e5eea6045abdf"
   },
   "internal/trackers/impl/unit3d/sites/lt/taxonomy.go:resolveCategoryID": {
     "reason": "Reads genres through unit3d.TMDBGenres so manual corrections and explicit clears take precedence over provider snapshots; uses structured keywords and origin countries for TV sub-categories.",

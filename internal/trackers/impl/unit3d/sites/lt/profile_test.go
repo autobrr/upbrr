@@ -614,7 +614,24 @@ func TestMetadataPolicyAndExternalSubsRules(t *testing.T) {
 	}
 
 	t.Run("movie requires TMDB and IMDb ID", func(t *testing.T) {
-		subject := api.RuleSubject{
+		noTMDB := api.NewTrackerValidationSubject(api.UploadSubject{
+			Type:           "WEBDL",
+			Release:        api.ReleaseInfo{Type: "WEBDL", Resolution: "1080p"},
+			Identity:       api.ExternalIdentity{IMDBID: 1234567, Category: api.CanonicalCategoryMovie},
+			AudioLanguages: []string{"Spanish"},
+			Assessments: api.ReleaseAssessments{
+				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
+			},
+		}, "LT")
+		failures, err := trackers.EvaluateTrackerValidationWithRegistry(t.Context(), reg, "LT", noTMDB, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("evaluate without TMDB: %v", err)
+		}
+		if !hasRule(failures, "require_metadata_id", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict require_metadata_id for missing TMDB, got %+v", failures)
+		}
+
+		uploadSubject := api.UploadSubject{
 			Type:     "WEBDL",
 			Release:  api.ReleaseInfo{Type: "WEBDL", Resolution: "1080p"},
 			Identity: api.ExternalIdentity{TMDBID: 1, Category: api.CanonicalCategoryMovie},
@@ -626,26 +643,52 @@ func TestMetadataPolicyAndExternalSubsRules(t *testing.T) {
 				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
 			},
 		}
-		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		subject := api.NewTrackerValidationSubject(uploadSubject, "LT")
+		failures, err = trackers.EvaluateTrackerValidationWithRegistry(t.Context(), reg, "LT", subject, api.NopLogger{})
 		if err != nil {
 			t.Fatalf("evaluate: %v", err)
 		}
-		if !hasRule(failures, "require_provider_availability", api.RuleDispositionStrict) {
-			t.Fatalf("expected strict require_provider_availability for missing IMDb ID, got %+v", failures)
+		if !hasRule(failures, "lt_imdb_id", api.RuleDispositionWaivable) {
+			t.Fatalf("expected waivable lt_imdb_id for missing IMDb ID, got %+v", failures)
 		}
 
-		subject.Identity.IMDBID = 1234567
-		failures, err = trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		blocking, err := trackers.FirstBlockingRuleFailure("LT", failures, api.WorkflowExecutionModeNormal, nil)
+		if err != nil {
+			t.Fatalf("first blocking without approval: %v", err)
+		}
+		if blocking == nil || blocking.Rule != "lt_imdb_id" {
+			t.Fatalf("expected unapproved missing IMDb ID to block on lt_imdb_id, got %+v", blocking)
+		}
+
+		fp, err := trackers.WaivableRuleFailureFingerprint("LT", failures)
+		if err != nil {
+			t.Fatalf("fingerprint waivable failures: %v", err)
+		}
+		projection := &api.TrackerReleaseProjection{
+			WaivableRuleFingerprint:      fp,
+			RuleAuthorizationFingerprint: fp,
+		}
+		blocking, err = trackers.FirstBlockingRuleFailure("LT", failures, api.WorkflowExecutionModeNormal, projection)
+		if err != nil {
+			t.Fatalf("first blocking with approval: %v", err)
+		}
+		if blocking != nil {
+			t.Fatalf("expected authorized missing IMDb ID to pass, got %+v", blocking)
+		}
+
+		uploadSubject.Identity.IMDBID = 1234567
+		subject = api.NewTrackerValidationSubject(uploadSubject, "LT")
+		failures, err = trackers.EvaluateTrackerValidationWithRegistry(t.Context(), reg, "LT", subject, api.NopLogger{})
 		if err != nil {
 			t.Fatalf("evaluate with IMDb: %v", err)
 		}
-		if hasRule(failures, "require_provider_availability", "") {
-			t.Fatalf("unexpected require_provider_availability failure for movie with TMDB+IMDb: %+v", failures)
+		if hasRule(failures, "lt_imdb_id", "") {
+			t.Fatalf("unexpected lt_imdb_id failure for movie with TMDB+IMDb: %+v", failures)
 		}
 	})
 
 	t.Run("TV requires TMDB, IMDb ID, and TVDB ID", func(t *testing.T) {
-		subject := api.RuleSubject{
+		uploadSubject := api.UploadSubject{
 			Type: "WEBDL",
 			Release: api.ReleaseInfo{
 				Type:       "WEBDL",
@@ -668,21 +711,47 @@ func TestMetadataPolicyAndExternalSubsRules(t *testing.T) {
 				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
 			},
 		}
-		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		subject := api.NewTrackerValidationSubject(uploadSubject, "LT")
+		failures, err := trackers.EvaluateTrackerValidationWithRegistry(t.Context(), reg, "LT", subject, api.NopLogger{})
 		if err != nil {
 			t.Fatalf("evaluate: %v", err)
 		}
-		if !hasRule(failures, "require_provider_availability", api.RuleDispositionStrict) {
-			t.Fatalf("expected strict require_provider_availability for missing TVDB ID, got %+v", failures)
+		if !hasRule(failures, "lt_tvdb_id", api.RuleDispositionWaivable) {
+			t.Fatalf("expected waivable lt_tvdb_id for missing TVDB ID, got %+v", failures)
 		}
 
-		subject.Identity.TVDBID = 10
-		failures, err = trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		blocking, err := trackers.FirstBlockingRuleFailure("LT", failures, api.WorkflowExecutionModeNormal, nil)
+		if err != nil {
+			t.Fatalf("first blocking without approval: %v", err)
+		}
+		if blocking == nil || blocking.Rule != "lt_tvdb_id" {
+			t.Fatalf("expected unapproved missing TVDB ID to block on lt_tvdb_id, got %+v", blocking)
+		}
+
+		fp, err := trackers.WaivableRuleFailureFingerprint("LT", failures)
+		if err != nil {
+			t.Fatalf("fingerprint waivable failures: %v", err)
+		}
+		projection := &api.TrackerReleaseProjection{
+			WaivableRuleFingerprint:      fp,
+			RuleAuthorizationFingerprint: fp,
+		}
+		blocking, err = trackers.FirstBlockingRuleFailure("LT", failures, api.WorkflowExecutionModeNormal, projection)
+		if err != nil {
+			t.Fatalf("first blocking with approval: %v", err)
+		}
+		if blocking != nil {
+			t.Fatalf("expected authorized missing TVDB ID to pass, got %+v", blocking)
+		}
+
+		uploadSubject.Identity.TVDBID = 10
+		subject = api.NewTrackerValidationSubject(uploadSubject, "LT")
+		failures, err = trackers.EvaluateTrackerValidationWithRegistry(t.Context(), reg, "LT", subject, api.NopLogger{})
 		if err != nil {
 			t.Fatalf("evaluate with TVDB: %v", err)
 		}
-		if hasRule(failures, "require_provider_availability", "") {
-			t.Fatalf("unexpected require_provider_availability failure for TV with TMDB+IMDb+TVDB: %+v", failures)
+		if hasRule(failures, "lt_tvdb_id", "") {
+			t.Fatalf("unexpected lt_tvdb_id failure for TV with TMDB+IMDb+TVDB: %+v", failures)
 		}
 	})
 

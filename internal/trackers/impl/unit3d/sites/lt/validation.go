@@ -30,6 +30,27 @@ func checkRules(ctx context.Context, meta api.TrackerValidationSubject, _ api.Lo
 	ruleSubject := unit3d.ValidationRuleSubject(meta)
 	var failures []api.RuleFailure
 
+	if meta.Identity.Category == api.CanonicalCategoryMovie || meta.Identity.Category == api.CanonicalCategoryTV {
+		if !trackers.MetadataFieldPresent(trackers.MetadataFieldIMDBIDOnly, ruleSubject) &&
+			!trackers.MetadataFieldPresent(trackers.MetadataFieldIMDBUnavailable, ruleSubject) {
+			failures = append(failures, trackers.NewRuleFailure(
+				"lt_imdb_id",
+				"LT requires an IMDb ID unless the work has no IMDb entry.",
+				api.RuleDispositionWaivable,
+			))
+		}
+	}
+	if meta.Identity.Category == api.CanonicalCategoryTV {
+		if !trackers.MetadataFieldPresent(trackers.MetadataFieldTVDBIDOnly, ruleSubject) &&
+			!trackers.MetadataFieldPresent(trackers.MetadataFieldTVDBUnavailable, ruleSubject) {
+			failures = append(failures, trackers.NewRuleFailure(
+				"lt_tvdb_id",
+				"LT requires a TVDB ID for TV uploads unless the series has no TVDB entry.",
+				api.RuleDispositionWaivable,
+			))
+		}
+	}
+
 	if !meta.Internal && strings.EqualFold(unit3d.RuleGroup(ruleSubject), "LatTeam") {
 		failures = append(failures, trackers.NewRuleFailure(
 			"lt_staff_group",
