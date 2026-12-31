@@ -5,11 +5,18 @@ package lt
 
 import "github.com/autobrr/upbrr/internal/trackers"
 
-// Rules returns LT's Spanish audio-or-subtitle requirements.
+// Rules returns LT's Spanish audio-or-subtitle, no-external-subtitle, and
+// post-finale season-pack requirements.
 func Rules() *trackers.RuleSet {
 	return &trackers.RuleSet{
+		BlockExternalSubs:   true,
+		RequirePackAtFinale: true,
 		Language: &trackers.LanguageRule{
-			Languages:    []string{"spanish", "es", "spa"},
+			Languages: []string{
+				"spanish",
+				"es",
+				"spa",
+			},
 			RequireAudio: true,
 			RequireSubs:  true,
 		},

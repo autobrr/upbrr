@@ -1,0 +1,109 @@
+// Copyright (c) 2025-2026, Audionut and the autobrr contributors.
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package lt
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/autobrr/upbrr/internal/trackers"
+	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
+	"github.com/autobrr/upbrr/pkg/api"
+)
+
+// ValidationPolicy enforces LT's upload-guide package, source, 3D ISO, and
+// staff-tag requirements.
+func ValidationPolicy() trackers.ValidationPolicyBinding {
+	return trackers.ValidationPolicyBinding{
+		ID:    "unit3d-lt-policy-v1",
+		Check: checkRules,
+	}
+}
+
+func checkRules(ctx context.Context, meta api.TrackerValidationSubject, _ api.Logger) ([]api.RuleFailure, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("context canceled: %w", err)
+	}
+	ruleSubject := unit3d.ValidationRuleSubject(meta)
+	var failures []api.RuleFailure
+
+	if !meta.Internal && strings.EqualFold(unit3d.RuleGroup(ruleSubject), "LatTeam") {
+		failures = append(failures, trackers.NewRuleFailure(
+			"lt_staff_group",
+			"LT reserves the -LatTeam tag for staff uploads unless moderator permission was granted.",
+			api.RuleDispositionWaivable,
+		))
+	}
+
+	extraKinds := []api.PackageFileKind{api.PackageFileKindExecutable}
+	if !unit3d.IsDiscType(meta.DiscType) {
+		extraKinds = append(
+			extraKinds,
+			api.PackageFileKindImage,
+			api.PackageFileKindText,
+			api.PackageFileKindSample,
+			api.PackageFileKindProof,
+			api.PackageFileKindChecksum,
+			api.PackageFileKindOther,
+		)
+	}
+	failures = append(failures, trackers.ValidatePackageExtensions(meta.PackageFacts, trackers.PackageExtensionPolicy{
+		Evidence:          ltEvidencePolicy("lt_package_files"),
+		BlockArchives:     true,
+		BlockedExtraKinds: extraKinds,
+	})...)
+
+	if meta.TVPack || len(meta.PackageFacts.DetectedSeasons) > 1 {
+		failures = append(failures, trackers.ValidateMultiSeasonPackage(meta.PackageFacts, ltEvidencePolicy("lt_multi_season_pack"))...)
+	}
+
+	if trackers.IsFullDiscUpload(meta.DiscType, meta.Type) &&
+		strings.EqualFold(strings.TrimSpace(meta.Is3D), "3D") &&
+		meta.PackageFacts.Status == api.MetadataEvidenceStatusComplete &&
+		!slices.Contains(meta.PackageFacts.Extensions, ".iso") {
+		failures = append(failures, trackers.NewRuleFailure(
+			"lt_3d_disc_iso",
+			"LT requires 3D full-disc uploads to be packaged as ISO.",
+			api.RuleDispositionStrict,
+		))
+	}
+
+	if unit3d.ContainsRuleValue(
+		unit3d.NormalizeRuleValues([]string{meta.Source, unit3d.RuleType(ruleSubject)}),
+		[]string{
+			"cam",
+			"camrip",
+			"hdcam",
+			"telesync",
+			"hdts",
+			"ts",
+			"telecine",
+			"tc",
+			"screener",
+			"dvdscr",
+			"bdscr",
+			"scr",
+			"workprint",
+			"hdrip",
+		},
+	) {
+		failures = append(failures, trackers.NewRuleFailure(
+			"lt_prohibited_source",
+			"Pre-retail, CAM, and HDRip releases are not allowed at LT.",
+			api.RuleDispositionStrict,
+		))
+	}
+
+	return failures, nil
+}
+
+func ltEvidencePolicy(rule string) trackers.EvidencePredicatePolicy {
+	return trackers.EvidencePredicatePolicy{
+		Rule:                       rule,
+		ViolationDisposition:       api.RuleDispositionStrict,
+		MissingEvidenceDisposition: api.RuleDispositionAdvisory,
+	}
+}

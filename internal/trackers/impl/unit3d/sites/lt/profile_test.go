@@ -5,6 +5,7 @@ package lt
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -517,6 +518,8 @@ func TestRulesSpanishRequirements(t *testing.T) {
 			EpisodeInt: 1,
 			Identity: api.ExternalIdentity{
 				TMDBID:   1,
+				IMDBID:   1234567,
+				TVDBID:   10,
 				Category: api.CanonicalCategoryTV,
 			},
 			ProviderMetadata: api.SourceScopedMetadata{
@@ -582,6 +585,254 @@ func TestRulesSpanishRequirements(t *testing.T) {
 		}
 		if !hasLanguageRuleFailure {
 			t.Fatalf("expected language_rule failure, got: %+v", failures)
+		}
+	})
+}
+
+func TestBannedGroupsIncludesWikiBlacklist(t *testing.T) {
+	groups := BannedGroups()
+	for _, want := range []string{"BTM", "EVO", "ZAX"} {
+		if !slices.Contains(groups, want) {
+			t.Fatalf("BannedGroups() = %v, missing %q", groups, want)
+		}
+	}
+}
+
+func TestMetadataPolicyAndExternalSubsRules(t *testing.T) {
+	reg := trackers.NewRegistry()
+	if err := reg.Register(unit3d.NewWithProfile(Profile())); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	hasRule := func(failures []api.RuleFailure, rule string, disposition api.RuleDisposition) bool {
+		for _, f := range failures {
+			if f.Rule == rule && (disposition == "" || f.Disposition == disposition) {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("movie requires TMDB and IMDb ID", func(t *testing.T) {
+		subject := api.RuleSubject{
+			Type:     "WEBDL",
+			Release:  api.ReleaseInfo{Type: "WEBDL", Resolution: "1080p"},
+			Identity: api.ExternalIdentity{TMDBID: 1, Category: api.CanonicalCategoryMovie},
+			ProviderMetadata: api.SourceScopedMetadata{
+				TMDB: &api.TMDBMetadata{TMDBID: 1, Title: "Example Movie"},
+			},
+			AudioLanguages: []string{"Spanish"},
+			Assessments: api.ReleaseAssessments{
+				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
+			},
+		}
+		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		if err != nil {
+			t.Fatalf("evaluate: %v", err)
+		}
+		if !hasRule(failures, "require_provider_availability", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict require_provider_availability for missing IMDb ID, got %+v", failures)
+		}
+
+		subject.Identity.IMDBID = 1234567
+		failures, err = trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		if err != nil {
+			t.Fatalf("evaluate with IMDb: %v", err)
+		}
+		if hasRule(failures, "require_provider_availability", "") {
+			t.Fatalf("unexpected require_provider_availability failure for movie with TMDB+IMDb: %+v", failures)
+		}
+	})
+
+	t.Run("TV requires TMDB, IMDb ID, and TVDB ID", func(t *testing.T) {
+		subject := api.RuleSubject{
+			Type: "WEBDL",
+			Release: api.ReleaseInfo{
+				Type:       "WEBDL",
+				Resolution: "1080p",
+				Season:     1,
+				Episode:    1,
+			},
+			SeasonInt:  1,
+			EpisodeInt: 1,
+			Identity: api.ExternalIdentity{
+				TMDBID:   1,
+				IMDBID:   1234567,
+				Category: api.CanonicalCategoryTV,
+			},
+			ProviderMetadata: api.SourceScopedMetadata{
+				TMDB: &api.TMDBMetadata{TMDBID: 1, Title: "Example Series"},
+			},
+			AudioLanguages: []string{"Spanish"},
+			Assessments: api.ReleaseAssessments{
+				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
+			},
+		}
+		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		if err != nil {
+			t.Fatalf("evaluate: %v", err)
+		}
+		if !hasRule(failures, "require_provider_availability", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict require_provider_availability for missing TVDB ID, got %+v", failures)
+		}
+
+		subject.Identity.TVDBID = 10
+		failures, err = trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		if err != nil {
+			t.Fatalf("evaluate with TVDB: %v", err)
+		}
+		if hasRule(failures, "require_provider_availability", "") {
+			t.Fatalf("unexpected require_provider_availability failure for TV with TMDB+IMDb+TVDB: %+v", failures)
+		}
+	})
+
+	t.Run("external subtitles are blocked", func(t *testing.T) {
+		subject := api.RuleSubject{
+			ReleaseName: "Example.Movie.2026.1080p.WEB-DL.extsub-GRP",
+			Type:        "WEBDL",
+			Release:     api.ReleaseInfo{Type: "WEBDL", Resolution: "1080p"},
+			Identity: api.ExternalIdentity{
+				TMDBID:   1,
+				IMDBID:   1234567,
+				Category: api.CanonicalCategoryMovie,
+			},
+			ProviderMetadata: api.SourceScopedMetadata{
+				TMDB: &api.TMDBMetadata{TMDBID: 1, Title: "Example Movie"},
+			},
+			AudioLanguages: []string{"Spanish"},
+			Assessments: api.ReleaseAssessments{
+				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
+			},
+		}
+		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
+		if err != nil {
+			t.Fatalf("evaluate: %v", err)
+		}
+		if !hasRule(failures, "block_external_subs", "") {
+			t.Fatalf("expected block_external_subs failure, got %+v", failures)
+		}
+	})
+}
+
+func TestValidationPolicyWikiConstraints(t *testing.T) {
+	policy := ValidationPolicy()
+	hasRule := func(failures []api.RuleFailure, rule string, disposition api.RuleDisposition) bool {
+		for _, f := range failures {
+			if f.Rule == rule && f.Disposition == disposition {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("staff LatTeam group warns unless internal", func(t *testing.T) {
+		subject := api.TrackerValidationSubject{
+			Tag: "-LatTeam",
+		}
+		failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if !hasRule(failures, "lt_staff_group", api.RuleDispositionWaivable) {
+			t.Fatalf("expected waivable lt_staff_group, got %+v", failures)
+		}
+
+		subject.Internal = true
+		failures, err = policy.Check(t.Context(), subject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check internal: %v", err)
+		}
+		if hasRule(failures, "lt_staff_group", api.RuleDispositionWaivable) {
+			t.Fatalf("did not expect lt_staff_group for internal upload, got %+v", failures)
+		}
+	})
+
+	t.Run("archives and separate extras fail strictly", func(t *testing.T) {
+		subject := api.TrackerValidationSubject{
+			PackageFacts: api.PackageFacts{
+				Status:           api.MetadataEvidenceStatusComplete,
+				ArchiveFileCount: 1,
+				Extensions:       []string{".rar"},
+			},
+		}
+		failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check archive: %v", err)
+		}
+		if !hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_package_files for archive, got %+v", failures)
+		}
+
+		subject.PackageFacts = api.PackageFacts{
+			Status:     api.MetadataEvidenceStatusComplete,
+			ExtraKinds: []api.PackageFileKind{api.PackageFileKindImage},
+		}
+		failures, err = policy.Check(t.Context(), subject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check extra: %v", err)
+		}
+		if !hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_package_files for separate image, got %+v", failures)
+		}
+	})
+
+	t.Run("multi-season pack fails strictly", func(t *testing.T) {
+		subject := api.TrackerValidationSubject{
+			TVPack: true,
+			PackageFacts: api.PackageFacts{
+				Status:          api.MetadataEvidenceStatusComplete,
+				DetectedSeasons: []int{1, 2},
+			},
+		}
+		failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if !hasRule(failures, "lt_multi_season_pack", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_multi_season_pack, got %+v", failures)
+		}
+	})
+
+	t.Run("non-ISO 3D full-disc fails strictly", func(t *testing.T) {
+		subject := api.TrackerValidationSubject{
+			DiscType: "BDMV",
+			Type:     "DISC",
+			Is3D:     "3D",
+			PackageFacts: api.PackageFacts{
+				Status:     api.MetadataEvidenceStatusComplete,
+				Extensions: []string{".m2ts"},
+			},
+		}
+		failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		if !hasRule(failures, "lt_3d_disc_iso", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_3d_disc_iso, got %+v", failures)
+		}
+
+		subject.PackageFacts.Extensions = []string{".iso"}
+		failures, err = policy.Check(t.Context(), subject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check iso: %v", err)
+		}
+		if hasRule(failures, "lt_3d_disc_iso", api.RuleDispositionStrict) {
+			t.Fatalf("did not expect lt_3d_disc_iso for ISO, got %+v", failures)
+		}
+	})
+
+	t.Run("prohibited sources fail strictly", func(t *testing.T) {
+		for _, source := range []string{"HDRip", "CAM"} {
+			subject := api.TrackerValidationSubject{
+				Source: source,
+			}
+			failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+			if err != nil {
+				t.Fatalf("check %s: %v", source, err)
+			}
+			if !hasRule(failures, "lt_prohibited_source", api.RuleDispositionStrict) {
+				t.Fatalf("expected strict lt_prohibited_source for %s, got %+v", source, failures)
+			}
 		}
 	})
 }
