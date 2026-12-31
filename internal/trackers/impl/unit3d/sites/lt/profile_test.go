@@ -776,6 +776,43 @@ func TestValidationPolicyWikiConstraints(t *testing.T) {
 		}
 	})
 
+	t.Run("separate subtitle files fail without extsub name", func(t *testing.T) {
+		dir := t.TempDir()
+		uploadSubject := api.UploadSubject{
+			SourcePath:  dir,
+			ReleaseName: "Example.Movie.2026.1080p.WEB-DL-GRP",
+			FileList: []string{
+				filepath.Join(dir, "Example.Movie.2026.1080p.WEB-DL-GRP.mkv"),
+				filepath.Join(dir, "Example.Movie.2026.1080p.WEB-DL-GRP.srt"),
+			},
+		}
+		projected := api.NewTrackerValidationSubject(uploadSubject, "LT")
+		failures, err := policy.Check(t.Context(), projected, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check projected subtitle: %v", err)
+		}
+		if !hasRule(failures, "lt_external_subtitles", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_external_subtitles for .srt file, got %+v", failures)
+		}
+
+		discSubject := api.TrackerValidationSubject{
+			DiscType:    "BDMV",
+			Type:        "DISC",
+			ReleaseName: "Example.Movie.2026.COMPLETE.BLURAY-GRP",
+			PackageFacts: api.PackageFacts{
+				Status:                    api.MetadataEvidenceStatusComplete,
+				ExternalSubtitleFileCount: 1,
+			},
+		}
+		failures, err = policy.Check(t.Context(), discSubject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check disc subtitle: %v", err)
+		}
+		if !hasRule(failures, "lt_external_subtitles", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_external_subtitles for full-disc subtitle file, got %+v", failures)
+		}
+	})
+
 	t.Run("multi-season pack fails strictly", func(t *testing.T) {
 		subject := api.TrackerValidationSubject{
 			TVPack: true,

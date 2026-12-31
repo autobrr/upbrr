@@ -56,6 +56,15 @@ func checkRules(ctx context.Context, meta api.TrackerValidationSubject, _ api.Lo
 		BlockedExtraKinds: extraKinds,
 	})...)
 
+	if meta.PackageFacts.ExternalSubtitleFileCount > 0 {
+		failures = append(failures, trackers.NewEvidenceRuleFailure(
+			"lt_external_subtitles",
+			"LT requires subtitles to be muxed inside the media container; separate subtitle files are not allowed.",
+			api.RuleDispositionStrict,
+			meta.PackageFacts.Status,
+		))
+	}
+
 	if meta.TVPack || len(meta.PackageFacts.DetectedSeasons) > 1 {
 		failures = append(failures, trackers.ValidateMultiSeasonPackage(meta.PackageFacts, ltEvidencePolicy("lt_multi_season_pack"))...)
 	}
