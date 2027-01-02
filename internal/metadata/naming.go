@@ -17,7 +17,10 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-var namingWebDLFilenamePattern = regexp.MustCompile(`(?i)(^|[ ._-])web([ ._-]|$)|web-?dl`)
+var (
+	namingWebDLFilenamePattern = regexp.MustCompile(`(?i)(^|[ ._-])web([ ._-]|$)|web-?dl`)
+	namingWebPreRetailPattern  = regexp.MustCompile(`(?i)(^|[ ._-])web[ ._-]?(scr(?:eener)?|hdrip)([ ._-]|$)`)
+)
 
 // BuildReleaseName normalizes category and format signals, applies the request's
 // manual omission controls, and builds tracker-style name variants. Unsupported
@@ -1309,7 +1312,7 @@ func releaseNameRequestFromMeta(meta preparationstate.State, logger api.Logger) 
 			typeValue = "ENCODE"
 		}
 	}
-	if source == "" || !isKnownReleaseSource(source) {
+	if source == "" || (!isKnownReleaseSource(source) && !isPreRetailReleaseSource(source)) {
 		if inferred := inferReleaseSourceFromName(meta.SourcePath, typeValue); inferred != "" {
 			source = inferred
 		}
@@ -1656,6 +1659,16 @@ func isKnownReleaseSource(source string) bool {
 	return false
 }
 
+func isPreRetailReleaseSource(source string) bool {
+	normalized := strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToUpper(strings.TrimSpace(source)))
+	switch normalized {
+	case "CAM", "CAMRIP", "HDCAM", "TELESYNC", "HDTS", "TS", "TELECINE", "HDTC", "TC",
+		"SCREENER", "DVDSCR", "DVDSCRRIP", "BDSCR", "WEBSCR", "WEBSCREENER", "SCR", "WORKPRINT", "HDRIP", "WEBHDRIP":
+		return true
+	}
+	return false
+}
+
 // normalizeAudioExtraOrder keeps object-audio markers after the channel token
 // even when an override or parsed input supplied the older "Atmos 7.1" order.
 func normalizeAudioExtraOrder(value string) string {
@@ -1830,6 +1843,9 @@ func webReleaseTypeFromSignals(typeValue string, source string, sourcePath strin
 func inferWebReleaseTypeFromFilename(filename string) string {
 	lower := strings.ToLower(strings.TrimSpace(filename))
 	if lower == "" {
+		return ""
+	}
+	if namingWebPreRetailPattern.MatchString(lower) {
 		return ""
 	}
 	if namingWebDLFilenamePattern.MatchString(lower) {

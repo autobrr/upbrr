@@ -1591,15 +1591,6 @@ func sourceAndType(meta preparationstate.State, doc mediaInfoDoc) (string, strin
 	return source, typeValue
 }
 
-func isPreRetailReleaseSource(source string) bool {
-	switch strings.ToUpper(strings.TrimSpace(source)) {
-	case "CAM", "CAMRIP", "HDCAM", "TELESYNC", "HDTS", "TS", "TELECINE", "HDTC", "TC",
-		"SCREENER", "DVDSCR", "DVDSCRRIP", "BDSCR", "WEBSCR", "SCR", "WORKPRINT", "HDRIP", "WEBHDRIP":
-		return true
-	}
-	return false
-}
-
 func dvdSystemFromMedia(doc mediaInfoDoc) string {
 	generalTracks, videoTracks, _ := splitMediaInfoTracks(doc)
 	for _, track := range append(generalTracks, videoTracks...) {
