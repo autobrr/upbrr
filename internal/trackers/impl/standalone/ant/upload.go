@@ -357,7 +357,7 @@ func prepareUploadState(ctx context.Context, req trackers.PreparationInput) (upl
 	if identity.TMDBID > 0 {
 		fields["tmdbid"] = strconv.Itoa(identity.TMDBID)
 	} else if identity.IMDBID > 0 {
-		fields["imdbid"] = providerid.IMDb(identity.IMDBID).Digits()
+		fields["imdbid"] = providerid.IMDb(identity.IMDBID).Prefixed()
 	}
 	if isTV {
 		delete(fields, "release_desc")

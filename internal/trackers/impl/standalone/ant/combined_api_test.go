@@ -155,7 +155,9 @@ func TestCombinedAPIUploadCategoriesAndTVPayload(t *testing.T) {
 			}
 			switch {
 			case test.imdbOnly:
-				if entry.Payload["imdbid"] != "0012345" || entry.Payload["tmdbid"] != "" || entry.Payload["tvdbid"] != "" {
+				_, hasTMDB := entry.Payload["tmdbid"]
+				_, hasTVDB := entry.Payload["tvdbid"]
+				if entry.Payload["imdbid"] != "tt0012345" || hasTMDB || hasTVDB {
 					t.Fatalf("wrong IMDb fallback: %#v", entry.Payload)
 				}
 			case test.category == api.CanonicalCategoryTV:
