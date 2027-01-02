@@ -92,6 +92,31 @@ func TestProfileResolveCategoryID(t *testing.T) {
 			want: "2",
 		},
 		{
+			name: "stale TMDB origin country is ignored for asian drama",
+			meta: api.UploadSubject{
+				SourcePath: filepath.Join(t.TempDir(), "current.mkv"),
+				Type:       "WEBDL",
+				Identity: api.ExternalIdentity{
+					SourcePath: "current.mkv",
+					Generation: 2,
+					Category:   api.CanonicalCategoryTV,
+				},
+				EffectiveMetadata: api.EffectiveMetadata{
+					Genres:           []string{"Drama"},
+					GenresProvenance: api.FactProvenanceManual,
+				},
+				ProviderMetadata: api.SourceScopedMetadata{
+					SourcePath: "stale.mkv",
+					Generation: 1,
+					TMDB: &api.TMDBMetadata{
+						Genres:        "Drama",
+						OriginCountry: []string{"KR"},
+					},
+				},
+			},
+			want: "2",
+		},
+		{
 			name: "asian drama",
 			meta: api.UploadSubject{
 				Type:     "WEBDL",

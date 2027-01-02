@@ -1549,7 +1549,7 @@
   },
   "internal/trackers/impl/unit3d/sites/lt/taxonomy.go:resolveCategoryID": {
     "reason": "Reads genres through unit3d.TMDBGenres so manual corrections and explicit clears take precedence over provider snapshots; uses structured keywords and origin countries for TV sub-categories.",
-    "sha256": "e4ddc8238c80daf798965d2b5b21994e2385718773c9291925eaa9ad91e4af48"
+    "sha256": "cf268bea412f7a1b1535beeca21e7cdcb8739bab8f04932e11a56b3e4a2e8bcf"
   },
   "internal/trackers/impl/unit3d/sites/lume/name.go:applyLumeTVDBDisambiguation": {
     "reason": "Provider-title projection review: site qualifier decisions use exact current source/generation and positive matching TVDB identity independently of title wording; manual title and year authority and site-local ordering remain protected. Shared evidence helper and calling defaults reviewed together.",

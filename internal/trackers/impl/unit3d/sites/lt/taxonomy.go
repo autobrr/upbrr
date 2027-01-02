@@ -102,7 +102,7 @@ func resolveCategoryID(meta api.UploadSubject) string {
 		keywords := strings.ToLower(unit3d.Keywords(meta))
 
 		var originCountries []string
-		if meta.ProviderMetadata.TMDB != nil {
+		if meta.ProviderMetadata.IsCurrentFor(meta.SourcePath, meta.Identity) && meta.ProviderMetadata.TMDB != nil {
 			originCountries = meta.ProviderMetadata.TMDB.OriginCountry
 		}
 
