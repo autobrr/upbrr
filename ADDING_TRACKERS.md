@@ -501,9 +501,9 @@ columns. Preserve their owned block when replacing ordinary screenshots; main-co
 reuse shares the same image/upload identity and never flattens the other columns into screenshots.
 
 All Unit3D and AvistaZ-family definitions currently declare `description` once at family level.
-Standalone profiles must set `UploadContentMode` explicitly. Current protocol examples are BTN/NBL
-for `none`, RTF for `screenshots`, ANT for `optional_description`, and most other standalone
-trackers for `description`.
+Standalone profiles must set `UploadContentMode` explicitly. BTN and ANT TV use `none`, RTF uses
+`screenshots`, ANT movies use `optional_description`, and most other standalone trackers use
+`description`.
 Changing a standalone tracker's workflow later should require only its profile and tracker-local
 adapter implementation; do not add tracker-name branches to core or tracker orchestration.
 
