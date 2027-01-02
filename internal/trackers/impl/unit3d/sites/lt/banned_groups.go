@@ -6,6 +6,8 @@ package lt
 // BannedGroups returns LT's static release-group blacklist.
 func BannedGroups() []string {
 	return []string{
+		"BTM",
 		"EVO",
+		"ZAX",
 	}
 }

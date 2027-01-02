@@ -20,6 +20,8 @@ import (
 	"github.com/autobrr/upbrr/internal/metadata/discparse"
 	"github.com/autobrr/upbrr/internal/trackers"
 	isimpl "github.com/autobrr/upbrr/internal/trackers/impl/standalone/is"
+	"github.com/autobrr/upbrr/internal/trackers/impl/unit3d"
+	ltimpl "github.com/autobrr/upbrr/internal/trackers/impl/unit3d/sites/lt"
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
@@ -2658,6 +2660,148 @@ func TestSourceAndTypeDefaultsDiscSourceForBDMV(t *testing.T) {
 	}
 	if source != "Blu-ray" {
 		t.Fatalf("expected Blu-ray source for BDMV DISC, got %q", source)
+	}
+}
+
+func TestSourceAndTypePreservesPreRetailSourceForLTValidation(t *testing.T) {
+	t.Parallel()
+
+	dvdscrPath := filepath.Join(t.TempDir(), "Example.Movie.2026.DVDSCR.x264-GRP.mkv")
+	dvdscrRelease := ParseReleaseInfo(dvdscrPath)
+	source, typeValue := sourceAndType(preparationstate.State{
+		SourcePath: dvdscrPath,
+		Release:    dvdscrRelease,
+	}, mediaInfoDoc{})
+	if source != "DVDSCR" {
+		t.Fatalf("expected DVDSCR source to be preserved, got %q", source)
+	}
+	if !slices.Contains(unit3d.NormalizeRuleValues([]string{source, typeValue}), "dvdscr") {
+		t.Fatalf("expected normalized rule values to contain dvdscr, got source=%q type=%q", source, typeValue)
+	}
+
+	policy := ltimpl.ValidationPolicy()
+	subject := api.NewTrackerValidationSubject(api.UploadSubject{
+		Source:  source,
+		Type:    typeValue,
+		Release: dvdscrRelease,
+	}, "LT")
+	failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+	if err != nil {
+		t.Fatalf("LT validation for DVDSCR failed: %v", err)
+	}
+	if !slices.ContainsFunc(failures, func(failure api.RuleFailure) bool {
+		return failure.Rule == "lt_prohibited_source" && failure.Disposition == api.RuleDispositionStrict
+	}) {
+		t.Fatalf("expected strict lt_prohibited_source for DVDSCR, got %+v", failures)
+	}
+
+	dvdPath := filepath.Join(t.TempDir(), "Example.Movie.2026.DVDRip.x264-GRP.mkv")
+	dvdRelease := ParseReleaseInfo(dvdPath)
+	dvdSource, dvdType := sourceAndType(preparationstate.State{
+		SourcePath: dvdPath,
+		Release:    dvdRelease,
+	}, mediaInfoDoc{})
+	if dvdSource != "DVD" || dvdType != "ENCODE" {
+		t.Fatalf("expected legitimate DVDRip to finalize as DVD/ENCODE, got source=%q type=%q", dvdSource, dvdType)
+	}
+	dvdSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+		Source:  dvdSource,
+		Type:    dvdType,
+		Release: dvdRelease,
+	}, "LT")
+	dvdFailures, err := policy.Check(t.Context(), dvdSubject, api.NopLogger{})
+	if err != nil {
+		t.Fatalf("LT validation for DVDRip failed: %v", err)
+	}
+	if slices.ContainsFunc(dvdFailures, func(failure api.RuleFailure) bool {
+		return failure.Rule == "lt_prohibited_source"
+	}) {
+		t.Fatalf("did not expect lt_prohibited_source for DVDRip, got %+v", dvdFailures)
+	}
+
+	dvdscrState := preparationstate.State{
+		SourcePath: dvdscrPath,
+		Release:    dvdscrRelease,
+		Source:     source,
+		Type:       typeValue,
+	}
+	RebuildReleaseName(&dvdscrState, api.NopLogger{})
+	if dvdscrState.ResolvedNaming.Source != "DVDSCR" || dvdscrState.ResolvedNaming.Type != "ENCODE" {
+		t.Fatalf("expected RebuildReleaseName ResolvedNaming DVDSCR/ENCODE, got %q/%q",
+			dvdscrState.ResolvedNaming.Source, dvdscrState.ResolvedNaming.Type)
+	}
+	rebuiltSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+		Source:  dvdscrState.ResolvedNaming.Source,
+		Type:    dvdscrState.ResolvedNaming.Type,
+		Release: dvdscrRelease,
+	}, "LT")
+	rebuiltFailures, err := policy.Check(t.Context(), rebuiltSubject, api.NopLogger{})
+	if err != nil {
+		t.Fatalf("LT validation for rebuilt DVDSCR failed: %v", err)
+	}
+	if !slices.ContainsFunc(rebuiltFailures, func(failure api.RuleFailure) bool {
+		return failure.Rule == "lt_prohibited_source" && failure.Disposition == api.RuleDispositionStrict
+	}) {
+		t.Fatalf("expected strict lt_prohibited_source for rebuilt DVDSCR, got %+v", rebuiltFailures)
+	}
+
+	webScrPath := filepath.Join(t.TempDir(), "Example.Movie.2026.1080p.WEB-Scr-GRP.mkv")
+	webScrRelease := ParseReleaseInfo(webScrPath)
+	webScrSource, webScrType := sourceAndType(preparationstate.State{
+		SourcePath: webScrPath,
+		Release:    webScrRelease,
+	}, mediaInfoDoc{})
+	if webScrSource != "WEBSCR" {
+		t.Fatalf("expected WEB-Scr to preserve WEBSCR source, got source=%q type=%q", webScrSource, webScrType)
+	}
+	webScrState := preparationstate.State{
+		SourcePath: webScrPath,
+		Release:    webScrRelease,
+		Source:     webScrSource,
+		Type:       webScrType,
+	}
+	RebuildReleaseName(&webScrState, api.NopLogger{})
+	if webScrState.ResolvedNaming.Source != "WEBSCR" {
+		t.Fatalf("expected RebuildReleaseName ResolvedNaming.Source WEBSCR, got %q (type=%q)",
+			webScrState.ResolvedNaming.Source, webScrState.ResolvedNaming.Type)
+	}
+	webScrSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+		Source:  webScrState.ResolvedNaming.Source,
+		Type:    webScrState.ResolvedNaming.Type,
+		Release: webScrRelease,
+	}, "LT")
+	webScrFailures, err := policy.Check(t.Context(), webScrSubject, api.NopLogger{})
+	if err != nil {
+		t.Fatalf("LT validation for WEB-Scr failed: %v", err)
+	}
+	if !slices.ContainsFunc(webScrFailures, func(failure api.RuleFailure) bool {
+		return failure.Rule == "lt_prohibited_source" && failure.Disposition == api.RuleDispositionStrict
+	}) {
+		t.Fatalf("expected strict lt_prohibited_source for WEB-Scr, got %+v", webScrFailures)
+	}
+
+	webDLPath := filepath.Join(t.TempDir(), "Example.Movie.2026.1080p.WEB-DL-GRP.mkv")
+	webDLRelease := ParseReleaseInfo(webDLPath)
+	webDLSource, webDLType := sourceAndType(preparationstate.State{
+		SourcePath: webDLPath,
+		Release:    webDLRelease,
+	}, mediaInfoDoc{})
+	if webDLSource != "Web" || webDLType != "WEBDL" {
+		t.Fatalf("expected legitimate WEB-DL to finalize as Web/WEBDL, got source=%q type=%q", webDLSource, webDLType)
+	}
+	webDLSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+		Source:  webDLSource,
+		Type:    webDLType,
+		Release: webDLRelease,
+	}, "LT")
+	webDLFailures, err := policy.Check(t.Context(), webDLSubject, api.NopLogger{})
+	if err != nil {
+		t.Fatalf("LT validation for WEB-DL failed: %v", err)
+	}
+	if slices.ContainsFunc(webDLFailures, func(failure api.RuleFailure) bool {
+		return failure.Rule == "lt_prohibited_source"
+	}) {
+		t.Fatalf("did not expect lt_prohibited_source for WEB-DL, got %+v", webDLFailures)
 	}
 }
 

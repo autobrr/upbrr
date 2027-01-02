@@ -1523,6 +1523,34 @@
     "reason": "Versions the promoted LST presentation policy and uses independently resolved internal group status for benefit review. Provider selection, manual metadata precedence, and source/generation binding still use the existing validation callbacks.",
     "sha256": "5f2d10f2e9053a8799a667a3a3cc749c2f838f7cc4dbc4de4bb3d7309d53770c"
   },
+  "internal/trackers/impl/unit3d/sites/lt/name.go:applyNameDefaults": {
+    "reason": "Structured-name defaults: preserves manual title, alternate title, and language-marker components; calls reviewed title and language helpers.",
+    "sha256": "f0c586f4b291451551602562eec916a439931bc310a027cec84c62a9ab6f9237"
+  },
+  "internal/trackers/impl/unit3d/sites/lt/name.go:applyTitleDefaults": {
+    "reason": "Preserves manual title components and manual OriginalTitle provenance; checks current prepared-source/generation provider metadata before applying Spanish-original defaults.",
+    "sha256": "8626df19ef70bcae59c28e0b31b816ad7c81621b359f0073cd468ff3a0967c74"
+  },
+  "internal/trackers/impl/unit3d/sites/lt/name.go:isSpanishOriginal": {
+    "reason": "Delegates original-language resolution to resolveOriginalLanguage so manual and manual-empty values retain precedence.",
+    "sha256": "f78ad51d25580d449921d874fc128bfde3fb1f9a0e52eeb705b4f5586adfcd57"
+  },
+  "internal/trackers/impl/unit3d/sites/lt/name.go:resolveOriginalLanguage": {
+    "reason": "Preserves manual OriginalLanguage provenance including FactProvenanceManualEmpty; uses current prepared-source/generation TMDB/IMDb fallbacks only when automatic.",
+    "sha256": "eb49ee67af45dbbd5194e02b8b52ce2224f6624d4762016d2b8860e05fa9fac0"
+  },
+  "internal/trackers/impl/unit3d/sites/lt/name.go:spanishAudioMarker": {
+    "reason": "Skips regional/SUBS markers for Spanish-original releases via isSpanishOriginal; uses manual track language provenance exclusively and avoids SUBS when audio language is unknown.",
+    "sha256": "f51cae859141f2cc3b36d1e9ec1715af6ac6817ec864354e6866fa995b3b9bc5"
+  },
+  "internal/trackers/impl/unit3d/sites/lt/profile.go:Profile": {
+    "reason": "Wires site-local LT name policy, taxonomy callbacks, metadata requirements, validation policy, and static banned groups without bypassing manual precedence.",
+    "sha256": "38da1f94ac2be150130504ceeea45fdb3a23a6821ee81137122e5eea6045abdf"
+  },
+  "internal/trackers/impl/unit3d/sites/lt/taxonomy.go:resolveCategoryID": {
+    "reason": "Reads genres through unit3d.TMDBGenres so manual corrections and explicit clears take precedence over provider snapshots; uses structured keywords and origin countries for TV sub-categories.",
+    "sha256": "cf268bea412f7a1b1535beeca21e7cdcb8739bab8f04932e11a56b3e4a2e8bcf"
+  },
   "internal/trackers/impl/unit3d/sites/lume/name.go:applyLumeTVDBDisambiguation": {
     "reason": "Provider-title projection review: site qualifier decisions use exact current source/generation and positive matching TVDB identity independently of title wording; manual title and year authority and site-local ordering remain protected. Shared evidence helper and calling defaults reviewed together.",
     "sha256": "cf686903ca0b5719509707e74c44830ed34e9445d4b041f3d10e0bdb6c3fb0f4"

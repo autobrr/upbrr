@@ -17,7 +17,10 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-var namingWebDLFilenamePattern = regexp.MustCompile(`(?i)(^|[ ._-])web([ ._-]|$)|web-?dl`)
+var (
+	namingWebDLFilenamePattern = regexp.MustCompile(`(?i)(^|[ ._-])web([ ._-]|$)|web-?dl`)
+	namingWebPreRetailPattern  = regexp.MustCompile(`(?i)(^|[ ._-])web[ ._-]?(scr(?:eener)?|hdrip)([ ._-]|$)`)
+)
 
 // BuildReleaseName normalizes category and format signals, applies the request's
 // manual omission controls, and builds tracker-style name variants. Unsupported
@@ -1309,7 +1312,7 @@ func releaseNameRequestFromMeta(meta preparationstate.State, logger api.Logger) 
 			typeValue = "ENCODE"
 		}
 	}
-	if source == "" || !isKnownReleaseSource(source) {
+	if source == "" || (!isKnownReleaseSource(source) && !isPreRetailReleaseSource(source)) {
 		if inferred := inferReleaseSourceFromName(meta.SourcePath, typeValue); inferred != "" {
 			source = inferred
 		}
@@ -1641,6 +1644,8 @@ func inferReleaseSourceFromName(path string, typeValue string) string {
 		return "PAL DVD"
 	case strings.Contains(compact, "NTSCDVD"):
 		return "NTSC DVD"
+	case strings.Contains(compact, "DVDSCR"):
+		return "DVDSCR"
 	case strings.Contains(compact, "DVD"):
 		return "DVD"
 	}
@@ -1651,6 +1656,16 @@ func isKnownReleaseSource(source string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(source))
 	switch upper {
 	case "BLURAY", "BLU-RAY", "BLU RAY", "BLU-RAY 3D", "BD", "BDMV", "DVD", "PAL DVD", "NTSC DVD", "HDDVD", "HD DVD", "WEB", "HDTV", "UHDTV":
+		return true
+	}
+	return false
+}
+
+func isPreRetailReleaseSource(source string) bool {
+	normalized := strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToUpper(strings.TrimSpace(source)))
+	switch normalized {
+	case "CAM", "CAMRIP", "HDCAM", "TELESYNC", "HDTS", "TS", "TELECINE", "HDTC", "TC",
+		"SCREENER", "DVDSCR", "DVDSCRRIP", "BDSCR", "WEBSCR", "WEBSCREENER", "SCR", "WORKPRINT", "HDRIP", "WEBHDRIP":
 		return true
 	}
 	return false
@@ -1830,6 +1845,9 @@ func webReleaseTypeFromSignals(typeValue string, source string, sourcePath strin
 func inferWebReleaseTypeFromFilename(filename string) string {
 	lower := strings.ToLower(strings.TrimSpace(filename))
 	if lower == "" {
+		return ""
+	}
+	if namingWebPreRetailPattern.MatchString(lower) {
 		return ""
 	}
 	if namingWebDLFilenamePattern.MatchString(lower) {

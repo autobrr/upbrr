@@ -1544,7 +1544,7 @@ func sourceAndType(meta preparationstate.State, doc mediaInfoDoc) (string, strin
 	if typeValue == "" && (strings.EqualFold(meta.DiscType, "BDMV") || strings.EqualFold(meta.DiscType, "DVD") || strings.EqualFold(meta.DiscType, "HDDVD")) {
 		typeValue = "DISC"
 	}
-	if source == "" || !isKnownReleaseSource(source) {
+	if source == "" || (!isKnownReleaseSource(source) && !isPreRetailReleaseSource(source)) {
 		if inferred := inferReleaseSourceFromName(meta.SourcePath, typeValue); inferred != "" {
 			source = inferred
 		}
