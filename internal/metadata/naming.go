@@ -1644,6 +1644,8 @@ func inferReleaseSourceFromName(path string, typeValue string) string {
 		return "PAL DVD"
 	case strings.Contains(compact, "NTSCDVD"):
 		return "NTSC DVD"
+	case strings.Contains(compact, "DVDSCR"):
+		return "DVDSCR"
 	case strings.Contains(compact, "DVD"):
 		return "DVD"
 	}
