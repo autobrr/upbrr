@@ -556,6 +556,7 @@ func TestRulesSpanishRequirements(t *testing.T) {
 			Assessments: api.ReleaseAssessments{
 				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
 			},
+			MediaInfoTextReady: true,
 		}
 	}
 
@@ -657,9 +658,10 @@ func TestMetadataPolicyAndExternalSubsRules(t *testing.T) {
 		}
 
 		uploadSubject := api.UploadSubject{
-			Type:     "WEBDL",
-			Release:  api.ReleaseInfo{Type: "WEBDL", Resolution: "1080p"},
-			Identity: api.ExternalIdentity{TMDBID: 1, Category: api.CanonicalCategoryMovie},
+			Type:              "WEBDL",
+			MediaInfoTextPath: filepath.Join(t.TempDir(), "mediainfo.txt"),
+			Release:           api.ReleaseInfo{Type: "WEBDL", Resolution: "1080p"},
+			Identity:          api.ExternalIdentity{TMDBID: 1, Category: api.CanonicalCategoryMovie},
 			ProviderMetadata: api.SourceScopedMetadata{
 				TMDB: &api.TMDBMetadata{TMDBID: 1, Title: "Example Movie"},
 			},
@@ -714,7 +716,8 @@ func TestMetadataPolicyAndExternalSubsRules(t *testing.T) {
 
 	t.Run("TV requires TMDB, IMDb ID, and TVDB ID", func(t *testing.T) {
 		uploadSubject := api.UploadSubject{
-			Type: "WEBDL",
+			Type:              "WEBDL",
+			MediaInfoTextPath: filepath.Join(t.TempDir(), "mediainfo.txt"),
 			Release: api.ReleaseInfo{
 				Type:       "WEBDL",
 				Resolution: "1080p",
@@ -797,6 +800,7 @@ func TestMetadataPolicyAndExternalSubsRules(t *testing.T) {
 			Assessments: api.ReleaseAssessments{
 				MediaInfoEncodeSettings: api.EncodeSettingsStatusNotApplicable,
 			},
+			MediaInfoTextReady: true,
 		}
 		failures, err := trackers.EvaluateRulesWithRegistry(t.Context(), reg, "LT", subject, nil)
 		if err != nil {
@@ -940,6 +944,13 @@ func TestValidationPolicyWikiConstraints(t *testing.T) {
 			TVPack:      true,
 			ReleaseName: "Example.Show.S01.1080p.WEB-DL-GRP",
 			FileList:    packFiles,
+			MediaFileFacts: api.MediaFileFacts{
+				Files: []api.MediaFileFact{
+					{FileName: filepath.Base(ep1), Primary: true},
+					{FileName: filepath.Base(ep2)},
+					{FileName: filepath.Base(ep3)},
+				},
+			},
 			PackageInventory: api.PackageInventory{
 				Status: api.MetadataEvidenceStatusComplete,
 				Scope:  api.SubmissionContentScopeFileSet,
@@ -954,26 +965,38 @@ func TestValidationPolicyWikiConstraints(t *testing.T) {
 			t.Fatalf("did not expect strict lt_package_files for selected episode files, got %+v", failures)
 		}
 
-		epExtra := filepath.Join(packDir, "Example.Show.S01E02.sample.mkv")
-		packWithExtra := append(slices.Clone(packFiles), epExtra)
-		packExtraSubject := api.NewTrackerValidationSubject(api.UploadSubject{
-			SourcePath:  packDir,
-			VideoPath:   ep1,
-			TVPack:      true,
-			ReleaseName: "Example.Show.S01.1080p.WEB-DL-GRP",
-			FileList:    packWithExtra,
-			PackageInventory: api.PackageInventory{
-				Status: api.MetadataEvidenceStatusComplete,
-				Scope:  api.SubmissionContentScopeFileSet,
-				Files:  packWithExtra,
-			},
-		}, "LT")
-		failures, err = policy.Check(t.Context(), packExtraSubject, api.NopLogger{})
-		if err != nil {
-			t.Fatalf("check TV pack with extra sample: %v", err)
-		}
-		if !hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
-			t.Fatalf("expected strict lt_package_files for TV pack extra sample, got %+v", failures)
+		for _, extraName := range []string{
+			"Example.Show.S01E02.sample.mkv",
+			"Example.Show.S01E02.sample.1080p.mkv",
+		} {
+			epExtra := filepath.Join(packDir, extraName)
+			packWithExtra := append(slices.Clone(packFiles), epExtra)
+			packExtraSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+				SourcePath:  packDir,
+				VideoPath:   ep1,
+				TVPack:      true,
+				ReleaseName: "Example.Show.S01.1080p.WEB-DL-GRP",
+				FileList:    packWithExtra,
+				MediaFileFacts: api.MediaFileFacts{
+					Files: []api.MediaFileFact{
+						{FileName: filepath.Base(ep1), Primary: true},
+						{FileName: filepath.Base(ep2)},
+						{FileName: filepath.Base(ep3)},
+					},
+				},
+				PackageInventory: api.PackageInventory{
+					Status: api.MetadataEvidenceStatusComplete,
+					Scope:  api.SubmissionContentScopeFileSet,
+					Files:  packWithExtra,
+				},
+			}, "LT")
+			failures, err = policy.Check(t.Context(), packExtraSubject, api.NopLogger{})
+			if err != nil {
+				t.Fatalf("check TV pack with extra %s: %v", extraName, err)
+			}
+			if !hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
+				t.Fatalf("expected strict lt_package_files for TV pack extra %s, got %+v", extraName, failures)
+			}
 		}
 	})
 
@@ -1057,10 +1080,158 @@ func TestValidationPolicyWikiConstraints(t *testing.T) {
 		if hasRule(failures, "lt_3d_disc_iso", api.RuleDispositionStrict) {
 			t.Fatalf("did not expect lt_3d_disc_iso for ISO, got %+v", failures)
 		}
+
+		mixed := subject
+		mixed.PackageFacts.Extensions = []string{".iso", ".m2ts"}
+		failures, err = policy.Check(t.Context(), mixed, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check mixed iso and m2ts: %v", err)
+		}
+		if !hasRule(failures, "lt_3d_disc_iso", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_3d_disc_iso for ISO mixed with m2ts, got %+v", failures)
+		}
+
+		withMedia := subject
+		withMedia.PackageFacts.MediaFileCount = 1
+		failures, err = policy.Check(t.Context(), withMedia, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check iso with media count: %v", err)
+		}
+		if !hasRule(failures, "lt_3d_disc_iso", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_3d_disc_iso for ISO with extra media files, got %+v", failures)
+		}
+
+		incomplete := subject
+		incomplete.PackageFacts.Status = api.MetadataEvidenceStatusPartial
+		failures, err = policy.Check(t.Context(), incomplete, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check incomplete 3d disc: %v", err)
+		}
+		if !hasRule(failures, "lt_3d_disc_iso", api.RuleDispositionAdvisory) {
+			t.Fatalf("expected advisory lt_3d_disc_iso for incomplete package evidence, got %+v", failures)
+		}
+	})
+
+	t.Run("software requires staff authorization", func(t *testing.T) {
+		for _, releaseType := range []string{"APP", "Application", "SOFTWARE"} {
+			subject := api.TrackerValidationSubject{Type: releaseType}
+			failures, err := policy.Check(t.Context(), subject, api.NopLogger{})
+			if err != nil {
+				t.Fatalf("check %s: %v", releaseType, err)
+			}
+			if !hasRule(failures, "lt_block_software", api.RuleDispositionWaivable) {
+				t.Fatalf("expected waivable lt_block_software for %s, got %+v", releaseType, failures)
+			}
+
+			staffSubject := api.TrackerValidationSubject{Type: releaseType, Internal: true}
+			failures, err = policy.Check(t.Context(), staffSubject, api.NopLogger{})
+			if err != nil {
+				t.Fatalf("check staff %s: %v", releaseType, err)
+			}
+			if hasRule(failures, "lt_block_software", api.RuleDispositionWaivable) {
+				t.Fatalf("did not expect lt_block_software for staff %s, got %+v", releaseType, failures)
+			}
+		}
+
+		fallback := api.TrackerValidationSubject{Release: api.ReleaseInfo{Type: "SOFTWARE"}}
+		failures, err := policy.Check(t.Context(), fallback, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check Release.Type fallback: %v", err)
+		}
+		if !hasRule(failures, "lt_block_software", api.RuleDispositionWaivable) {
+			t.Fatalf("expected waivable lt_block_software for Release.Type SOFTWARE, got %+v", failures)
+		}
+	})
+
+	t.Run("non-disc requires three hosted screenshots and disc checks report kind", func(t *testing.T) {
+		nonDisc := api.TrackerValidationSubject{
+			Type: "WEBDL",
+			AssetFacts: api.AssetFacts{
+				MediaInfoText: api.AssetEvidence{
+					Status: api.MetadataEvidenceStatusComplete,
+					Ready:  true,
+					Count:  1,
+				},
+				HostedScreenshots: api.AssetEvidence{
+					Status: api.MetadataEvidenceStatusComplete,
+					Ready:  true,
+					Count:  2,
+				},
+			},
+		}
+		failures, err := policy.Check(t.Context(), nonDisc, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check 2 screenshots: %v", err)
+		}
+		if !hasRule(failures, "lt_required_assets_hosted_screenshot", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_required_assets_hosted_screenshot for 2 images, got %+v", failures)
+		}
+
+		nonDisc.AssetFacts.HostedScreenshots.Count = 3
+		failures, err = policy.Check(t.Context(), nonDisc, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check 3 screenshots: %v", err)
+		}
+		if hasRule(failures, "lt_required_assets_hosted_screenshot", api.RuleDispositionStrict) ||
+			hasRule(failures, "lt_required_assets_mediainfo_text", api.RuleDispositionStrict) {
+			t.Fatalf("did not expect strict asset failures for complete non-disc assets, got %+v", failures)
+		}
+
+		fullDisc := api.TrackerValidationSubject{
+			DiscType: "BDMV",
+			Type:     "DISC",
+			AssetFacts: api.AssetFacts{
+				BDInfo: api.AssetEvidence{
+					Status: api.MetadataEvidenceStatusComplete,
+					Ready:  true,
+					Count:  1,
+				},
+				HostedScreenshots: api.AssetEvidence{
+					Status: api.MetadataEvidenceStatusComplete,
+					Ready:  false,
+					Count:  0,
+				},
+			},
+		}
+		failures, err = policy.Check(t.Context(), fullDisc, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check full-disc assets: %v", err)
+		}
+		if hasRule(failures, "lt_required_assets_hosted_screenshot", api.RuleDispositionStrict) ||
+			hasRule(failures, "lt_required_assets_hosted_screenshot", api.RuleDispositionAdvisory) {
+			t.Fatalf("did not expect hosted screenshot requirement for full-disc, got %+v", failures)
+		}
+		if hasRule(failures, "lt_required_assets_bdinfo", api.RuleDispositionStrict) {
+			t.Fatalf("did not expect strict bdinfo failure when ready, got %+v", failures)
+		}
+
+		dvdDisc := api.TrackerValidationSubject{
+			DiscType: "DVD",
+			Type:     "DISC",
+			AssetFacts: api.AssetFacts{
+				MediaInfoText: api.AssetEvidence{
+					Status: api.MetadataEvidenceStatusComplete,
+					Ready:  true,
+					Count:  1,
+				},
+				DVDVOBMediaInfo: api.AssetEvidence{
+					Status: api.MetadataEvidenceStatusComplete,
+					Ready:  false,
+					Count:  0,
+				},
+			},
+		}
+		failures, err = policy.Check(t.Context(), dvdDisc, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check dvd assets: %v", err)
+		}
+		if !hasRule(failures, "lt_required_assets_dvd_vob_mediainfo", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_required_assets_dvd_vob_mediainfo for missing DVD VOB MediaInfo, got %+v", failures)
+		}
 	})
 
 	t.Run("prohibited sources fail strictly", func(t *testing.T) {
-		for _, source := range []string{"HDRip", "CAM"} {
+		for _, source := range []string{"HDRip", "CAM", "WEB-Scr", "HD-TC", "DVDSCRRiP", "WebHDRiP"} {
 			subject := api.TrackerValidationSubject{
 				Source: source,
 			}

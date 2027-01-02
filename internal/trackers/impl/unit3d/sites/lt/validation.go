@@ -16,11 +16,11 @@ import (
 	"github.com/autobrr/upbrr/pkg/api"
 )
 
-// ValidationPolicy enforces LT's upload-guide package, source, 3D ISO, and
-// staff-tag requirements.
+// ValidationPolicy enforces LT's upload-guide package, asset, software,
+// source, 3D ISO, and staff-tag requirements.
 func ValidationPolicy() trackers.ValidationPolicyBinding {
 	return trackers.ValidationPolicyBinding{
-		ID:    "unit3d-lt-policy-v1",
+		ID:    "unit3d-lt-policy-v2",
 		Check: checkRules,
 	}
 }
@@ -99,38 +99,11 @@ func checkRules(ctx context.Context, meta api.TrackerValidationSubject, _ api.Lo
 		failures = append(failures, trackers.ValidateMultiSeasonPackage(meta.PackageFacts, ltEvidencePolicy("lt_multi_season_pack"))...)
 	}
 
-	if trackers.IsFullDiscUpload(meta.DiscType, meta.Type) &&
-		strings.EqualFold(strings.TrimSpace(meta.Is3D), "3D") &&
-		meta.PackageFacts.Status == api.MetadataEvidenceStatusComplete &&
-		!slices.Contains(meta.PackageFacts.Extensions, ".iso") {
-		failures = append(failures, trackers.NewRuleFailure(
-			"lt_3d_disc_iso",
-			"LT requires 3D full-disc uploads to be packaged as ISO.",
-			api.RuleDispositionStrict,
-		))
-	}
+	failures = append(failures, lt3DDiscISOFailures(meta)...)
+	failures = append(failures, ltSoftwareFailures(meta)...)
+	failures = append(failures, ltRequiredAssetFailures(meta)...)
 
-	if unit3d.ContainsRuleValue(
-		unit3d.NormalizeRuleValues([]string{meta.Source, unit3d.RuleType(ruleSubject)}),
-		[]string{
-			"cam",
-			"camrip",
-			"hdcam",
-			"telesync",
-			"hdts",
-			"ts",
-			"telecine",
-			"hdtc",
-			"tc",
-			"screener",
-			"dvdscr",
-			"bdscr",
-			"webscr",
-			"scr",
-			"workprint",
-			"hdrip",
-		},
-	) {
+	if isProhibitedSource(meta.Source, unit3d.RuleType(ruleSubject)) {
 		failures = append(failures, trackers.NewRuleFailure(
 			"lt_prohibited_source",
 			"Pre-retail, CAM, and HDRip releases are not allowed at LT.",
@@ -139,6 +112,115 @@ func checkRules(ctx context.Context, meta api.TrackerValidationSubject, _ api.Lo
 	}
 
 	return failures, nil
+}
+
+func lt3DDiscISOFailures(meta api.TrackerValidationSubject) []api.RuleFailure {
+	if !trackers.IsFullDiscUpload(meta.DiscType, meta.Type) ||
+		!strings.EqualFold(strings.TrimSpace(meta.Is3D), "3D") {
+		return nil
+	}
+	if meta.PackageFacts.Status != api.MetadataEvidenceStatusComplete {
+		return []api.RuleFailure{trackers.NewEvidenceRuleFailure(
+			"lt_3d_disc_iso",
+			"complete package evidence is required to confirm 3D full-disc ISO packaging",
+			api.RuleDispositionAdvisory,
+			meta.PackageFacts.Status,
+		)}
+	}
+	if !slices.Contains(meta.PackageFacts.Extensions, ".iso") ||
+		meta.PackageFacts.MediaFileCount > 0 ||
+		slices.ContainsFunc(meta.PackageFacts.Extensions, func(ext string) bool {
+			return ext == ".m2ts" || ext == ".vob" || ext == ".evo"
+		}) {
+		return []api.RuleFailure{trackers.NewEvidenceRuleFailure(
+			"lt_3d_disc_iso",
+			"LT requires 3D full-disc uploads to be packaged as ISO.",
+			api.RuleDispositionStrict,
+			meta.PackageFacts.Status,
+		)}
+	}
+	return nil
+}
+
+func ltSoftwareFailures(meta api.TrackerValidationSubject) []api.RuleFailure {
+	if meta.Internal {
+		return nil
+	}
+	typeValue := strings.ToUpper(strings.TrimSpace(meta.Type))
+	if typeValue == "" {
+		typeValue = strings.ToUpper(strings.TrimSpace(meta.Release.Type))
+	}
+	switch typeValue {
+	case "APP", "APPLICATION", "SOFTWARE":
+		return []api.RuleFailure{trackers.NewEvidenceRuleFailure(
+			"lt_block_software",
+			"Software uploads are not allowed at LT without staff authorization.",
+			api.RuleDispositionWaivable,
+			api.MetadataEvidenceStatusComplete,
+		)}
+	default:
+		return nil
+	}
+}
+
+func ltRequiredAssetFailures(meta api.TrackerValidationSubject) []api.RuleFailure {
+	return trackers.ValidateRequiredAssets(meta.AssetFacts, trackers.RequiredAssetPolicy{
+		Evidence:     ltEvidencePolicy("lt_required_assets"),
+		Requirements: ltAssetRequirements(meta),
+	})
+}
+
+func ltAssetRequirements(meta api.TrackerValidationSubject) []trackers.AssetRequirement {
+	var requirements []trackers.AssetRequirement
+	if !trackers.IsFullDiscUpload(meta.DiscType, meta.Type) {
+		requirements = append(requirements, trackers.AssetRequirement{
+			Kind:         trackers.AssetKindHostedScreenshot,
+			MinimumCount: 3,
+		})
+	}
+	switch strings.ToUpper(strings.TrimSpace(meta.DiscType)) {
+	case "BDMV", "HDDVD":
+		return append(requirements, trackers.AssetRequirement{Kind: trackers.AssetKindBDInfo})
+	case "DVD":
+		return append(
+			requirements,
+			trackers.AssetRequirement{Kind: trackers.AssetKindMediaInfoText},
+			trackers.AssetRequirement{Kind: trackers.AssetKindDVDVOBMediaInfo},
+		)
+	default:
+		return append(requirements, trackers.AssetRequirement{Kind: trackers.AssetKindMediaInfoText})
+	}
+}
+
+var ltProhibitedSources = []string{
+	"cam",
+	"camrip",
+	"hdcam",
+	"telesync",
+	"hdts",
+	"ts",
+	"telecine",
+	"hdtc",
+	"tc",
+	"screener",
+	"dvdscr",
+	"dvdscrrip",
+	"bdscr",
+	"webscr",
+	"webscreener",
+	"scr",
+	"workprint",
+	"hdrip",
+	"webhdrip",
+}
+
+func isProhibitedSource(values ...string) bool {
+	replacer := strings.NewReplacer("-", "", "_", "", " ", "")
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		normalized = append(normalized, replacer.Replace(strings.TrimSpace(value)))
+	}
+	return unit3d.ContainsRuleValue(unit3d.NormalizeRuleValues(normalized), ltProhibitedSources)
 }
 
 func ltEvidencePolicy(rule string) trackers.EvidencePredicatePolicy {
@@ -198,9 +280,9 @@ func isSelectedMainMedia(cleanPath string, meta api.TrackerValidationSubject) bo
 	return false
 }
 
-// isSelectedEpisodeMedia treats non-extra episode media files in a pack (or
-// explicitly inspected MediaFileFacts entries) as content rather than sample or
-// proof extras.
+// isSelectedEpisodeMedia treats explicitly inspected MediaFileFacts entries
+// as content rather than sample or proof extras. A season token alone never
+// exempts a file flagged as sample or proof.
 func isSelectedEpisodeMedia(base string, lowerClean string, sep string, meta api.TrackerValidationSubject) bool {
 	if strings.Contains(lowerClean, sep+"sample"+sep) || strings.Contains(lowerClean, sep+"proof"+sep) {
 		return false
@@ -213,14 +295,7 @@ func isSelectedEpisodeMedia(base string, lowerClean string, sep string, meta api
 	}) {
 		return false
 	}
-	if slices.ContainsFunc(meta.MediaFileFacts.Files, func(file api.MediaFileFact) bool {
+	return slices.ContainsFunc(meta.MediaFileFacts.Files, func(file api.MediaFileFact) bool {
 		return strings.TrimSpace(file.FileName) != "" && strings.EqualFold(file.FileName, base)
-	}) {
-		return true
-	}
-	if meta.TVPack || meta.MultipleEpisodes || len(meta.PackageFacts.DetectedEpisodes) > 0 {
-		_, hasSeason := api.DetectedFileSeason(base)
-		return hasSeason
-	}
-	return false
+	})
 }
