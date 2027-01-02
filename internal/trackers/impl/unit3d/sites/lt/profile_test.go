@@ -903,6 +903,53 @@ func TestValidationPolicyWikiConstraints(t *testing.T) {
 				t.Fatalf("expected strict lt_package_files for %s, got %+v", extra.name, failures)
 			}
 		}
+
+		packDir := t.TempDir()
+		ep1 := filepath.Join(packDir, "Example.Show.S01E01.1080p.WEB-DL-GRP.mkv")
+		ep2 := filepath.Join(packDir, "Example.Show.S01E02.Proof.of.Love.1080p.WEB-DL-GRP.mkv")
+		ep3 := filepath.Join(packDir, "Example.Show.S01E03.Sample.Title.1080p.WEB-DL-GRP.mkv")
+		packFiles := []string{ep1, ep2, ep3}
+		packSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+			SourcePath:  packDir,
+			VideoPath:   ep1,
+			TVPack:      true,
+			ReleaseName: "Example.Show.S01.1080p.WEB-DL-GRP",
+			FileList:    packFiles,
+			PackageInventory: api.PackageInventory{
+				Status: api.MetadataEvidenceStatusComplete,
+				Scope:  api.SubmissionContentScopeFileSet,
+				Files:  packFiles,
+			},
+		}, "LT")
+		failures, err := policy.Check(t.Context(), packSubject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check TV pack episodes named Proof/Sample: %v", err)
+		}
+		if hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
+			t.Fatalf("did not expect strict lt_package_files for selected episode files, got %+v", failures)
+		}
+
+		epExtra := filepath.Join(packDir, "Example.Show.S01E02.sample.mkv")
+		packWithExtra := append(slices.Clone(packFiles), epExtra)
+		packExtraSubject := api.NewTrackerValidationSubject(api.UploadSubject{
+			SourcePath:  packDir,
+			VideoPath:   ep1,
+			TVPack:      true,
+			ReleaseName: "Example.Show.S01.1080p.WEB-DL-GRP",
+			FileList:    packWithExtra,
+			PackageInventory: api.PackageInventory{
+				Status: api.MetadataEvidenceStatusComplete,
+				Scope:  api.SubmissionContentScopeFileSet,
+				Files:  packWithExtra,
+			},
+		}, "LT")
+		failures, err = policy.Check(t.Context(), packExtraSubject, api.NopLogger{})
+		if err != nil {
+			t.Fatalf("check TV pack with extra sample: %v", err)
+		}
+		if !hasRule(failures, "lt_package_files", api.RuleDispositionStrict) {
+			t.Fatalf("expected strict lt_package_files for TV pack extra sample, got %+v", failures)
+		}
 	})
 
 	t.Run("separate subtitle files fail without extsub name", func(t *testing.T) {

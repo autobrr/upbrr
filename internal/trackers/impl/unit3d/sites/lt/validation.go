@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -148,8 +149,10 @@ func ltEvidencePolicy(rule string) trackers.EvidencePredicatePolicy {
 	}
 }
 
+var sampleOrProofExtraNamePattern = regexp.MustCompile(`(?i)(?:^|[ ._-])(?:sample|proof)(?:\d+)?\.[^.]+$`)
+
 // hasAdditionalSampleOrProof rejects sample and proof extras while avoiding
-// false positives when the selected main media filename contains those words.
+// false positives when selected main media or episode filenames contain those words.
 func hasAdditionalSampleOrProof(meta api.TrackerValidationSubject) bool {
 	if !slices.Contains(meta.PackageFacts.ExtraKinds, api.PackageFileKindSample) &&
 		!slices.Contains(meta.PackageFacts.ExtraKinds, api.PackageFileKindProof) {
@@ -167,23 +170,57 @@ func hasAdditionalSampleOrProof(meta api.TrackerValidationSubject) bool {
 		if isSelectedMainMedia(clean, meta) {
 			continue
 		}
-		base := strings.ToLower(filepath.Base(clean))
+		base := filepath.Base(clean)
+		lowerBase := strings.ToLower(base)
 		lowerClean := strings.ToLower(clean)
-		if strings.Contains(base, "sample") ||
+		if isSelectedEpisodeMedia(base, lowerClean, sep, meta) {
+			continue
+		}
+		if strings.Contains(lowerBase, "sample") ||
 			strings.Contains(lowerClean, sep+"proof"+sep) ||
-			strings.Contains(base, "proof") {
+			strings.Contains(lowerBase, "proof") {
 			return true
 		}
 	}
 	return false
 }
 
+// isSelectedMainMedia compares producer-supplied paths lexically rather than
+// calling pathing.SamePath so validation.go stays side-effect-free without
+// filesystem reads.
 func isSelectedMainMedia(cleanPath string, meta api.TrackerValidationSubject) bool {
 	if video := strings.TrimSpace(meta.VideoPath); video != "" {
-		return cleanPath == filepath.Clean(video)
+		return strings.EqualFold(cleanPath, filepath.Clean(video))
 	}
 	if source := strings.TrimSpace(meta.SourcePath); source != "" {
-		return cleanPath == filepath.Clean(source)
+		return strings.EqualFold(cleanPath, filepath.Clean(source))
+	}
+	return false
+}
+
+// isSelectedEpisodeMedia treats non-extra episode media files in a pack (or
+// explicitly inspected MediaFileFacts entries) as content rather than sample or
+// proof extras.
+func isSelectedEpisodeMedia(base string, lowerClean string, sep string, meta api.TrackerValidationSubject) bool {
+	if strings.Contains(lowerClean, sep+"sample"+sep) || strings.Contains(lowerClean, sep+"proof"+sep) {
+		return false
+	}
+	if sampleOrProofExtraNamePattern.MatchString(base) {
+		return false
+	}
+	if !slices.ContainsFunc(meta.PackageFacts.MediaFileNames, func(name string) bool {
+		return strings.EqualFold(name, base)
+	}) {
+		return false
+	}
+	if slices.ContainsFunc(meta.MediaFileFacts.Files, func(file api.MediaFileFact) bool {
+		return strings.TrimSpace(file.FileName) != "" && strings.EqualFold(file.FileName, base)
+	}) {
+		return true
+	}
+	if meta.TVPack || meta.MultipleEpisodes || len(meta.PackageFacts.DetectedEpisodes) > 0 {
+		_, hasSeason := api.DetectedFileSeason(base)
+		return hasSeason
 	}
 	return false
 }
